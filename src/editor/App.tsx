@@ -14,6 +14,7 @@ import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, pruneGroups, selectedLayerIds, ungroup } from './groups';
 import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
 import { StoryOverlay } from './StoryOverlay';
+import { MeshOverlay } from './MeshOverlay';
 import { StoryPanel } from './StoryPanel';
 import { fmtTime, store, useStore, useTempo, useTime } from './store';
 import { Timeline } from './Timeline';
@@ -93,6 +94,7 @@ const Preview: React.FC = () => {
         acknowledgeRemotionLicense
       />
       {mode === 'story' && sbOverlay && hasShots ? <StoryOverlay /> : null}
+      {mode === 'edit' ? <MeshOverlay /> : null}
       </div>
       </div>
       {mode === 'edit' ? (

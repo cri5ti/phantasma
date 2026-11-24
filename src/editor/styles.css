@@ -518,3 +518,18 @@ body.resizing iframe, body.resizing video { pointer-events: none; }
 .pv-zoom .sb-overlay { inset: 0; }
 .preview .zoom-btn { position: absolute; top: 12px; left: 12px; z-index: 5; height: 20px; padding: 0 6px; font-size: 10px; line-height: 20px; background: #000a; opacity: .7; }
 .preview .zoom-btn:hover { opacity: 1; }
+
+/* mesh deform overlay (Inspector → Mesh) */
+.mesh-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; cursor: crosshair; touch-action: none; }
+.mesh-overlay.animate { cursor: grab; }
+.mesh-overlay .mesh-bounds { fill: none; stroke: rgba(255, 255, 255, 0.35); stroke-dasharray: 6 6; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.mesh-overlay .mesh-tris { fill: none; stroke: rgba(90, 220, 255, 0.55); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.mesh-overlay.animate .mesh-tris { stroke: rgba(255, 190, 90, 0.5); }
+.mesh-overlay .mesh-pt { fill: #5adcff; stroke: #0b1a22; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.mesh-overlay.animate .mesh-pt { fill: #ffbe5a; }
+.mesh-overlay .mesh-pt.moved { fill: #ff6a5a; }
+.mesh-overlay .mesh-radius { fill: rgba(255, 190, 90, 0.08); stroke: rgba(255, 190, 90, 0.7); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+.mesh-overlay .mesh-warn { fill: #ffb070; font: 22px ui-monospace, Menlo, monospace; text-anchor: middle; pointer-events: none; }
+.mesh-msg { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 5; padding: 4px 10px; border-radius: 4px; background: rgba(0, 0, 0, 0.7); color: #ffcf8a; font-size: 12px; pointer-events: none; }
+.mesh-modes { display: flex; gap: 4px; margin-bottom: 6px; }
+.mesh-modes button.on { background: var(--accent, #3c8f7a); color: #fff; }

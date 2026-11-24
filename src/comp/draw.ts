@@ -16,6 +16,8 @@ export interface Env {
   tempo: Tempo;
   media: Map<string, MediaItem>;
   lyrics?: Lyrics;
+  /** all project layers (precomposed sources look them up by id) */
+  layers?: Layer[];
 }
 
 export const evalCtx = (env: Env, layer: Layer): EvalCtx => ({
@@ -38,7 +40,22 @@ export function frameCtx(env: Env, layer: Layer): FrameCtx {
     beat: env.tempo.at(env.t),
     seed: hashString(layer.id),
     lyrics: env.lyrics,
+    drawLayer: (id, ctx) => drawLayerInto(env, id, ctx),
   };
+}
+
+const drawing = new Set<string>();
+/** Draw a generator layer (content + its 2D transform) into ctx, guarding against precomp cycles. */
+export function drawLayerInto(env: Env, id: string, ctx: CanvasRenderingContext2D): boolean {
+  const l = env.layers?.find((x) => x.id === id);
+  if (!l || l.kind !== 'gen' || drawing.has(id) || drawing.size > 8) return false;
+  drawing.add(id);
+  try {
+    drawGen(ctx, l.gen, l.params, env, l, true);
+  } finally {
+    drawing.delete(id);
+  }
+  return true;
 }
 
 const pool = new Map<string, HTMLCanvasElement>();

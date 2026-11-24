@@ -72,6 +72,10 @@ export interface UIState {
   dope: string[];
   /** selected keyframes (dopesheet) */
   keySel: KeyRef[];
+  /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
+  meshEdit: 'off' | 'mesh' | 'animate';
+  /** animate mode: drag falloff radius (source px); 0 = move one point */
+  meshRadius: number;
 }
 
 type Listener = () => void;
@@ -118,6 +122,8 @@ class Store {
       peek: null,
       focusGroup: null,
       footMenu: null,
+      meshEdit: 'off',
+      meshRadius: 120,
       dope: [],
       keySel: [],
     };

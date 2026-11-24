@@ -19,9 +19,14 @@ export interface FrameCtx {
   seed: number;
   /** word-timed lyrics of the project (lyrics generator) */
   lyrics?: Lyrics;
+  /**
+   * Draw another (generator) layer of the project — its content and its own 2D transform, in stage units — into ctx.
+   * Used by precomposed sources (mesh deform of a layer). Returns false when it can't (missing, media layer, cycle).
+   */
+  drawLayer?: (id: string, ctx: CanvasRenderingContext2D) => boolean;
 }
 
-export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'scene';
+export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'scene' | 'skeleton' | 'deform';
 
 export interface GenDef {
   id: string;
