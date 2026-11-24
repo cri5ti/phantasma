@@ -126,6 +126,8 @@ export interface Project {
   sheet?: LyricSheet;
   /** precise sync points (right-click the timeline) */
   cues?: Cue[];
+  /** project camera: pan / zoom / roll + slow drift + beat bounce; layers follow by their Parallax depth */
+  camera?: ParamMap;
   /** timeline organisation: layer groups on group rows (focus = timeline filter, compositing unchanged) */
   groups?: Group[];
 }

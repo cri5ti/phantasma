@@ -19,6 +19,8 @@ export interface ParamDef {
   static?: boolean;
   /** text param holding a media id: the inspector shows a media picker of this kind */
   media?: 'image' | 'video' | 'any';
+  /** edited by a dedicated UI (e.g. the mesh overlay), not listed in the generic inspector groups */
+  hidden?: boolean;
 }
 
 export interface EvalCtx {
@@ -84,6 +86,24 @@ export function mixColor(a: string, b: string, x: number): string {
 
 const isColor = (v: unknown) => typeof v === 'string' && (v.startsWith('#') || v.startsWith('rgb'));
 
+// ---- number vectors (e.g. mesh deforms): keyframeable strings "vec:1,2,3" that interpolate component-wise ----
+
+export const VEC = 'vec:';
+export const isVec = (v: unknown): v is string => typeof v === 'string' && v.startsWith(VEC);
+export function parseVec(v: unknown, n = 0): number[] {
+  const out = isVec(v) && v.length > VEC.length ? v.slice(VEC.length).split(',').map(Number) : [];
+  while (out.length < n) out.push(0);
+  return out.map((x) => (Number.isFinite(x) ? x : 0));
+}
+export const fmtVec = (a: ArrayLike<number>) => VEC + Array.from(a, (x) => +x.toFixed(2)).join(',');
+function mixVec(a: string, b: string, x: number): string {
+  const va = parseVec(a), vb = parseVec(b);
+  const n = Math.max(va.length, vb.length);
+  const o = new Array<number>(n);
+  for (let i = 0; i < n; i++) o[i] = (va[i] ?? 0) + ((vb[i] ?? 0) - (va[i] ?? 0)) * x;
+  return fmtVec(o);
+}
+
 // ---- keyframes ------------------------------------------------------------
 
 export function sortedKeys(a: Animated): Keyframe[] {
@@ -107,6 +127,7 @@ export function baseAt(raw: ParamValue | undefined, t: number, fallback: Prim): 
   const x = ease(a.e, (t - a.t) / Math.max(1e-9, b.t - a.t));
   if (typeof a.v === 'number' && typeof b.v === 'number') return a.v + (b.v - a.v) * x;
   if (isColor(a.v) && isColor(b.v)) return mixColor(a.v as string, b.v as string, x);
+  if (isVec(a.v) && isVec(b.v)) return mixVec(a.v, b.v, x);
   return x >= 1 ? b.v : a.v;
 }
 
