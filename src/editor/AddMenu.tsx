@@ -4,6 +4,7 @@ import { mediaRef } from '../core/storyboard';
 import type { Layer, MediaItem } from '../core/types';
 import { getGen, GENERATORS } from '../gen/registry';
 import { loadScene, SCENE_PREFIX } from '../gen/scene';
+import { loadRig, RIG_PREFIX } from '../gen/rig';
 import { fmtTime, store, useStore } from './store';
 
 /** Default span for a new layer: the tempo section under the playhead (MV-friendly), else 8 s. */
@@ -73,7 +74,21 @@ const ScenesList: React.FC<{ onPick: (file: string) => void }> = ({ onPick }) =>
   );
 };
 
-const CATS: [string, string][] = [['visualizer', 'Visualizers'], ['shader', 'Shaders'], ['particles', 'Particles'], ['text', 'Text'], ['shape', 'Shapes'], ['fill', 'Fills']];
+/** Skeleton rigs in <project>/rigs (*.rig.json) — listed when the generator menu opens. */
+const RigsList: React.FC<{ onPick: (file: string) => void }> = ({ onPick }) => {
+  const [files, setFiles] = useState<string[] | null>(null);
+  useEffect(() => { fetch('/api/rigs').then((r) => r.json()).then((j) => setFiles(j.files ?? [])).catch(() => setFiles([])); }, []);
+  return (
+    <div>
+      <div className="cat" title="cut-out characters: rig JSON files in the project's rigs/ folder (sprite parts on a bone hierarchy) — they reload on save">Skeletons</div>
+      {files === null ? <div className="hint">…</div> : files.length ? files.map((f) => (
+        <button key={f} onClick={() => onPick(f)} title={f}>{f.replace(/^rigs\//, '').replace(/\.rig\.json$/i, '')}</button>
+      )) : <div className="hint">no rigs/*.rig.json in the project</div>}
+    </div>
+  );
+};
+
+const CATS: [string, string][] = [['deform', 'Deform'], ['visualizer', 'Visualizers'], ['shader', 'Shaders'], ['particles', 'Particles'], ['text', 'Text'], ['shape', 'Shapes'], ['fill', 'Fills']];
 
 export const AddMenu: React.FC = () => {
   const [open, setOpen] = useState<'media' | 'gen' | null>(null);
@@ -131,6 +146,12 @@ export const AddMenu: React.FC = () => {
           <ScenesList onPick={async (file) => {
             await loadScene(file); // so the layer gets the scene's name + param defaults
             const id = SCENE_PREFIX + file;
+            insert(newGenLayer(id, a, b, getGen(id)?.name));
+            setOpen(null);
+          }} />
+          <RigsList onPick={async (file) => {
+            await loadRig(file); // so the layer gets the rig's name + bone param defaults
+            const id = RIG_PREFIX + file;
             insert(newGenLayer(id, a, b, getGen(id)?.name));
             setOpen(null);
           }} />

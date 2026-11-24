@@ -95,6 +95,20 @@ function api(): Plugin {
             walk(dir);
             return send(res, 200, { files: files.sort() });
           }
+          if (url === '/api/rigs' && req.method === 'GET') {
+            // skeleton layers: rig JSON files in <project>/rigs (any depth)
+            const dir = path.join(PROJECT, 'rigs');
+            const files: string[] = [];
+            const walk = (d: string) => {
+              if (!fs.existsSync(d)) return;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                if (e.isDirectory()) walk(path.join(d, e.name));
+                else if (/\.rig\.json$/i.test(e.name)) files.push(path.relative(PROJECT, path.join(d, e.name)).split(path.sep).join('/'));
+              }
+            };
+            walk(dir);
+            return send(res, 200, { files: files.sort() });
+          }
           if (url === '/api/scenes' && req.method === 'POST') {
             const { name } = JSON.parse((await readBody(req)) || '{}');
             const base = String(name ?? '').trim().replace(/\.(frag|glsl)$/i, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '');

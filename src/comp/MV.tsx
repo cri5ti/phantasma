@@ -1,16 +1,21 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AbsoluteFill, Audio, cancelRender, continueRender, delayRender, getRemotionEnvironment, Img, Loop, OffthreadVideo, Sequence,
   staticFile, useCurrentFrame, useVideoConfig,
 } from 'remotion';
+import { faceRefs } from '../gen/faces';
 import { assetsVersion, configureAssets, onAssets, preloadImages } from '../gen/assets';
 import { preloadScenes, watchScenes } from '../gen/scene';
+import { isRigId, preloadRigs, watchRigs } from '../gen/rig';
 import { loadAnalysis, type AudioData } from '../core/audio';
 import { evalParams } from '../core/params';
 import { Tempo } from '../core/tempo';
 import type { Layer, MediaItem, Project } from '../core/types';
 import { SYSTEM_FONTS } from '../gen/shapes';
-import { COMMON_PARAMS, cssFilter, cssTransform, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from './common';
+import {
+  CAM_IDENTITY, CAMERA_PARAMS, cameraCss, cameraState, COMMON_PARAMS, css3d, cssFilter, tintMatrix, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS,
+  type CamState,
+} from './common';
 import { buildMask, drawGen, evalCtx, scratch, type Env } from './draw';
 import { feedbackFrame } from './feedback';
 
@@ -104,24 +109,28 @@ function useGenAssets(project: Project, asset: (p: string) => string, media: Map
   const ver = useSyncExternalStore(onAssets, assetsVersion);
   const uses = useMemo(
     () => project.layers.flatMap((l) => [{ gen: l.gen, params: l.params as Record<string, unknown> }, ...l.masks.map((m) => ({ gen: m.gen, params: m.params as Record<string, unknown> }))])
-      .filter((u) => u.gen === 'image' || u.gen?.startsWith('scene:')),
+      .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen?.startsWith('scene:') || isRigId(u.gen)),
     [project.layers],
   );
-  const key = JSON.stringify(uses.map((u) => [u.gen, u.gen === 'image' ? u.params.src : Object.entries(u.params).filter(([k]) => k.startsWith('tex_'))]));
+  const key = JSON.stringify(uses.map((u) => [u.gen, u.gen === 'image' || u.gen === 'mesh' ? u.params.src : u.gen === 'faces' ? [u.params.folder, u.params.count] : Object.entries(u.params).filter(([k]) => k.startsWith('tex_'))]));
   const rendering = getRemotionEnvironment().isRendering;
   useLayoutEffect(() => {
     if (!uses.length) return;
     const h = delayRender(`Loading scenes / images`);
-    Promise.all([preloadScenes(uses), preloadImages(uses.filter((u) => u.gen === 'image').map((u) => String(u.params.src ?? '')))])
-      .then(([problems]) => {
+    Promise.all([preloadScenes(uses), preloadRigs(uses), preloadImages([...uses.filter((u) => u.gen === 'image' || u.gen === 'mesh').map((u) => String(u.params.src ?? '')).filter((r) => !r.startsWith('layer:')), ...uses.filter((u) => u.gen === 'faces').flatMap((u) => faceRefs(u.params))])])
+      .then(([sceneProblems, rigProblems]) => {
+        const problems = [...sceneProblems, ...rigProblems];
         // the editor shows scene errors on the layer; a final render must not silently drop a layer
-        if (problems.length && rendering) cancelRender(new Error(`scene error:\n${problems.join('\n')}`));
+        if (problems.length && rendering) cancelRender(new Error(`scene / skeleton error:\n${problems.join('\n')}`));
         else continueRender(h);
       })
       .catch((e) => cancelRender(e));
   }, [key]);
   useEffect(() => {
-    if (!rendering) watchScenes();
+    if (!rendering) {
+      watchScenes();
+      watchRigs();
+    }
   }, []);
   return ver;
 }
@@ -136,7 +145,12 @@ export const MV: React.FC<MVProps> = ({ project, media, assetBase, useProxies, r
   useGenAssets(project, asset, mediaMap); // re-renders (→ redraws) when scenes / images land
   const tempo = useMemo(() => new Tempo(project.tempo, audio?.meta.beats ?? [], project.duration), [project.tempo, audio, project.duration]);
   const t = frame / fps;
-  const env: Env = { t, fps, W, H, audio, tempo, media: mediaMap, lyrics: project.lyrics };
+  const env: Env = { t, fps, W, H, audio, tempo, media: mediaMap, lyrics: project.lyrics, layers: project.layers };
+  let cam: CamState = CAM_IDENTITY;
+  if (project.camera) {
+    const cv = evalParams(project.camera, CAMERA_PARAMS, { t, audio, tempo, layerStart: 0, layerEnd: project.duration });
+    cam = cameraState(cv);
+  }
 
   const solo = project.layers.some((l) => l.solo);
   const layers = project.layers;
@@ -147,7 +161,7 @@ export const MV: React.FC<MVProps> = ({ project, media, assetBase, useProxies, r
       <AbsoluteFill style={{ isolation: 'isolate', overflow: 'hidden' }}>
         {layers.map((l, i) => {
           if (!l.enabled || (solo && !l.solo)) return null;
-          const props = { layer: l, below: layers[i - 1], env, asset, useProxies: !!useProxies, renderScale, maskScale, fontVer };
+          const props = { layer: l, below: layers[i - 1], env, cam, asset, useProxies: !!useProxies, renderScale, maskScale, fontVer };
           if (l.kind === 'gen') return t >= l.start && t < l.end ? <GenLayer key={l.id} {...props} /> : null;
           const from = Math.round(l.start * fps);
           const dur = Math.max(1, Math.round((l.end - l.start) * fps));
@@ -166,6 +180,7 @@ interface LayerProps {
   layer: Layer;
   below?: Layer;
   env: Env;
+  cam: CamState;
   asset: (p: string) => string;
   useProxies: boolean;
   renderScale: number;
@@ -182,9 +197,26 @@ function fadeFactor(l: Layer, t: number) {
 
 const fill: React.CSSProperties = { position: 'absolute', inset: 0, width: '100%', height: '100%' };
 
-const GenLayer: React.FC<LayerProps> = ({ layer, below, env, renderScale, maskScale }) => {
+/** Per-layer SVG colour-matrix filter (the tint), referenced from the CSS filter chain as url(#id). */
+const TintDef: React.FC<{ id: string; values: string }> = ({ id, values }) => (
+  <svg width={0} height={0} style={{ position: 'absolute' }} aria-hidden>
+    <filter id={id} colorInterpolationFilters="sRGB">
+      <feColorMatrix type="matrix" values={values} />
+    </filter>
+  </svg>
+);
+
+function useTint(c: Record<string, any>): { tid: string | null; def: React.ReactNode } {
+  const id = 'tint' + useId().replace(/[^\w-]/g, '');
+  const values = tintMatrix(c);
+  return values ? { tid: id, def: <TintDef id={id} values={values} /> } : { tid: null, def: null };
+}
+
+const GenLayer: React.FC<LayerProps> = ({ layer, below, env, cam, renderScale, maskScale }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   const c = evalParams(layer.params, COMMON_PARAMS, evalCtx(env, layer));
+  const tint = useTint(c);
+  const d3 = css3d(c, env.W, env.H, false);
   const cw = Math.round(env.W * renderScale);
   const ch = Math.round(env.H * renderScale);
   useLayoutEffect(() => {
@@ -252,12 +284,10 @@ const GenLayer: React.FC<LayerProps> = ({ layer, below, env, renderScale, maskSc
     }
   });
   return (
-    <canvas
-      ref={ref}
-      width={cw}
-      height={ch}
-      style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t), filter: cssFilter(c) }}
-    />
+    <div style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t), transform: cameraCss(cam, c.depth), ...d3.wrap }}>
+      {tint.def}
+      <canvas ref={ref} width={cw} height={ch} style={{ ...fill, transform: d3.transform, filter: cssFilter(c, tint.tid) }} />
+    </div>
   );
 };
 
@@ -274,13 +304,15 @@ function useMaskUrl(canvas: HTMLCanvasElement | null): string | null {
   return url;
 }
 
-const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, asset, useProxies, maskScale }) => {
+const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, useProxies, maskScale }) => {
   const item = layer.media ? env.media.get(layer.media) : undefined;
   const ec = evalCtx(env, layer);
   const c = evalParams(layer.params, COMMON_PARAMS, ec);
   const m = evalParams(layer.params, layer.kind === 'video' ? VIDEO_PARAMS : MEDIA_PARAMS, ec);
   const maskUrl = useMaskUrl(buildMask(layer, below, env, maskScale));
+  const tint = useTint(c);
   if (!item) return null;
+  const d3 = css3d(c, env.W, env.H, true);
   const src = asset(useProxies && item.proxy ? item.proxy : item.src);
   const mediaStyle: React.CSSProperties = {
     ...fill,
@@ -302,8 +334,9 @@ const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, asset, useProxies
     ? { maskImage: `url(${maskUrl})`, maskSize: '100% 100%', maskRepeat: 'no-repeat', WebkitMaskImage: `url(${maskUrl})`, WebkitMaskSize: '100% 100%', WebkitMaskRepeat: 'no-repeat' }
     : {};
   return (
-    <div style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t), ...maskStyle }}>
-      <div style={{ ...fill, transform: cssTransform(c), filter: cssFilter(c), overflow: 'hidden' }}>{content}</div>
+    <div style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t), transform: cameraCss(cam, c.depth), ...maskStyle, ...d3.wrap }}>
+      {tint.def}
+      <div style={{ ...fill, transform: d3.transform, filter: cssFilter(c, tint.tid), overflow: 'hidden' }}>{content}</div>
     </div>
   );
 };

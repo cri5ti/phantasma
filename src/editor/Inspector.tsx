@@ -1,12 +1,17 @@
 import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import type { Draft } from 'immer';
-import { COMMON_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/common';
+import { CAMERA_PARAMS, COMMON_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/common';
 import { defaults, type ParamDef } from '../core/params';
 import { newMask } from '../core/project';
 import { BLEND_MODES, type Layer, type Mask, type ParamValue, type Project } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { getGen, GENERATORS } from '../gen/registry';
 import { isSceneId, loadScene, sceneError, sceneFile } from '../gen/scene';
+import { isRigId, loadRig, rigError, rigFile, rigInfo } from '../gen/rig';
+import { isLayerSrc, LAYER_SRC } from '../gen/mesh';
+import { autoMesh, clearMesh, keyRest, meshCtx, precompose } from './meshEdit';
+import { isAnimated } from '../core/params';
+import { useTempo } from './store';
 import { ParamField } from './ParamField';
 import { fmtTime, store, useStore, useTime } from './store';
 import { TempoPanel } from './TempoPanel';
@@ -57,8 +62,14 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
   const assetVer = useSyncExternalStore(onAssets, assetsVersion);
   const gen = getGen(layer.gen);
   const typeDefs: ParamDef[] = layer.kind === 'gen' ? [...(gen?.params ?? []), ...TRAIL_PARAMS] : layer.kind === 'video' ? VIDEO_PARAMS : MEDIA_PARAMS;
-  const groups = useMemo(() => groupBy([...typeDefs, ...COMMON_PARAMS]), [layer.kind, layer.gen, gen]);
+  // skeleton bone groups go last (there can be many)
+  const groups = useMemo(() => {
+    const g = groupBy([...typeDefs, ...COMMON_PARAMS].filter((d) => !d.hidden));
+    return [...g.filter(([k]) => !k.startsWith('Bone')), ...g.filter(([k]) => k.startsWith('Bone'))];
+  }, [layer.kind, layer.gen, gen]);
   const sceneErr = isSceneId(layer.gen) ? sceneError(layer.gen) : undefined;
+  const rigErr = isRigId(layer.gen) ? rigError(layer.gen) : undefined;
+  const rig = isRigId(layer.gen) ? rigInfo(layer.gen) : undefined;
   const setParam = (key: string) => (v: ParamValue | undefined, merge?: string) =>
     editLayer(layer.id, (l) => {
       if (v === undefined) delete l.params[key];
@@ -86,6 +97,24 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           {sceneErr ? <pre className="scene-error">{sceneErr}</pre> : <div className="hint">Edit the .frag file, save, and the layer recompiles. Header lines <code>// @param</code> and <code>// @tex</code> define the controls below.</div>}
         </Section>
       ) : null}
+      {isRigId(layer.gen) ? (
+        <Section title="Skeleton" key={`rig${assetVer}`}>
+          <div className="grid2">
+            <label>File</label>
+            <span className="scene-file" title="edit the rig JSON in your editor — it reloads on save">{rigFile(layer.gen)}</span>
+            <label />
+            <button onClick={() => loadRig(rigFile(layer.gen!), true)}>↻ Reload</button>
+            {rig ? (<><label>Rig</label><span className="dim">{rig.order.length} bones · {rig.data.parts.length} parts</span></>) : null}
+          </div>
+          {rigErr ? <pre className="scene-error">{rigErr}</pre> : (
+            <div className="hint">
+              Pose with the <b>Bone</b> groups below (rotation is around the joint; children follow). Turn on <i>Show bones</i> to see the joints.
+              Keyframe <i>Assemble</i> 0 → 1 to build the character from its parts. Joints, parts and draw order live in the rig file.
+            </div>
+          )}
+        </Section>
+      ) : null}
+      {layer.gen === 'mesh' ? <MeshPanel layer={layer} key={`mesh${assetVer}`} /> : null}
       {gen?.presets ? (
         <Section title="Preset">
           <div className="grid2">
@@ -128,7 +157,7 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         </div>
       </Section>
       {groups.map(([g, defs]) => (
-        <Section key={g} title={g} defaultOpen={g !== 'Look'}>
+        <Section key={g} title={g} defaultOpen={g !== 'Look' && g !== 'Tint' && g !== '3D' && !g.startsWith('Bone')}>
           {defs.map((d) => (
             <ParamField key={d.key} def={d} raw={layer.params[d.key]} onChange={setParam(d.key)} mergeKey={`${layer.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
           ))}
@@ -136,6 +165,69 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
       ))}
       <MasksPanel layer={layer} />
     </div>
+  );
+};
+
+/** Mesh deform layer: source, overlay modes, mesh tools, precompose. */
+const MeshPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
+  const media = useStore((s) => s.media);
+  const layers = useStore((s) => s.project.layers);
+  const mode = useStore((s) => s.meshEdit);
+  const radius = useStore((s) => s.meshRadius);
+  const t = useTime();
+  const tempo = useTempo();
+  const [cols, setCols] = useState(14);
+  const ctx = meshCtx(layer, t, tempo, false);
+  const src = String(layer.params.src ?? '');
+  const raw = layer.params.deform;
+  const keys = isAnimated(raw) ? raw.$k?.length ?? 0 : 0;
+  const ok = typeof ctx !== 'string';
+  return (
+    <Section title="Mesh deform">
+      <div className="grid2">
+        <label>Source</label>
+        <select value={src} onChange={(e) => editLayer(layer.id, (l) => { l.params.src = e.target.value; })}>
+          <option value="">choose…</option>
+          <optgroup label="Images">
+            {media.filter((m) => m.kind === 'image').map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+          </optgroup>
+          <optgroup label="Layer (precompose)">
+            {layers.filter((l) => l.id !== layer.id && l.kind === 'gen').map((l) => <option key={l.id} value={LAYER_SRC + l.id}>{l.name}</option>)}
+          </optgroup>
+        </select>
+        {ok ? (<><label>Mesh</label><span className="dim">{ctx.mesh.pts.length} points · {ctx.mesh.tris.length} triangles · {keys} deform keys</span></>) : null}
+      </div>
+      <div className="mesh-modes">
+        <button className={mode === 'off' ? 'on' : ''} onClick={() => store.set({ meshEdit: 'off' })}>Off</button>
+        <button className={mode === 'mesh' ? 'on' : ''} onClick={() => store.set({ meshEdit: 'mesh' })} title="edit the rest mesh on the player">✎ Mesh</button>
+        <button className={mode === 'animate' ? 'on' : ''} onClick={() => store.set({ meshEdit: 'animate' })} title="drag points on the player to key the deform at the playhead">⤧ Animate</button>
+      </div>
+      {mode === 'mesh' ? <div className="hint">On the player: click to add a point · drag to move · Alt+click / right-click to delete. Put points along what should bend (e.g. a cape) and pin the parts that must stay (a row of points along the body edge). Triangles rebuild automatically; existing deform keys are carried over.</div> : null}
+      {mode === 'animate' ? (
+        <>
+          <div className="grid2">
+            <label title="drag falloff: points within this distance (source px) follow, softly">Radius</label>
+            <div className="num">
+              <input type="range" min={0} max={800} step={5} value={radius} onChange={(e) => store.set({ meshRadius: Number(e.target.value) })} />
+              <input type="number" step={5} value={radius} onChange={(e) => store.set({ meshRadius: Math.max(0, Number(e.target.value)) })} />
+            </div>
+          </div>
+          <div className="hint">Drag on the player to key the deform at the playhead (red = moved). Radius 0 moves single points. Keys are in the dopesheet as “Mesh deform” — move them, change easing, delete.</div>
+        </>
+      ) : null}
+      {ok ? (
+        <div className="btns" style={{ marginTop: 6 }}>
+          <input type="number" min={2} max={60} value={cols} style={{ width: 48 }} title="grid columns" onChange={(e) => setCols(Math.max(2, Math.min(60, Number(e.target.value))))} />
+          <button onClick={() => autoMesh(layer, ctx, cols)} title="grid of points over the opaque part of the source (keeps the animation, remapped)">▦ Auto mesh</button>
+          <button onClick={() => keyRest(layer, ctx, t)} title="key all points at rest at the playhead">◇ Rest key</button>
+          <button onClick={() => clearMesh(layer, ctx)} title="back to a plain rectangle, deform cleared">✕ Clear</button>
+        </div>
+      ) : <div className="hint">{ctx}</div>}
+      <div className="btns" style={{ marginTop: 6 }}>
+        <button onClick={() => precompose(layer)} title="new mesh deform layer on top, fed by this one — a second deform over the first. This layer is switched off (it still feeds the precomp) and hands over its opacity / look / 3D / tint / parallax and fades.">⧉ Precompose → deform on top</button>
+      </div>
+      {isLayerSrc(src) ? <div className="hint">Deforming the output of another layer (stage space). Keep the source layer switched off — it still renders into this one.</div> : null}
+    </Section>
   );
 };
 
@@ -244,6 +336,26 @@ const ProjectPanel: React.FC = () => {
           <span className="mono">{p.audio}</span>
         </div>
       </Section>
+      {groupBy(CAMERA_PARAMS).map(([g, defs]) => (
+        <Section key={g} title={g} defaultOpen={g === 'Camera'}>
+          {g === 'Camera' ? <div className="hint">Keyframe <i>Pan X</i> to truck around the subject. Each layer's <i>Parallax depth</i> (3D group) sets how it slides: at the <i>Focus depth</i> it stays put, behind it slides with the camera, in front slides against it.</div> : null}
+          {defs.map((d) => (
+            <ParamField
+              key={d.key}
+              def={d}
+              raw={p.camera?.[d.key]}
+              mergeKey={`camera.${d.key}`}
+              layerStart={0}
+              layerEnd={p.duration}
+              onChange={(v, merge) => ep((x) => {
+                x.camera ??= {};
+                if (v === undefined) delete x.camera[d.key];
+                else x.camera[d.key] = v as any;
+              }, merge)}
+            />
+          ))}
+        </Section>
+      ))}
       <Section title={`Markers (${p.markers.length})`}>
         <button onClick={() => ep((d) => { d.markers.push({ t, label: `M${d.markers.length + 1}` }); d.markers.sort((a, b) => a.t - b.t); })}>+ marker at {fmtTime(t)} (M)</button>
         {p.markers.map((m, i) => (

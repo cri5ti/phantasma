@@ -41,7 +41,7 @@ const CUE_COLOR = '#4dd4ff';
 const NO_CUES: Cue[] = [];
 const NO_GROUPS: Group[] = [];
 
-const KIND_COLORS: Record<string, string> = { video: '#3b6ea8', image: '#3b8a8a', visualizer: '#8a4fd0', shader: '#c0508a', shape: '#7a7a3a', text: '#b07a2a', fill: '#555', particles: '#2f8a6a', scene: '#b0603a' };
+const KIND_COLORS: Record<string, string> = { video: '#3b6ea8', image: '#3b8a8a', visualizer: '#8a4fd0', shader: '#c0508a', shape: '#7a7a3a', text: '#b07a2a', fill: '#555', particles: '#2f8a6a', scene: '#b0603a', skeleton: '#5a8f3c', deform: '#3c8f7a' };
 
 function layerColor(l: Layer) {
   if (l.color) return l.color;

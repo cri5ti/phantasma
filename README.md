@@ -152,6 +152,56 @@ fbm()`), plus `uLayerT uFps uBpm uBeatPhase uBarPhase`, `luma()`, `screenB()` an
 `vUv` and texture uvs both have their origin bottom-left. For seamless loops, drive all motion from
 `fract(uTime / loopSec)` with whole cycles per loop (see `9 - midnight train/scenes/night-window.frag`).
 
+## 3D cards & tint (every layer)
+
+Each layer can be turned in perspective as a flat card, with no bending (*3D* group): **Tilt X° / Turn Y°** around a
+**pivot** (0 = left/top edge, 1 = right/bottom), **Depth Z** toward or away from the camera, and **Perspective** (camera
+distance). A page hinged on its left edge is `Pivot X = 0`, `Turn Y` 90 → 0; a pop-up hinged at the bottom is
+`Pivot Y = 1`, `Tilt X` −90 → 0. Keep the far edge receding (left hinge: positive Turn Y, right hinge: negative),
+otherwise it swings behind the camera. Layers never intersect in depth: each is flattened in stack order, like cut paper.
+**Tint** (*Tint* group) is a colour matrix applied before the look filters: `multiply` (coloured light), `colorize`,
+`fill` (flat colour: depth haze, silhouettes, "lights off") and `add` (glow / white flash). All of these are keyframeable.
+
+## Skeleton layers (cut-out characters)
+
+A rig is a sprite atlas plus a JSON file in the project, `rigs/<name>.rig.json` (format documented at the top of
+`src/gen/rig.ts`): bones with a joint position and parent, and parts (an atlas crop placed in rig space and hung on a
+bone, in draw order). Add it from **＋ Generator → Skeletons**. The Inspector gets one *Bone* group per bone
+(rotate around the joint, move, scale X/Y; children follow) plus *Show bones* to see the joints. **Assemble** 0 → 1 flies
+the parts in one after another (*Scatter*, *Scatter spin*, *Stagger*, optional `assembleOrder`). Like scene files, the rig
+file reloads on save, and errors are shown in the Inspector and fail a final render.
+
+**Groove** (skeleton layers) bounces a character on the tempo map, feet planted: each bounce stretches the body up
+along a diagonal (*Angle°* from vertical, *Bounce* size) and lands with a *Land squash* on the beat, alternating left /
+right. *Phase (beats)* shifts it until it sits on the music, *Every (beats)* sets the rate, *Snap* the arc shape, *Hop*
+lifts the whole body. Keyframe *Groove* (the master amount) to start / stop it.
+
+## Mesh deform layers (Spine-style)
+
+**＋ Generator → Deform → Mesh deform** draws an image (or another layer) through a triangle mesh you can bend and
+keyframe. In the Inspector's *Mesh deform* panel pick the **Source**, then work on the player:
+
+- **✎ Mesh**: click to add a point, drag to move, Alt+click / right-click to delete. Put points along what should bend
+  (a cape) and a row of pins along what must stay (the body edge); triangles rebuild automatically. **▦ Auto mesh**
+  lays a grid over the opaque part of the image. Changing the mesh keeps existing animation (offsets are re-interpolated).
+- **⤧ Animate**: drag points to key the deform at the playhead; *Radius* drags neighbours along with a soft falloff
+  (0 = single points). Keys show in the dopesheet as *Mesh deform* (move, ease, delete). **◇ Rest key** keys the rest pose.
+- *Placement* (fit / image scale / offset), *Body* (squash around the anchor = feet) and *Groove* (beat bounce) work like
+  on skeleton layers.
+- **⧉ Precompose → deform on top** adds a second mesh layer fed by this one (source `layer:<id>`, stage space) for a
+  deform over a deform. The original is switched off — it still renders into the precomp — and hands over its opacity,
+  look, 3D, tint, parallax and fades.
+
+The deform is a keyframeable number vector (`vec:dx,dy,…`) that interpolates per component with the key's easing.
+Rendering is WebGL (no seams between triangles).
+
+## Camera & parallax
+
+With no layer selected, the Inspector shows the project **Camera**. Keyframe *Pan X* for a slow truck: every layer
+slides by its **Parallax depth** (3D group) relative to the camera's *Focus depth* — layers at the focus (the
+character) stay put, layers behind slide with the camera, layers in front slide against it. Scale full-frame layers a
+little over 1 so the slide never shows their edges. Camera keys don't show in the dopesheet.
+
 The **Image** generator (*Fills*) draws any media image with cover / contain / stretch / tile and scroll (with a
 loop-exact speed rounding). Being a generator, it also works as a **mask source** (e.g. a painted luminance matte).
 
