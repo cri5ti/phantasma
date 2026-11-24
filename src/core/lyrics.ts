@@ -199,6 +199,23 @@ export function toLRC(l: Lyrics): string {
   return out.join('\n');
 }
 
+/** Lines → SRT subtitles, one cue per lyric line. Cues are held at least `minDur` s (never past the next line). */
+export function toSRT(l: Lyrics, minDur = 1): string {
+  const ts = (t: number) => {
+    const ms = Math.round(Math.max(0, t) * 1000);
+    const p = (n: number, w = 2) => String(n).padStart(w, '0');
+    return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+  };
+  const lines = l.lines.filter((x) => x.words.length);
+  return lines.map((line, i) => {
+    const start = lineStart(line);
+    let end = Math.max(lineEnd(line), start + minDur);
+    const next = lines[i + 1];
+    if (next) end = Math.min(end, Math.max(lineStart(next), lineEnd(line)));
+    return `${i + 1}\n${ts(start)} --> ${ts(Math.max(end, start + 0.05))}\n${lineText(line)}\n`;
+  }).join('\n');
+}
+
 /** Apply refined word timings (same order as the flattened words) from the local forced aligner. */
 export function applyRefined(l: Lyrics, refined: ({ t: number; e: number; p: number } | null)[]): Lyrics {
   let k = 0;

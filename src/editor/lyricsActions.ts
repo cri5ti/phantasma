@@ -1,5 +1,5 @@
 // Lyrics timing actions: transcribe → align to the user's lyrics → (optional) isolate vocals + refine word timing.
-import { alignLyrics, applyRefined, fromTranscript, lineEnd, lineStart, toLRC, type AsrSegment, type AsrWord } from '../core/lyrics';
+import { alignLyrics, applyRefined, fromTranscript, lineEnd, lineStart, toLRC, toSRT, type AsrSegment, type AsrWord } from '../core/lyrics';
 import { uid } from '../core/project';
 import type { Cue, Lyrics } from '../core/types';
 import { sb, task } from './storyActions';
@@ -100,3 +100,14 @@ export const removeCue = (id: string) => store.edit((d) => { d.cues = (d.cues ??
 export const renameCue = (id: string, label: string) => store.edit((d) => { const c = d.cues?.find((x) => x.id === id); if (c) c.label = label; }, `cue-label-${id}`);
 export const moveCue = (id: string, t: number) =>
   store.edit((d) => { const c = d.cues?.find((x) => x.id === id); if (c) c.t = +Math.max(0, Math.min(d.duration, t)).toFixed(3); d.cues?.sort((a, b) => a.t - b.t); }, `cue-move-${id}`);
+
+/** Download the timed lyrics as an .srt subtitle file (one cue per line). */
+export function downloadSRT() {
+  const l = store.state.project.lyrics;
+  if (!l?.lines.length) return;
+  const url = URL.createObjectURL(new Blob([toSRT(l)], { type: 'application/x-subrip;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = 'lyrics.srt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

@@ -1,6 +1,6 @@
 // Brief tab block: get word-timed lyrics (transcribe → align to the text above → optional local refine).
 import React, { useEffect, useState } from 'react';
-import { alignStored, lyricsToBrief, lyricsTools, refineTiming, separateVocals, transcribe, type LyricsTools } from './lyricsActions';
+import { alignStored, downloadSRT, lyricsToBrief, lyricsTools, refineTiming, separateVocals, transcribe, type LyricsTools } from './lyricsActions';
 import { store, useStore } from './store';
 
 export const LyricsSync: React.FC = () => {
@@ -41,6 +41,7 @@ export const LyricsSync: React.FC = () => {
           ⌖ Refine timing
         </button>
         <button disabled={!words} onClick={lyricsToBrief} title="write the timed lines into the lyrics box as LRC, so the storyboard AI plans against real timings">→ LRC</button>
+        <button disabled={!words} onClick={downloadSRT} title="download the timed lyrics as an .srt subtitle file, one cue per line">⇩ SRT</button>
       </div>
       <div className="row">
         <label className="chk" title="transcribe the isolated vocal stem when one exists"><input type="checkbox" checked={useVocals} onChange={(e) => setUseVocals(e.target.checked)} /> use vocal stem</label>
