@@ -1,11 +1,14 @@
 // Inspector for a cut between two clips: add a transition (cross fade / morph), its length — as a total and as the
 // share of each clip it takes — alignment around the cut, the type's settings, and applying it to every cut on the track.
 import * as L from 'lucide-react';
-import React from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
+import { FaceEditor } from './FaceEditor';
+import { assetsVersion, onAssets } from '../gen/assets';
 import { containerOf } from '../core/timeline';
 import { nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
 import type { Layer, Prim, Transition } from '../core/types';
-import { getGen } from '../gen/registry';
+import { facePair } from '../gen/facemorph';
+import type { MediaItem } from '../core/types';
 import { ParamField } from './ParamField';
 import { fmtTime, store, useStore } from './store';
 import { editCur } from './tracks';
@@ -23,10 +26,26 @@ const Num: React.FC<{ v: number; step?: number; min?: number; max?: number; onSe
   </span>
 );
 
-const morphable = (a: Layer, b: Layer) => a.kind === 'gen' && b.kind === 'gen' && a.gen === b.gen && !!getGen(b.gen)?.morph && (a.gen !== 'face' || a.params.folder === b.params.folder);
+/** can these two clips morph: two pictures of one face set (null = no, undefined = still checking) */
+function morphable(a: Layer, b: Layer, media: MediaItem[]): boolean | undefined {
+  if (a.kind !== 'image' || b.kind !== 'image') return false;
+  const ma = media.find((m) => m.id === a.media), mb = media.find((m) => m.id === b.media);
+  if (!ma || !mb) return false;
+  const p = facePair(ma.src, mb.src);
+  return p === undefined ? undefined : !!p;
+}
+/** the face pair of two clips (for the point editor), when they morph */
+function pairOf(a: Layer, b: Layer, media: MediaItem[]) {
+  const ma = media.find((m) => m.id === a.media), mb = media.find((m) => m.id === b.media);
+  return a.kind === 'image' && b.kind === 'image' && ma && mb ? facePair(ma.src, mb.src) ?? null : null;
+}
+const NO_MORPH = 'Morph needs two pictures of one face set (analyze/faces.py output, in a media folder); these two cross fade.';
 
 export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const layers = useStore((s) => containerOf(s.project, s.comp).layers);
+  const media = useStore((s) => s.media);
+  useSyncExternalStore(onAssets, assetsVersion); // face sets load asynchronously
+  const [editing, setEditing] = useState(false);
   const to = layers.find((l) => l.id === id);
   const from = to ? prevClip(layers, to) : undefined;
   const lastType = lastTransition().type;
@@ -64,7 +83,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
               </button>
             ))}
           </div>
-          {lastType === 'morph' && !morphable(from, to) ? <div className="hint warn">Morph needs two Face clips of the same face set; these two would cross fade.</div> : null}
+          {lastType === 'morph' && morphable(from, to, media) === false ? <div className="hint warn">{NO_MORPH}</div> : null}
         </div>
       </div>
     );
@@ -92,6 +111,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
     else if (mode === 'before') { t.a = Math.min(T, room.a); t.b = 0; }
     else { t.a = 0; t.b = Math.min(T, room.b); }
   });
+  const pair = tr.type === 'morph' ? pairOf(from, to, media) : null;
   const setParam = (k: string) => (v: unknown) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v as Prim }; }, merge(k));
   const clamped = w && (Math.abs(w.a - tr.a) > 1e-3 || Math.abs(w.b - tr.b) > 1e-3);
   const pct = (x: number, len: number) => (len > 0 ? (x / len) * 100 : 0);
@@ -118,7 +138,16 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
             ))}
           </div>
           <div className="hint">{def.hint}.</div>
-          {tr.type === 'morph' && !morphable(from, to) ? <div className="hint warn">These two clips can't morph (needs two Face clips of the same face set) — they cross fade.</div> : null}
+          {tr.type === 'morph' && morphable(from, to, media) === false ? <div className="hint warn">{NO_MORPH}</div> : null}
+          {tr.type === 'morph' && pair ? (
+            <button onClick={() => setEditing(true)} title="move the face landmarks of both pictures (bulk tools), paint what's hidden behind the face, preview live">
+              <L.ScanFace /> Edit morph points…
+            </button>
+          ) : null}
+          {editing && pair && tr.type === 'morph' ? (
+            <FaceEditor pair={pair} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
+              onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
+          ) : null}
         </div>
       </div>
       <div className="isec open">

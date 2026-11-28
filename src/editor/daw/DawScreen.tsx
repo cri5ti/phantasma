@@ -13,6 +13,9 @@ import { engine } from './engine';
 import { FxRack } from './Fx';
 import { Knob, fmtValue } from './Knob';
 import { tip } from '../Tooltip';
+import { alignBest, lyricsTools } from '../lyricsActions';
+import { detachLyrics, followLyrics, transcribeTrack } from './lyrics';
+import { toggleHistory } from '../history/HistoryPanel';
 import {
   addTracks, blockById, copySelection, dawTempo, deleteSelection, detectTempo, duplicate, dw, editDaw, editTrack, hasSession, listFiles,
   loadAll, moveTrack, paste, redetect, removeTrack, selectAll, session, snap, songLength, splitSmart, useDw, useEngine, usesSongTempo,
@@ -128,6 +131,7 @@ const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
         <input type="checkbox" checked={!!daw?.toVideo} onChange={(e) => editDaw((d) => { d.toVideo = e.target.checked; })} /> mix → video
       </label>
       <button className="dw-tb" onClick={(e) => addTrackMenu(e.clientX, e.clientY, files)} {...tip('Add a track', 'From an audio file in stems/ or the project folder')}><L.Plus /> Track</button>
+      <button className="dw-tb" onClick={() => toggleHistory('daw')} {...tip('History', 'Snapshots of the DAW session (save stable versions, fork, compare) and every action of this session', 'H')}><L.History /></button>
       <button className="dw-tb" onClick={() => dw.set({ help: !dw.get().help })} {...tip('Keyboard shortcuts')}><L.Keyboard /></button>
     </div>
   );
@@ -326,6 +330,8 @@ const Side: React.FC = () => {
           <div className="dim mono">{t.src} · {t.blocks.length} blocks</div>
           <h5>Effects</h5>
           <FxRack t={t} />
+          <h5>Lyrics</h5>
+          <LyricsBox t={t} />
           <h5>Blocks from silence</h5>
           <div className="dw-detect">
             <label title="quieter than this counts as silence">threshold <input type="number" value={detect.threshold} step={1} min={-90} max={-10} onKeyDown={(e) => e.stopPropagation()} onChange={(e) => dw.set({ detect: { ...detect, threshold: Number(e.target.value) } })} /> dB</label>
@@ -344,6 +350,50 @@ const Side: React.FC = () => {
   );
 };
 
+const LyricsBox: React.FC<{ t: DawTrack }> = ({ t }) => {
+  const dl = useStore((s) => s.project.daw?.lyrics);
+  const projected = useStore((s) => s.project.lyrics);
+  const hasSheet = useStore((s) => !!s.project.sheet?.blocks.some((b) => b.lines.some((l) => l.text.trim())));
+  const briefText = useStore((s) => !!s.project.storyboard?.brief.lyrics.trim());
+  const busy = useStore((s) => s.busy);
+  const [tools, setTools] = useState<{ openai: boolean; stemTranscript: boolean } | null>(null);
+  useEffect(() => {
+    void Promise.all([lyricsTools().catch(() => null), transcriptOf()]).then(([tl, tr]) => setTools({ openai: !!tl?.openai, stemTranscript: tr?.stem === t.src }));
+  }, [t.src, busy]);
+  const following = dl?.src === t.src;
+  const other = dl && !following ? session().tracks.find((x) => x.src === dl.src) : null;
+  const running = !!busy && !busy.startsWith('⚠');
+  const words = dl?.lines.reduce((a, l) => a + l.words.length, 0) ?? 0;
+  const played = projected?.lines.reduce((a, l) => a + l.words.length, 0) ?? 0;
+  const timed = projected?.lines.length ?? 0;
+  const go = (f: () => Promise<unknown>) => () => void f().catch((e) => store.set({ busy: `⚠ ${e?.message ?? e}` }));
+  const text = hasSheet ? 'the lyric sheet' : briefText ? 'the lyrics in the storyboard brief' : 'nothing yet — Whisper’s own words';
+  return (
+    <div className="dw-lyr">
+      {following ? (
+        <>
+          <div>The lyrics follow this track: <b>{dl!.lines.length}</b> lines, {words} words{played !== words ? <span className="dim"> ({played} in the arrangement)</span> : null}{dl!.source?.model ? <span className="dim"> · {dl!.source.model}</span> : null}</div>
+          <div className="dim">Move, split, sweep or duplicate its blocks and the words come along. Fine-tune them on the Edit stage’s Lyrics lane — the edits land back on this stem.</div>
+        </>
+      ) : other ? (
+        <div className="dim">The lyrics follow <b>{other.name}</b>.</div>
+      ) : (
+        <div className="dim">Let this stem carry the lyrics: its blocks then move the words on the video timeline too.{timed ? ` The ${timed} timed lines you have are kept.` : ''}</div>
+      )}
+      <div className="dw-row">
+        {!following ? <button onClick={() => followLyrics(t)} {...tip(other ? 'Follow this track instead' : 'Follow this track', timed ? 'Keeps the lyrics already timed on the video timeline, now carried by this stem' : 'Then transcribe it to get word timings')}>{other ? 'Follow this instead' : 'Follow this track'}</button> : null}
+        <button className="accent" disabled={running || !tools?.openai} onClick={go(() => transcribeTrack(t))}
+          {...tip('Transcribe + align', `Whisper transcribes this stem (much cleaner than the full mix) with word timings, then aligns ${text} to it. Replaces the words on this stem${tools && !tools.openai ? '. Needs OPENAI_API_KEY in .env' : ''}`)}><L.Mic /> Transcribe + align</button>
+        {following ? <button disabled={running || !tools?.stemTranscript} onClick={go(() => alignBest())} {...tip('Re-align', `The saved transcript of this stem against ${text} — no API call; use after fixing the lyrics`)}><L.ArrowLeftRight /> Re-align</button> : null}
+        {following ? <button onClick={() => detachLyrics()} {...tip('Detach', 'Stop following: the video timeline keeps the lyrics exactly as they are now')}>Detach</button> : null}
+      </div>
+      {running && busy ? <div className="dim">{busy}…</div> : busy?.startsWith('⚠') ? <div className="err">{busy.slice(2)}</div> : null}
+    </div>
+  );
+};
+
+const transcriptOf = () => fetch('/api/lyrics/transcript').then((r) => (r.ok ? r.json() : null)).catch(() => null) as Promise<{ stem?: string } | null>;
+
 // ---- keys -----------------------------------------------------------------------------------------------
 
 const KEYS: [string, string][] = [
@@ -355,7 +405,7 @@ const KEYS: [string, string][] = [
   ['V / C / B', 'select / split / sweep tool'], ['sweep: drag →  / ←', 'insert time / remove the time before the point, every track (Shift: one track)'],
   ['L', 'loop on / off'], ['I / O', 'loop start / end at the playhead'], ['ruler top strip', 'drag: set the loop · drag it or its ends · double-click: on/off'],
   ['select blocks / range', 'the loop follows the selection'], ['Alt+Shift + drag', 'waveform scale (all tracks)'], ['G', 'snap on/off — Alt while dragging: free'], ['+ / −, ⌘ wheel', 'zoom'], ['Shift+Z', 'fit the song'],
-  ['Alt + wheel', 'track height'], ['M / Shift+M', 'mute / solo the focused track'], ['⌘Z / ⇧⌘Z', 'undo / redo'],
+  ['Alt + wheel', 'track height'], ['M / Shift+M', 'mute / solo the focused track'], ['⌘Z / ⇧⌘Z', 'undo / redo'], ['H', 'history: snapshots + every action'],
 ];
 
 function useKeys() {
@@ -388,6 +438,7 @@ function useKeys() {
       else if (k === 'v') dw.set({ tool: 'select' });
       else if (k === 'c') dw.set({ tool: 'split' });
       else if (k === 'b') dw.set({ tool: 'sweep' });
+      else if (k === 'h') toggleHistory('daw');
       else if (k === 'l') dw.set({ looping: !u.looping, loop: u.loop ?? { a: 0, b: songLength() } });
       else if (k === 'i') setLoopEdge('a');
       else if (k === 'o') setLoopEdge('b');

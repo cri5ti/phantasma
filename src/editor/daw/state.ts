@@ -8,7 +8,7 @@ import {
 } from '../../core/daw';
 import { Tempo } from '../../core/tempo';
 import type { DawBlock, DawFxType, DawSession, DawTrack, Project } from '../../core/types';
-import { store } from '../store';
+import { store, type EditOpts } from '../store';
 import { engine } from './engine';
 
 export interface Range { a: number; b: number; tracks: string[] }
@@ -95,7 +95,7 @@ const EMPTY = newSession();
 export const session = (): DawSession => store.state.project.daw ?? EMPTY;
 export const hasSession = () => !!store.state.project.daw;
 
-export function editDaw(fn: (d: Draft<DawSession>, p: Draft<Project>) => void, merge?: string) {
+export function editDaw(fn: (d: Draft<DawSession>, p: Draft<Project>) => void, merge?: string | EditOpts) {
   store.edit((p) => {
     // a project without a song file plays the DAW mix in its video from the start
     p.daw ??= newSession(120, 0, 4, !p.audio);
@@ -174,7 +174,7 @@ export function addTracks(files: string[]) {
       d.bpm = p.tempo[0].bpm; d.offset = p.tempo[0].beatOffset; d.beatsPerBar = p.tempo[0].beatsPerBar || 4;
     }
     d.tracks.push(...added);
-  });
+  }, { label: added.length > 1 ? `Add ${added.length} tracks` : `Add ‘${added[0]?.name}’` });
   added.forEach((t) => toDetect.add(t.id));
   if (!dw.get().track && added[0]) dw.set({ track: added[0].id });
   for (const t of added) void engine.load(t.src).then(() => detectPending());
@@ -263,13 +263,13 @@ export function splitSmart() {
 export function deleteSelection() {
   const r = ui.range;
   if (r) {
-    editDaw((d) => { for (const t of d.tracks) if (r.tracks.includes(t.id)) t.blocks = carve(t.blocks as DawBlock[], r.a, r.b, () => uid('b')); });
+    editDaw((d) => { for (const t of d.tracks) if (r.tracks.includes(t.id)) t.blocks = carve(t.blocks as DawBlock[], r.a, r.b, () => uid('b')); }, { label: 'Cut out a range' });
     dw.set({ sel: [], range: null });
     return;
   }
   if (!ui.sel.length) return;
   const ids = new Set(ui.sel);
-  editDaw((d) => { for (const t of d.tracks) t.blocks = t.blocks.filter((b) => !ids.has(b.id)); });
+  editDaw((d) => { for (const t of d.tracks) t.blocks = t.blocks.filter((b) => !ids.has(b.id)); }, { label: ids.size > 1 ? `Delete ${ids.size} blocks` : 'Delete a block' });
   dw.set({ sel: [] });
 }
 
@@ -309,6 +309,7 @@ export function paste(t: number, base?: number) {
   const s = session();
   const b0 = base ?? Math.max(0, s.tracks.findIndex((x) => x.id === ui.track));
   const ids = new Set<string>();
+  const key = `daw-paste-${Date.now()}`;
   editDaw((d) => {
     for (const { ti, b } of clip) {
       const tr = d.tracks[Math.min(d.tracks.length - 1, b0 + ti)];
@@ -317,8 +318,8 @@ export function paste(t: number, base?: number) {
       ids.add(nb.id);
       tr.blocks.push(nb);
     }
-  });
-  carveUnder(ids);
+  }, { merge: key, label: clip.length > 1 ? `Paste ${clip.length} blocks` : 'Paste' });
+  carveUnder(ids, key);
   dw.set({ sel: [...ids], range: null });
 }
 

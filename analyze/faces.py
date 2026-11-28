@@ -7,7 +7,10 @@ usage (from mvgen/, with the face venv — see below):
 out  <project>/footage/faces/<name>/<name>-01.png …  RGBA cut-outs (green keyed out, label tags removed) — in a media folder,
                                                   so they are ordinary footage: drop them on a track, morph between them
      <project>/footage/faces/<name>/faces.json      size, per-face points (478 MediaPipe landmarks + an outer ring of
-                                                  anchors placed in each face's own frame) and the shared triangulation
+                                                  anchors placed in each face's own frame) and the shared triangulation;
+                                                  per face also the landmarks as detected (raw, folded where the head
+                                                  turns away), their depth z (px, smaller = nearer) and visibility 0..1 —
+                                                  the morph draws the face with a depth test from these
      <project>/_phantasma/faces/<name>-debug.png    landmarks drawn on every face
      (--out puts the set elsewhere, relative to the project; keep it inside a media folder and rescan the media)
 
@@ -54,6 +57,53 @@ def procrustes(src, dst):
     return s, R, mu_d - s * R @ mu_s
 
 
+def visibility(P, Z, tris, w, h, tol):
+    """Per landmark 0..1: how much of the face around it the camera sees (a z-buffer of the face mesh: a triangle is
+    visible when it faces the camera and nothing nearer covers its centre; a landmark = the share of its triangles)."""
+    s = 0.5
+    W2, H2 = int(w * s) + 2, int(h * s) + 2
+    zb = np.full((H2, W2), np.inf)
+    for t in tris:
+        q = P[t] * s
+        zz = Z[t]
+        x0, y0 = np.maximum(np.floor(q.min(0)).astype(int), 0)
+        x1, y1 = np.minimum(np.ceil(q.max(0)).astype(int), [W2 - 1, H2 - 1])
+        if x1 < x0 or y1 < y0:
+            continue
+        xs, ys = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+        (ax, ay), (bx, by), (cx, cy) = q
+        den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(den) < 1e-9:
+            continue
+        l1 = ((by - cy) * (xs - cx) + (cx - bx) * (ys - cy)) / den
+        l2 = ((cy - ay) * (xs - cx) + (ax - cx) * (ys - cy)) / den
+        l3 = 1 - l1 - l2
+        inside = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6)
+        zi = l1 * zz[0] + l2 * zz[1] + l3 * zz[2]
+        sub = zb[y0:y1 + 1, x0:x1 + 1]
+        np.minimum(sub, np.where(inside, zi, np.inf), out=sub)
+    seen = []
+    for t in tris:
+        a_, b_, c_ = P[t[0]], P[t[1]], P[t[2]]
+        front = (b_[0] - a_[0]) * (c_[1] - a_[1]) - (b_[1] - a_[1]) * (c_[0] - a_[0]) > 0
+        cx_, cy_ = P[t].mean(0) * s
+        zc = Z[t].mean()
+        ix, iy = min(max(int(cx_), 0), W2 - 1), min(max(int(cy_), 0), H2 - 1)
+        seen.append(1.0 if front and zc <= zb[iy, ix] + tol else 0.0)
+    n = len(P)
+    acc, cnt = np.zeros(n), np.zeros(n)
+    for t, v in zip(tris, seen):
+        acc[t] += v
+        cnt[t] += 1
+    vis = np.where(cnt > 0, acc / np.maximum(cnt, 1), 1.0)
+    # one smoothing step over the mesh, so visible / hidden blend over a triangle instead of snapping
+    nb = [[] for _ in range(n)]
+    for t in tris:
+        for u in t:
+            nb[u].extend(v for v in t if v != u)
+    return np.array([0.5 * vis[v] + 0.5 * (np.mean(vis[nb[v]]) if nb[v] else vis[v]) for v in range(n)])
+
+
 def apply(T, p):
     s, R, t = T
     return s * p @ R.T + t
@@ -89,6 +139,7 @@ def main():
         base_options=BaseOptions(model_asset_path=MODEL), num_faces=1, min_face_detection_confidence=0.3))
 
     lm = []
+    zs = []
     for i, cell in enumerate(cells):
         # the label tag (top-left): paint it with the screen colour so it doesn't key as a subject
         cell[8:50, 8:80] = np.median(cell[100:140, 4:40].reshape(-1, 3), axis=0).astype(np.uint8)
@@ -96,6 +147,7 @@ def main():
         if not res.face_landmarks:
             raise SystemExit(f"no face found in cell {i + 1}")
         lm.append(np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]], np.float64))
+        zs.append(np.array([p.z * w for p in res.face_landmarks[0]], np.float64))  # same scale as x
 
     # shared canonical shape: the mean after aligning every face to the first, twice
     mean = lm[0].copy()
@@ -247,11 +299,25 @@ def main():
     ramp = [0.0, 0.3, 0.7, 0.9]
     w_face = [ramp[min(hop.get(v, 9), len(ramp) - 1)] if hop.get(v, 9) < len(ramp) else 1.0 for v in range(n)]
     faces = []
+    otess = tri[:len(tess)]  # the face tessellation, right-way-round in the shared layout
     for i, cell in enumerate(cells):
         # named after the set, so faces of different sets get different media ids
         cv2.imwrite(os.path.join(out, f"{name}-{i + 1:02d}.png"), cv2.cvtColor(rgba[i], cv2.COLOR_RGBA2BGRA))
-        faces.append({"file": f"{name}-{i + 1:02d}.png", "pts": np.round(allpts[i], 2).tolist()})
-    json.dump({"w": w, "h": h, "nLandmarks": n, "tris": tri, "fill": fill, "wFace": w_face, "faces": faces},
+        span = np.ptp(lm[i], axis=0).max()
+        vis = visibility(lm[i], zs[i], otess, w, h, tol=0.02 * span)
+        print(f"  face {i + 1}: {np.mean(vis < 0.5) * 100:.0f}% of the landmarks hidden")
+        faces.append({"file": f"{name}-{i + 1:02d}.png", "pts": np.round(allpts[i], 2).tolist(),
+                      "raw": np.round(lm[i], 2).tolist(), "z": np.round(zs[i], 2).tolist(), "vis": np.round(vis, 3).tolist()})
+    # landmark groups for the point editor's region selection
+    C = vision.FaceLandmarksConnections
+    regions, edges = {}, {}
+    for key, conns in [("oval", C.FACE_LANDMARKS_FACE_OVAL), ("lips", C.FACE_LANDMARKS_LIPS), ("left eye", C.FACE_LANDMARKS_LEFT_EYE),
+                       ("right eye", C.FACE_LANDMARKS_RIGHT_EYE), ("left brow", C.FACE_LANDMARKS_LEFT_EYEBROW),
+                       ("right brow", C.FACE_LANDMARKS_RIGHT_EYEBROW), ("left iris", C.FACE_LANDMARKS_LEFT_IRIS),
+                       ("right iris", C.FACE_LANDMARKS_RIGHT_IRIS), ("nose", C.FACE_LANDMARKS_NOSE)]:
+        regions[key] = sorted({v for e in conns for v in (e.start, e.end)})
+        edges[key] = [[e.start, e.end] for e in conns]  # outlines, drawn by the point editor
+    json.dump({"w": w, "h": h, "nLandmarks": n, "tris": tri, "nTess": len(tess), "fill": fill, "wFace": w_face, "regions": regions, "edges": edges, "faces": faces},
               open(os.path.join(out, "faces.json"), "w"), separators=(",", ":"))
 
     # debug sheet

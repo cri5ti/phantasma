@@ -6,6 +6,15 @@ import { Tempo } from '../core/tempo';
 import { emptyStoryboard } from '../core/storyboard';
 import { auditionOf, containerOf } from '../core/timeline';
 import type { MediaItem, Project, StockRef, Storyboard } from '../core/types';
+import type { ActionEntry } from '../core/history';
+import { attribute } from './history/scopes';
+import { syncDawLyrics } from '../core/dawLyrics';
+
+/**
+ * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
+ * project before and after the edit and returns the project to keep. Pure functions (src/core).
+ */
+const RULES: ((before: Project, after: Project) => Project)[] = [syncDawLyrics];
 
 export interface Selection {
   layerId?: string;
@@ -51,6 +60,8 @@ export interface UIState {
   saveState: 'saved' | 'dirty' | 'saving' | 'error';
   canUndo: boolean;
   canRedo: boolean;
+  /** bumps whenever the action log changes (history panel) */
+  histVer: number;
   taps: number[];
   /** editor stage: storyboard (pre-production) or full timeline editing */
   mode: Mode;
@@ -103,11 +114,22 @@ export interface UIState {
 
 type Listener = () => void;
 
+/** store.edit options: `merge` coalesces rapid edits with the same key (drags) into one action; `label` names it */
+export interface EditOpts { merge?: string; label?: string; /** file it under this scope (bookkeeping edits, e.g. a snapshot's base pointer) */ scope?: string }
+/** an action of the log and the project as it was right after it */
+interface Step { e: ActionEntry; state: Project; /** its label was given, not derived (kept when later edits coalesce into it) */ named?: boolean }
+const MAX_STEPS = 300;
+
 class Store {
   state: UIState;
   private listeners = new Set<Listener>();
-  private undo: Project[] = [];
-  private redo: Project[] = [];
+  /**
+   * The action log (undo / redo / history panel): steps[0] is the state the session started from (or the oldest kept),
+   * `ptr` the step the project is at. Undo / redo / jump move the pointer; a new edit drops the steps after it.
+   */
+  private steps: Step[];
+  private ptr = 0;
+  private seq = 0;
   private lastMerge: { key: string; at: number } | null = null;
   private saveTimer: any = null;
   /** time is kept outside the main state so playback doesn't re-render the world */
@@ -116,6 +138,7 @@ class Store {
   seekHandler: ((t: number) => void) | null = null;
 
   constructor(project: Project) {
+    this.steps = [{ e: { id: 0, at: Date.now(), label: 'Opened the project', scopes: [], count: 1 }, state: project }];
     this.state = {
       project,
       media: [],
@@ -134,6 +157,7 @@ class Store {
       saveState: 'saved',
       canUndo: false,
       canRedo: false,
+      histVer: 0,
       taps: [],
       mode: !project.audio ? 'lyrics' : project.storyboard?.shots.length && !project.layers.some((l) => l.shot) ? 'story' : 'edit',
       sideTab: 'brief',
@@ -219,23 +243,61 @@ class Store {
   }
 
   /**
-   * Mutate the project. `merge` coalesces rapid edits with the same key (slider drags) into one undo step.
+   * Mutate the project: one action in the log (labelled automatically from what changed — see history/scopes.ts — or
+   * by `label`). `merge` (or opts.merge) coalesces rapid edits with the same key (slider drags) into one action.
    */
-  edit(fn: (d: Draft<Project>) => void, merge?: string) {
+  edit(fn: (d: Draft<Project>) => void, opts?: string | EditOpts) {
+    const merge = typeof opts === 'string' ? opts : opts?.merge;
+    const label = typeof opts === 'object' ? opts.label : undefined;
+    const own = typeof opts === 'object' ? opts.scope : undefined;
+    const attr = (x: Project, y: Project) => { const r = attribute(x, y, merge); return own ? { ...r, scopes: [own, ...r.scopes.filter((s) => s !== own && s !== 'project')] } : r; };
     const before = this.state.project;
-    const after = produce(before, fn);
+    let after = produce(before, fn);
     if (after === before) return;
+    for (const rule of RULES) after = rule(before, after);
     const now = Date.now();
-    const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && now - this.lastMerge.at < 1200;
-    if (!coalesce) {
-      this.undo.push(before);
-      if (this.undo.length > 300) this.undo.shift();
+    const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && now - this.lastMerge.at < 1200 && this.ptr === this.steps.length - 1 && this.ptr > 0;
+    if (coalesce) {
+      // the coalesced action describes the whole run: from the state before its first edit
+      const step = this.steps[this.ptr];
+      const a = attr(this.steps[this.ptr - 1].state, after);
+      step.state = after;
+      step.e = { ...step.e, at: now, count: step.e.count + 1, scopes: a.scopes, label: label ?? (step.named ? step.e.label : a.label) };
+      if (label) step.named = true;
+    } else {
+      this.steps.splice(this.ptr + 1);
+      const a = attr(before, after);
+      this.steps.push({ e: { id: ++this.seq, at: now, label: label ?? a.label, scopes: a.scopes, merge, count: 1 }, state: after, named: !!label });
+      if (this.steps.length > MAX_STEPS) this.steps.shift();
+      this.ptr = this.steps.length - 1;
     }
     this.lastMerge = merge ? { key: merge, at: now } : null;
-    this.redo = [];
-    this.state = { ...this.state, project: after, canUndo: true, canRedo: false, saveState: 'dirty' };
+    this.state = { ...this.state, project: after, canUndo: this.ptr > 0, canRedo: false, saveState: 'dirty', histVer: this.state.histVer + 1 };
     this.emit();
     this.scheduleSave();
+  }
+
+  /** the action log and where the project is in it */
+  get actions(): { entries: ActionEntry[]; ptr: number } {
+    return { entries: this.steps.map((s) => s.e), ptr: this.ptr };
+  }
+
+  /** move to any point of the log (undo / redo several steps at once) */
+  jump(i: number) {
+    i = Math.max(0, Math.min(this.steps.length - 1, i));
+    if (i === this.ptr) return;
+    this.ptr = i;
+    this.lastMerge = null;
+    this.state = { ...this.state, project: this.steps[i].state, canUndo: i > 0, canRedo: i < this.steps.length - 1, saveState: 'dirty', histVer: this.state.histVer + 1 };
+    this.emit();
+    this.scheduleSave();
+  }
+
+  /** note on the current action that a snapshot was saved here */
+  markSnapshot(scope: string, name: string) {
+    const e = this.steps[this.ptr].e;
+    e.snaps = [...(e.snaps ?? []), { scope, name }];
+    this.set({ histVer: this.state.histVer + 1 });
   }
 
   /** Mutate the storyboard (created on first use). */
@@ -247,22 +309,11 @@ class Store {
   }
 
   doUndo() {
-    const p = this.undo.pop();
-    if (!p) return;
-    this.redo.push(this.state.project);
-    this.lastMerge = null;
-    this.state = { ...this.state, project: p, canUndo: this.undo.length > 0, canRedo: true, saveState: 'dirty' };
-    this.emit();
-    this.scheduleSave();
+    this.jump(this.ptr - 1);
   }
 
   doRedo() {
-    const p = this.redo.pop();
-    if (!p) return;
-    this.undo.push(this.state.project);
-    this.state = { ...this.state, project: p, canUndo: true, canRedo: this.redo.length > 0, saveState: 'dirty' };
-    this.emit();
-    this.scheduleSave();
+    this.jump(this.ptr + 1);
   }
 
   scheduleSave() {

@@ -9,6 +9,9 @@ import type { BlockKind, LyricSheet, SheetBlock } from '../../core/types';
 import type { ProfileSummary } from '../../core/lyricMetrics';
 import { uid } from '../../core/project';
 import { store } from '../store';
+import type { SnapshotMeta } from '../../core/history';
+import * as H from '../history/snapshots';
+import { placeTimed, type Transcript as LTranscript } from '../lyricsActions';
 import { clockOf, editSheet, lx, sheet, toast } from './state';
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -17,52 +20,24 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 export interface VersionInfo { id: string; name: string; at: string; source: string; note?: string; parent?: string | null; starred?: boolean; blocks: number; lines: number; duration: number; profile?: ProfileSummary }
 
-async function j<T>(r: Promise<Response>): Promise<T> {
-  const res = await r;
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error ?? res.statusText);
-  return body;
-}
-
-export const listVersions = () => j<{ versions: VersionInfo[] }>(fetch('/api/sheet/versions')).then((r) => r.versions);
-export const getVersion = (id: string) => j<{ id: string; name: string; sheet: LyricSheet; profile?: ProfileSummary }>(fetch(`/api/sheet/versions/${id}`));
-export const patchVersion = (id: string, p: { name?: string; note?: string; starred?: boolean }) => j(fetch(`/api/sheet/versions/${id}`, { method: 'PATCH', body: JSON.stringify(p) }));
+// the library is the generic history store's 'sheet' scope (history/snapshots.ts); these keep the lyrics names
+const toInfo = (m: SnapshotMeta): VersionInfo => ({ ...m, blocks: m.extra?.blocks ?? 0, lines: m.extra?.lines ?? 0, duration: m.extra?.duration ?? 0, profile: m.extra?.profile });
+export const listVersions = () => H.listSnapshots('sheet').then((vs) => vs.map(toInfo));
+export const getVersion = (id: string) => H.getSnapshot<LyricSheet>('sheet', id).then((v) => ({ id: v.id, name: v.name, sheet: v.data, profile: (v as unknown as { profile?: ProfileSummary }).profile }));
+export const patchVersion = (id: string, p: { name?: string; note?: string; starred?: boolean }) => H.patchSnapshot('sheet', id, p);
 export const renameVersion = (id: string, name: string) => patchVersion(id, { name });
-export const deleteVersion = (id: string) => j(fetch(`/api/sheet/versions/${id}`, { method: 'DELETE' }));
-
-/** content fingerprint (ignores the version pointer) */
-const fp = (s: LyricSheet) => JSON.stringify({ ...s, version: undefined });
-let savedFp: string | null = null;
-export const isDirtySinceVersion = () => {
-  const s = store.state.project.sheet;
-  return !!s && s.blocks.length > 0 && fp(s) !== savedFp;
-};
-export const markSaved = () => { const s = store.state.project.sheet; savedFp = s ? fp(s) : null; };
+export const deleteVersion = (id: string) => H.deleteSnapshot('sheet', id);
+export const isDirtySinceVersion = () => H.isDirty('sheet');
+export const markSaved = () => H.markSaved('sheet');
 
 /** save the working copy as a child of the version it came from (so saving after loading an older one forks the history) */
-export async function saveVersion(name: string, source = 'manual', note?: string, parent: string | null = sheet().version?.id ?? null) {
-  const s = sheet();
-  const r = await j<{ id: string; name: string }>(fetch('/api/sheet/versions', { method: 'POST', body: JSON.stringify({ name, source, note, parent, sheet: { ...s, version: undefined } }) }));
-  if (source === 'manual') {
-    editSheet((d) => { d.version = { id: r.id, name: r.name }; });
-    markSaved();
-  }
-  window.dispatchEvent(new Event('mv-versions'));
-  return r;
-}
+export const saveVersion = (name: string, source = 'manual', note?: string, parent?: string | null) => H.saveSnapshot('sheet', name, source, note, parent === undefined ? sheet().version?.id ?? null : parent);
 
 /** keep the working copy before something replaces it (switch version, seed, align) */
-export async function snapshot(reason: string) {
-  const s = store.state.project.sheet;
-  if (!s?.blocks.length) return;
-  await saveVersion(reason, 'auto').catch((e) => console.warn('snapshot failed', e));
-}
+export const snapshot = (reason: string) => H.autoSnapshot('sheet', reason);
 
 export async function loadVersion(id: string) {
-  if (isDirtySinceVersion()) await snapshot(`autosave before switching${sheet().version ? ` (from ${sheet().version!.name})` : ''}`);
-  const v = await getVersion(id);
-  editSheet((d) => { Object.assign(d, clone(v.sheet), { version: { id: v.id, name: v.name } }); });
-  markSaved();
+  const v = await H.loadSnapshot('sheet', id);
   lx.set({ editing: null, wsel: null, focus: null, selBlock: null });
   toast(`loaded “${v.name}”`);
 }
@@ -75,16 +50,11 @@ export async function forkVersion(id: string, name: string, note?: string) {
 
 /** detach the working copy from the history: the next save starts a new root (a rewrite from scratch) */
 export function startFresh() {
-  editSheet((d) => { delete d.version; });
-  markSaved();
+  H.startFresh('sheet');
   toast('detached — the next save starts a new line of history');
 }
 
-export const nextVersionName = async () => {
-  const vs = await listVersions().catch(() => []);
-  const n = vs.filter((v) => v.source === 'manual').length + 1;
-  return `v${n}`;
-};
+export const nextVersionName = () => H.nextSnapshotName('sheet');
 
 // ---- idea-board cards ↔ lyrics ------------------------------------------------------------------
 
@@ -343,8 +313,7 @@ export function applyProposal(p: Proposal, opt?: { edits?: number[]; option?: nu
 
 // ---- song link ----------------------------------------------------------------------------------
 
-interface Transcript { model: string; words: AsrWord[]; segments: { start: number; end: number; text: string }[] }
-export async function transcript(): Promise<Transcript | null> {
+export async function transcript(): Promise<LTranscript | null> {
   const r = await fetch('/api/lyrics/transcript');
   return r.ok ? r.json() : null;
 }
@@ -372,15 +341,18 @@ export async function alignSheet(opts: { adopt: boolean } = { adopt: true }) {
   }
   if (!parsed.length) throw new Error('the sheet has no sung lines to align');
   await snapshot('before aligning to the song');
-  const aligned = alignLyrics(parsed, tr.words, store.state.project.duration);
+  // a DAW stem transcript is in stem time: align within the stem's length
+  const aligned = alignLyrics(parsed, tr.words, tr.stem ? tr.duration ?? store.state.project.duration : store.state.project.duration);
   aligned.lines.forEach((l, i) => { l.sheet = refs[i]; });
+  const key = `align-sheet-${Date.now()}`;
   store.edit((p) => {
-    p.lyrics = { ...aligned, source: { ...(aligned.source ?? { kind: 'aligned', at: '' }), model: tr.model } };
+    placeTimed(p, aligned, tr);
     p.sheet ??= clone(s);
     if (!p.sheet.songTempo) useSongTempo(p.sheet as LyricSheet);
-    if (opts.adopt) adoptTiming(p.sheet as LyricSheet, p.lyrics);
     if (p.storyboard) p.storyboard.brief.lyrics = sheetToText(p.sheet as LyricSheet);
-  });
+  }, { merge: key, label: 'Align the lyric sheet to the song' });
+  // the timeline lyrics are only final after the edit (a DAW stem's words get projected): adopt from those
+  if (opts.adopt) store.edit((p) => { if (p.sheet) adoptTiming(p.sheet as LyricSheet, store.state.project.lyrics); }, key);
   const m = aligned.source?.matched ?? 0, n = aligned.source?.total ?? 0;
   toast(`aligned ${m}/${n} words to the song`);
 }

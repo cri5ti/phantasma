@@ -17,6 +17,7 @@ import { FootageMenu } from './FootageMenu';
 import { MediaPanel, type MediaMode } from './MediaPanel';
 import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, pruneGroups, selectedLayerIds, ungroup } from './groups';
+import { clipboardKind, copyClips, hasClips, pasteClips } from './clipClipboard';
 import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
 import { StoryOverlay } from './StoryOverlay';
 import { MeshOverlay } from './MeshOverlay';
@@ -29,6 +30,8 @@ import { LyricsScreen } from './lyrics/LyricsScreen';
 import { DawScreen } from './daw/DawScreen';
 import { MixStatus } from './daw/MixStatus';
 import { TooltipHost } from './Tooltip';
+import { HistoryHost, toggleHistory } from './history/HistoryPanel';
+import { lx } from './lyrics/state';
 import { startMixWatch, useMix } from './daw/mixdown';
 import { feedsVideo } from '../core/daw';
 
@@ -249,6 +252,7 @@ const TopBar: React.FC = () => {
       <span className={`save ${saveState}`}>{saveState}</span>
       <button disabled={!canUndo} onClick={() => store.doUndo()} title="Ctrl+Z"><L.Undo2 /></button>
       <button disabled={!canRedo} onClick={() => store.doRedo()} title="Ctrl+Y"><L.Redo2 /></button>
+      <button onClick={() => openStageHistory()} title="history (H) — snapshots of this stage and every action of the session"><L.History /></button>
       <div className="modes" title="Tab switches stage">
         <button className={mode === 'lyrics' ? 'on' : ''} onClick={() => store.set({ mode: 'lyrics' })} title="write the lyrics: structure, layers, AI, versions">Lyrics</button>
         <button className={mode === 'daw' ? 'on' : ''} onClick={() => store.set({ mode: 'daw' })} title="DAW: the song's stems as tracks — blocks, grid, mixer, effects">DAW</button>
@@ -282,9 +286,17 @@ const TopBar: React.FC = () => {
   );
 };
 
+/** the history panel for the open stage: lyrics → the sheet, DAW → the session, the rest → the timeline */
+export function openStageHistory() {
+  const m = store.state.mode;
+  if (m === 'lyrics') return lx.set({ panel: lx.get().panel === 'library' ? null : 'library' });
+  toggleHistory(m === 'daw' ? 'daw' : m === 'story' ? 'story' : 'timeline');
+}
+
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((window as any).__mvModalKeys) return; // a full-screen editor (morph points) owns the keys
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
         if (e.key === 'Escape') (e.target as HTMLElement).blur();
@@ -299,12 +311,20 @@ function useShortcuts() {
       const k = e.key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
       if (k === ' ') { e.preventDefault(); player?.toggle(); return; }
+      if (k === 'f' && !ctrl && !e.altKey && !e.shiftKey && player) { e.preventDefault(); if (player.isFullscreen()) player.exitFullscreen(); else player.requestFullscreen(); return; }
       if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); store.doUndo(); return; }
       if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); store.doRedo(); return; }
       if (ctrl && k === 's') { e.preventDefault(); store.save(); return; }
       // keyframes: copy the dopesheet selection, paste at the playhead (onto the selected layer)
-      if (ctrl && k === 'c' && !e.shiftKey && s.keySel.length && !window.getSelection()?.toString()) { e.preventDefault(); copyKeys(s.keySel); return; }
-      if (ctrl && k === 'v' && !e.shiftKey && hasClipKeys()) { e.preventDefault(); pasteKeys(store.time); return; }
+      if (ctrl && k === 'c' && !e.shiftKey && !window.getSelection()?.toString()) {
+        if (s.keySel.length) { e.preventDefault(); copyKeys(s.keySel); clipboardKind.last = 'keys'; return; }
+        if (selectedLayerIds().length && copyClips()) { e.preventDefault(); return; }
+      }
+      if (ctrl && k === 'v' && !e.shiftKey) {
+        const wantClips = hasClips() && (clipboardKind.last === 'clips' || !hasClipKeys());
+        if (wantClips) { e.preventDefault(); pasteClips(store.time); return; }
+        if (hasClipKeys()) { e.preventDefault(); pasteKeys(store.time); return; }
+      }
       const lw = s.sel.lyric;
       if (lw && lw.word !== undefined && e.altKey && (k === 'arrowleft' || k === 'arrowright')) {
         // nudge the selected word 10 ms (Shift: 50 ms), kept between its neighbours
@@ -354,7 +374,8 @@ function useShortcuts() {
         return;
       }
       if (k === 'tab' && !ctrl) { e.preventDefault(); if (s.mode === 'find') closeFind(); else if (s.mode === 'render') closeRender(); else store.set({ mode: s.mode === 'story' ? 'edit' : 'story' }); return; }
-      if (k === 'f' && !ctrl && (s.mode === 'edit' || s.mode === 'story')) { openFind(); return; }
+      if (k === 'f' && e.shiftKey && !ctrl && (s.mode === 'edit' || s.mode === 'story')) { openFind(); return; }
+      if (k === 'h' && !ctrl && (s.mode === 'edit' || s.mode === 'story')) { openStageHistory(); return; }
       if (s.mode === 'find' && k === 'escape' && s.peek) { store.set({ peek: null }); return; }
       if (s.mode === 'find' || s.mode === 'render') return; // those screens own the remaining keys (Esc closes it)
       if (s.sel.shotId && (k === 'delete' || k === 'backspace')) {
@@ -606,6 +627,7 @@ export const App: React.FC = () => {
       {mode === 'daw' ? <DawScreen /> : null}
       <HoverPeek />
       <TooltipHost />
+      <HistoryHost />
       <FootageMenu />
     </div>
   );

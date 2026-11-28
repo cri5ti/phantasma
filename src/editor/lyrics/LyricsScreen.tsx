@@ -1,4 +1,5 @@
 // Lyrics stage: header (tempo, duration, style, tools) · lyrics column · vertical timeline · AI chat.
+import { hasSongAudio } from '../lyricsActions';
 import * as L from 'lucide-react';
 import React, { useEffect } from 'react';
 import type { PlayerRef } from '@remotion/player';
@@ -35,7 +36,7 @@ const Header: React.FC = () => {
   const an = useAnalysis();
   const warns = an.findings.filter((f) => f.level === 'warn').length;
   const playing = useStore((x) => x.playing);
-  const hasSong = useStore((x) => !!x.project.audio);
+  const hasSong = useStore((x) => hasSongAudio(x.project));
   const d = sheetDuration(s);
   const diff = s.target ? d.total - s.target : 0;
   const setBpm = (v: number) => { if (v > 20 && v < 400) editSheet((x) => { x.bpm = +v.toFixed(2); x.songTempo = false; }, 'bpm'); };
@@ -128,7 +129,7 @@ const player = () => (window as any).__player as PlayerRef | undefined;
 function togglePlay() {
   const st = lx.get();
   if (st.click) return stopClick();
-  if (store.state.project.audio) {
+  if (hasSongAudio()) {
     const p = player();
     if (!p) return;
     if (store.state.playing) p.pause();
@@ -247,7 +248,7 @@ function useFollowSong() {
   useEffect(() => {
     let raf = 0;
     const f = () => {
-      if (store.state.mode === 'lyrics' && store.state.playing && store.state.project.audio) {
+      if (store.state.mode === 'lyrics' && store.state.playing && hasSongAudio()) {
         const b = clockOf(sheet()).beat(store.time);
         if (Math.abs(b - lx.get().center) > 0.01) lx.set({ center: b, driver: 'play' });
       }

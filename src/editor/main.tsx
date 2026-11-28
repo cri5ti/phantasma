@@ -8,7 +8,10 @@ import { App } from './App';
 import { linkDownloaded } from './storyActions';
 import { initStore } from './store';
 import { applyView, loadView, startViewSync } from './viewState';
+import { installNumberCaret } from './numberCaret';
 import './styles.css';
+
+installNumberCaret();
 
 const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
 

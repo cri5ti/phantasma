@@ -21,7 +21,6 @@ import { computeFlow, flowFactor } from './flowActions';
 import { editGroup, groupSpan, setMembersEnabled, ungroup } from './groups';
 import { MediaPick, footageOpts } from './MediaPick';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
-import { FacePanel } from './FacePanel';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, srcKey, type Src } from './tracks';
 
 const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
@@ -127,7 +126,6 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         </Section>
       ) : null}
       {layer.gen === 'mesh' ? <MeshPanel layer={layer} key={`mesh${assetVer}`} /> : null}
-      {layer.gen === 'face' ? <FacePanel layer={layer} key={`face${assetVer}`} onPick={(n) => editLayer(layer.id, (l) => { l.params.face = n; })} /> : null}
       {gen?.presets ? (
         <Section title="Preset">
           <div className="grid2">

@@ -1,0 +1,13 @@
+{
+    "synth_model": "acestep-v15-base-Q5_K_M.gguf",
+    "task_type": "complete",
+    "track": "drums | bass | keyboard",
+    "caption": "pop song, drums, bass, keyboard, 141 bpm",
+    "lyrics": "",
+    "bpm": 141,
+    "seed": 42,
+    "inference_steps": 50,
+    "guidance_scale": 1.0,
+    "shift": 1.0,
+    "output_format": "wav16"
+}

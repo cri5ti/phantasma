@@ -1,5 +1,6 @@
 // Vertical timeline (time runs down, in beats): ruler, verse blocks, BPM layer, song alignment lane, label tracks
 // (channel / mixed) and the energy curve. Content layers are translated imperatively so playback doesn't re-render.
+import { hasSongAudio } from '../lyricsActions';
 import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -61,7 +62,7 @@ export const VTimeline: React.FC = () => {
   const selTempo = useLx((x) => x.selTempo);
   const brush = useLx((x) => x.brush);
   const lyrics = useStore((x) => x.project.lyrics);
-  const hasSong = useStore((x) => !!x.project.audio);
+  const hasSong = useStore((x) => hasSongAudio(x.project));
   const audio = useStore((x) => x.audio);
   const lanes = useLx((x) => x.lanes);
   const an = useAnalysis();
@@ -98,7 +99,7 @@ export const VTimeline: React.FC = () => {
       // playhead: song time (when playing it) or the click track
       const ph = playRef.current;
       if (ph) {
-        const beat = st.click ? st.click.beat : store.state.project.audio ? clockOf(sheet()).beat(store.time) : null;
+        const beat = st.click ? st.click.beat : hasSongAudio() ? clockOf(sheet()).beat(store.time) : null;
         ph.style.display = beat === null ? 'none' : 'block';
         if (beat !== null) ph.style.transform = `translateY(${H / 2 + (beat - st.center) * st.zoom}px)`;
       }
@@ -448,7 +449,7 @@ export const VTimeline: React.FC = () => {
 
           <div className="vt-col ruler" style={{ width: W.ruler }} onMouseDown={(e) => {
             const bt = beatAt(e.clientY);
-            if (store.state.project.audio) store.seek(clock.sec(bt));
+            if (hasSongAudio()) store.seek(clock.sec(bt));
             lx.set({ center: bt, driver: 'timeline' });
           }} title="click: jump here (seeks the song)">
             <div className="vt-layer" style={{ height: end * z }}>

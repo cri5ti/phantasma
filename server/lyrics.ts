@@ -22,6 +22,13 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
     if (!a) throw new Error('no audio file in the project folder');
     return path.join(project, a);
   };
+  /** a DAW stem to work on instead of the song (project-relative, must be an audio file inside the project) */
+  const stemFile = (src: unknown): string | null => {
+    if (typeof src !== 'string' || !src) return null;
+    const abs = path.resolve(project, src);
+    if (!abs.startsWith(path.resolve(project) + path.sep) || !AUDIO_EXT.includes(path.extname(abs).toLowerCase()) || !fs.existsSync(abs)) throw new Error(`not an audio file in the project: ${src}`);
+    return abs;
+  };
   let busy: string | null = null;
 
   const tools = () => {
@@ -76,9 +83,9 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
     return run.id;
   };
 
-  const transcribe = async (run: AiRun, o: { useVocals?: boolean; prompt?: string; language?: string }) => {
+  const transcribe = async (run: AiRun, o: { useVocals?: boolean; prompt?: string; language?: string; src?: string }) => {
     const model = process.env.MV_TRANSCRIBE_MODEL || 'whisper-1';
-    const src = o.useVocals && fs.existsSync(f('vocals.wav')) ? f('vocals.wav') : songFile();
+    const src = stemFile(o.src) ?? (o.useVocals && fs.existsSync(f('vocals.wav')) ? f('vocals.wav') : songFile());
     const mp3 = f('asr-input.mp3');
     ai.event(run, `encoding ${path.basename(src)} → mono 16 kHz mp3 (API upload limit is 25 MB)`);
     await new Promise<void>((res, rej) => {
@@ -97,7 +104,7 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
       ...(o.language ? { language: o.language } : {}),
     });
     const out = {
-      model, at: new Date().toISOString(), source: path.basename(src), language: r.language, duration: r.duration, text: r.text,
+      model, at: new Date().toISOString(), source: path.basename(src), stem: o.src || undefined, language: r.language, duration: r.duration, text: r.text,
       words: (r.words ?? []).map((w: any) => ({ word: w.word, start: w.start, end: w.end })),
       segments: (r.segments ?? []).map((s: any) => ({ start: s.start, end: s.end, text: s.text })),
     };
@@ -119,7 +126,8 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
     if (p === '/api/lyrics/transcribe' && req.method === 'POST') {
       const o = await body();
       if (!process.env.OPENAI_API_KEY) throw new Error('set OPENAI_API_KEY in phantasma/.env (transcription uses OpenAI whisper-1)');
-      const id = background('transcribe', process.env.MV_TRANSCRIBE_MODEL || 'whisper-1', `transcribe${o.useVocals ? ' (vocal stem)' : ''}${o.prompt ? `
+      stemFile(o.src); // validate before starting
+      const id = background('transcribe', process.env.MV_TRANSCRIBE_MODEL || 'whisper-1', `transcribe${o.src ? ` ${o.src}` : o.useVocals ? ' (vocal stem)' : ''}${o.prompt ? `
 
 lyrics hint:
 ${o.prompt.slice(0, 800)}` : ''}`, (run) => transcribe(run, o), 'openai');
@@ -142,13 +150,13 @@ ${o.prompt.slice(0, 800)}` : ''}`, (run) => transcribe(run, o), 'openai');
       return true;
     }
     if (p === '/api/lyrics/refine' && req.method === 'POST') {
-      const { lines } = await body(); // [{ words: string[], t0, t1 }]
+      const { lines, src } = await body(); // [{ words: string[], t0, t1 }], optional DAW stem (times are stem time then)
       if (!tools().torchaudio) throw new Error(`torchaudio is not installed — ${tools().install}`);
-      const audio = fs.existsSync(f('vocals.wav')) ? f('vocals.wav') : songFile();
+      const audio = stemFile(src) ?? (fs.existsSync(f('vocals.wav')) ? f('vocals.wav') : songFile());
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(f('refine-in.json'), JSON.stringify({ audio, lines }));
       const id = background('refine-words', 'torchaudio MMS_FA', `forced alignment of ${lines.length} line(s) on ${path.basename(audio)}`, async (run) => {
-        ai.event(run, fs.existsSync(f('vocals.wav')) ? 'using the vocal stem' : 'no vocal stem — aligning on the full mix (run “Isolate vocals” first for tighter timing)');
+        ai.event(run, src ? `using the DAW stem ${src}` : fs.existsSync(f('vocals.wav')) ? 'using the vocal stem' : 'no vocal stem — aligning on the full mix (run “Isolate vocals” first for tighter timing)');
         await runPy(run, [path.join(root, 'analyze', 'align.py'), f('refine-in.json'), f('refine-out.json')]);
         return JSON.parse(fs.readFileSync(f('refine-out.json'), 'utf8'));
       });

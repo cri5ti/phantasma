@@ -2,48 +2,8 @@
 // Pure functions, shared by the editor and the server.
 import type { BoardItem, BoardKind } from './types';
 
-// ---- version graph ----------------------------------------------------------------------------------
-
-export interface VNode { id: string; parent?: string | null; at: string; source?: string }
-export interface VLaid { id: string; row: number; lane: number; parent: string | null; /** how many children, branch points have > 1 */ kids: number }
-
-/**
- * Lay versions out like a git graph: newest on top (row 0), one lane per branch. A version continues its parent's
- * lane when it is the parent's first child; later children start a new lane (a fork). Roots start their own lane.
- * `hide` drops nodes (e.g. autosaves) — their children attach to the nearest shown ancestor.
- */
-export function layoutVersions(all: VNode[], hide: (v: VNode) => boolean = () => false): { nodes: VLaid[]; lanes: number } {
-  const byId = new Map(all.map((v) => [v.id, v]));
-  const shown = all.filter((v) => !hide(v));
-  const ok = new Set(shown.map((v) => v.id));
-  const effParent = (v: VNode): string | null => {
-    let p = v.parent ?? null;
-    for (let guard = 0; p && !ok.has(p) && guard < 1000; guard++) p = byId.get(p)?.parent ?? null;
-    return p && ok.has(p) ? p : null;
-  };
-  const asc = [...shown].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  const lane = new Map<string, number>();
-  const kids = new Map<string, number>();
-  let lanes = 0;
-  for (const v of asc) {
-    const p = effParent(v);
-    const n = p ? kids.get(p) ?? 0 : 0;
-    if (p && n === 0 && lane.has(p)) lane.set(v.id, lane.get(p)!);
-    else lane.set(v.id, lanes++);
-    if (p) kids.set(p, n + 1);
-  }
-  const nodes = asc.map((v, i) => ({ id: v.id, row: asc.length - 1 - i, lane: lane.get(v.id)!, parent: effParent(v), kids: kids.get(v.id) ?? 0 }));
-  return { nodes: nodes.reverse(), lanes: Math.max(1, lanes) };
-}
-
-/** versions saved before the graph existed have no parent field: chain them by time so old history reads as a line */
-export function chainLegacy<T extends { id: string; at: string; parent?: string | null }>(vs: T[]): T[] {
-  const asc = [...vs].sort((a, b) => a.at.localeCompare(b.at));
-  let prev: string | null = null;
-  const fixed = new Map<string, string | null>();
-  for (const v of asc) { fixed.set(v.id, v.parent === undefined ? prev : v.parent); prev = v.id; }
-  return vs.map((v) => (v.parent === undefined ? { ...v, parent: fixed.get(v.id) ?? null } : v));
-}
+// ---- version graph: now generic (core/history.ts), re-exported for the lyrics code ---------------------
+export { chainLegacy, layoutGraph as layoutVersions, type GNode as VNode, type GLaid as VLaid } from './history';
 
 // ---- idea board cards (shared by the storyboard and the lyrics stage) -------------------------------
 

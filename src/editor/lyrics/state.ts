@@ -4,6 +4,7 @@ import { useRef, useSyncExternalStore } from 'react';
 import { emptySheet, sheetDuration, sheetToText, SheetClock } from '../../core/sheet';
 import { emptyStoryboard } from '../../core/storyboard';
 import type { LyricSheet } from '../../core/types';
+import { syncFromSheet } from '../history/scopes';
 import { store, useStore } from '../store';
 
 export interface WordSel {
@@ -120,14 +121,6 @@ export function editSheet(fn: (d: Draft<LyricSheet>) => void, merge?: string) {
       p.sheet = emptySheet(bpm && bpm > 0 ? bpm : 90, p.tempo[0]?.beatsPerBar ?? 4);
     }
     fn(p.sheet);
-    const text = sheetToText(p.sheet as LyricSheet);
-    if (p.sheet.blocks.length) {
-      p.storyboard ??= emptyStoryboard();
-      if (p.storyboard.brief.lyrics !== text) p.storyboard.brief.lyrics = text;
-    }
-    if (!p.audio) {
-      const d = Math.max(30, Math.ceil(sheetDuration(p.sheet as LyricSheet).total + 4));
-      if (Math.abs(d - p.duration) > 0.5) p.duration = d;
-    }
+    syncFromSheet(p);
   }, merge);
 }

@@ -196,6 +196,8 @@ export interface Project {
   groups?: Group[];
   /** DAW stage: stem tracks cut into blocks, mixer, effects (see src/core/daw.ts) */
   daw?: DawSession;
+  /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
+  bases?: Record<string, { id: string; name: string }>;
 }
 
 // ---- DAW stage -----------------------------------------------------------------------------------------
@@ -214,6 +216,15 @@ export interface DawSession {
   tracks: DawTrack[];
   /** the video stages (Edit, render, audio-reactive layers) use this mix instead of the song file */
   toVideo?: boolean;
+  /** word-timed lyrics carried by a vocal stem (stem time); project.lyrics is their projection (core/dawLyrics.ts) */
+  lyrics?: DawLyrics;
+}
+
+export interface DawLyrics {
+  /** the stem the words are timed on (project-relative) */
+  src: string;
+  lines: LyricLine[];
+  source?: Lyrics['source'];
 }
 
 export interface DawTrack {

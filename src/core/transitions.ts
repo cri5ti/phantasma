@@ -35,10 +35,12 @@ export const TRANSITIONS: Record<TransitionType, TransDef> = {
   morph: {
     type: 'morph',
     name: 'Morph',
-    hint: 'face clips of one face set warp into each other (landmarks + optical flow); other clips cross fade',
+    hint: 'pictures of one face set (analyze/faces.py) warp into each other along their landmarks + optical flow; other clips cross fade',
     params: [
       { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth'], static: true, hint: 'easeInOut / smooth start and end the morph at rest (smooth = quintic, softest)' },
       { key: 'dissolve', label: 'Dissolve shaping', type: 'number', default: 1, min: 0, max: 1, step: 0.01, static: true, hint: '1 = the cross-dissolve eases in the middle of the morph, 0 = linear with the warp' },
+      { key: 'body', label: 'Outside the face', type: 'select', default: 'flow', options: ['flow', 'pins', 'mesh'], static: true, hint: 'how hair, neck and background move: flow = optical flow · pins = optical flow corrected so the custom points (point editor) land where placed · mesh = only the custom mesh (no flow)' },
+      { key: 'layering', type: 'select', default: 'flat', options: ['flat', 'depth'], static: true, hint: 'flat = classic warp + dissolve · depth = the front of the face hides its far side and each spot comes from the picture that sees it (head turns; needs a face set with depth — rerun analyze/faces.py). Hidden / visible points can be painted in the point editor' },
     ],
   },
 };
@@ -212,21 +214,24 @@ export function faceOrder(order: unknown, n: number): number[] {
   return o.length ? o : Array.from({ length: n }, (_, i) => i);
 }
 
-/** face-morph params that only drive its own sequencing (everything else carries over to the face clips) */
-const SEQ_KEYS = new Set(['order', 'auto', 'hold', 'morph', 'pos', 'easing', 'dissolve']);
+/** face-morph params that only drive its own sequencing / face set (everything else carries over to the clips) */
+const SEQ_KEYS = new Set(['order', 'auto', 'hold', 'morph', 'pos', 'easing', 'dissolve', 'folder']);
 
-/** A face-morph layer (auto sequence) → one face clip per hold, morph transitions in between. */
-export function faceMorphToClips(l: Layer, nFaces: number): Layer[] {
+/**
+ * A face-morph layer (auto sequence) → one image clip per hold (the set's pictures, as footage), Morph transitions in
+ * between. `files` = the set's pictures (project paths) in set order; `mediaFor` finds their media ids.
+ */
+export function faceMorphToClips(l: Layer, files: string[], mediaFor: (path: string) => string | undefined): Layer[] {
   const p = l.params;
-  const order = faceOrder(p.order, nFaces);
+  const order = faceOrder(p.order, files.length);
   const items: SeqItem[] = order.map((i) => {
-    const params: ParamMap = {};
+    const params: ParamMap = { fit: 'cover' };
     for (const [k, v] of Object.entries(p)) if (!SEQ_KEYS.has(k)) params[k] = v;
-    params.face = i + 1;
-    return { params, name: `Face ${i + 1}` };
+    const media = mediaFor(files[i]);
+    return { params, media, name: media ?? files[i].split('/').pop()!.replace(/\.[^.]+$/, '') };
   });
   const easing = typeof p.easing === 'string' ? p.easing : 'easeInOut';
-  return sequenceClips({ kind: 'gen', gen: 'face', track: l.track, blend: l.blend, color: l.color }, items, l.start, l.end, num(p.hold, 1.5), num(p.morph, 3),
+  return sequenceClips({ kind: 'image', track: l.track, blend: l.blend, color: l.color }, items, l.start, l.end, num(p.hold, 1.5), num(p.morph, 3),
     { type: 'morph', params: { easing, dissolve: num(p.dissolve, 1) } });
 }
 

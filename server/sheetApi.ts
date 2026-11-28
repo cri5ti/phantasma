@@ -10,9 +10,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { getAnthropic, getOpenAI, jsonCompletion, resolveLLM, type LLMProvider } from './ai';
 import type { AiLog, AiRun } from './aiLog';
+import type { HistoryStore } from './historyApi';
 import { barOf, blockText, layersText, lyricsText, sheetDuration, sorted, structureText } from '../src/core/sheet';
 import { setDict } from '../src/core/phonetics';
-import { boardText, cardLabel, cardText, chainLegacy, GEN_TYPES, TEXT_KINDS } from '../src/core/lyricBoard';
+import { boardText, cardLabel, cardText, GEN_TYPES, TEXT_KINDS } from '../src/core/lyricBoard';
 import {
   analyzeSheet, blockHash, blockReport, checkEdits, checkLine, findingsText, hookText, profileSummary,
   type BlockSemantic, type ProfileSummary, type SheetAnalysis,
@@ -44,7 +45,7 @@ interface ChatIn {
   inPlay?: string[];
 }
 
-export function sheetApi(root: string, project: string, ai: AiLog) {
+export function sheetApi(root: string, project: string, ai: AiLog, hist: HistoryStore) {
   const dictFile = path.join(root, 'data', 'cmudict.json');
   try { if (fs.existsSync(dictFile)) setDict(JSON.parse(fs.readFileSync(dictFile, 'utf8'))); } catch (e) { console.warn('cmudict: could not load', e); }
   const semFile = path.join(project, '_phantasma', 'lyrics-analysis.json');
@@ -53,9 +54,7 @@ export function sheetApi(root: string, project: string, ai: AiLog) {
   const saveSem = () => { fs.mkdirSync(path.dirname(semFile), { recursive: true }); fs.writeFileSync(semFile, JSON.stringify(sem())); };
   const analyze = (s: LyricSheet, sung?: LyricLine[]) => analyzeSheet(s, { sem: sem(), sung });
   const dir = path.join(project, 'lyrics');
-  const vdir = path.join(dir, 'versions');
   const chatFile = path.join(dir, 'chat.json');
-  const okId = (id: string) => /^[\w-]{1,80}$/.test(id);
   const readChat = (): Thread => {
     try { return JSON.parse(fs.readFileSync(chatFile, 'utf8')); } catch { return { api: [], display: [] }; }
   };
@@ -64,23 +63,14 @@ export function sheetApi(root: string, project: string, ai: AiLog) {
     fs.writeFileSync(chatFile + '.tmp', JSON.stringify(c));
     fs.renameSync(chatFile + '.tmp', chatFile);
   };
-  const listVersions = () => {
-    if (!fs.existsSync(vdir)) return [];
-    const list = fs.readdirSync(vdir).filter((f) => f.endsWith('.json')).flatMap((f) => {
-      try {
-        const v: VersionFile = JSON.parse(fs.readFileSync(path.join(vdir, f), 'utf8'));
-        const lines = v.sheet.blocks.reduce((a, b) => a + b.lines.length, 0);
-        const profile = v.profile ?? profileSummary(analyze(v.sheet));
-        return [{ id: v.id, name: v.name, at: v.at, source: v.source, note: v.note, parent: v.parent, starred: v.starred, blocks: v.sheet.blocks.length, lines, duration: sheetDuration(v.sheet).total, profile }];
-      } catch { return []; }
-    });
-    return chainLegacy(list).sort((a, b) => b.at.localeCompare(a.at));
-  };
-  const readVersion = (id: string): VersionFile | null => {
-    if (!okId(id)) return null;
-    const f = path.join(vdir, `${id}.json`);
-    return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
-  };
+  // the sheet's snapshots live in the generic history store (scope 'sheet'), in their original folder and format
+  hist.register('sheet', {
+    dir: 'lyrics/versions', field: 'sheet',
+    onCreate: (f) => { f.profile = profileSummary(analyze(f.sheet)); },
+    summarize: (sheet: LyricSheet, f) => ({ blocks: sheet.blocks.length, lines: sheet.blocks.reduce((a, b) => a + b.lines.length, 0), duration: sheetDuration(sheet).total, profile: f.profile ?? profileSummary(analyze(sheet)) }),
+  });
+  const listVersions = () => hist.list('sheet').map((v) => ({ ...v, blocks: v.extra?.blocks ?? 0 }));
+  const readVersion = (id: string) => hist.read('sheet', id) as VersionFile | null;
   let chatting = false;
   /** aborts the running chat turn (Stop button, or the browser going away) */
   let turnAbort: AbortController | null = null;
@@ -89,43 +79,6 @@ export function sheetApi(root: string, project: string, ai: AiLog) {
 
   return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
-    if (p === '/api/sheet/versions' && req.method === 'GET') { send(res, 200, { versions: listVersions() }); return true; }
-    if (p === '/api/sheet/versions' && req.method === 'POST') {
-      const { name, source = 'manual', note, sheet, parent } = await body();
-      if (!sheet?.blocks) { send(res, 400, { error: 'sheet required' }); return true; }
-      const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${Math.random().toString(36).slice(2, 6)}`;
-      const v: VersionFile = { id, name: String(name || 'untitled').slice(0, 120), at: new Date().toISOString(), source: String(source), note: note ? String(note).slice(0, 400) : undefined, parent: typeof parent === 'string' && readVersion(parent) ? parent : null, sheet, profile: profileSummary(analyze(sheet)) };
-      fs.mkdirSync(vdir, { recursive: true });
-      fs.writeFileSync(path.join(vdir, `${id}.json`), JSON.stringify(v, null, 1));
-      send(res, 200, { id, name: v.name, at: v.at });
-      return true;
-    }
-    const vm = p.match(/^\/api\/sheet\/versions\/([\w-]+)$/);
-    if (vm) {
-      const v = readVersion(vm[1]);
-      if (!v) { send(res, 404, { error: 'no such version' }); return true; }
-      if (req.method === 'GET') { send(res, 200, v); return true; }
-      if (req.method === 'PATCH') {
-        const { name, note, starred } = await body();
-        if (name) v.name = String(name).slice(0, 120);
-        if (note !== undefined) v.note = String(note).slice(0, 400) || undefined;
-        if (starred !== undefined) v.starred = !!starred || undefined;
-        fs.writeFileSync(path.join(vdir, `${v.id}.json`), JSON.stringify(v, null, 1));
-        send(res, 200, { ok: true });
-        return true;
-      }
-      if (req.method === 'DELETE') {
-        // children move up to the deleted version's parent so the graph stays connected
-        const up = chainLegacy(listVersions()).find((x) => x.id === v.id)?.parent ?? null;
-        for (const c of listVersions().filter((x) => x.parent === v.id)) {
-          const cv = readVersion(c.id);
-          if (cv) { cv.parent = up; fs.writeFileSync(path.join(vdir, `${cv.id}.json`), JSON.stringify(cv, null, 1)); }
-        }
-        fs.unlinkSync(path.join(vdir, `${v.id}.json`));
-        send(res, 200, { ok: true });
-        return true;
-      }
-    }
     // notes from the first version of the lyrics board (lyrics/board.json): handed to the editor once, then set aside
     if (p === '/api/sheet/board/legacy') {
       const f = path.join(dir, 'board.json');

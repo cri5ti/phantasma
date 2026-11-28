@@ -87,6 +87,14 @@ function api(): Plugin {
             fs.renameSync(PROJECT_FILE + '.tmp', PROJECT_FILE);
             return send(res, 200, { ok: true });
           }
+          if (url === '/api/faces/edit' && req.method === 'PUT') {
+            // point editor: a face set's manual edits, beside its faces.json (the set folder must be inside the project)
+            const { dir, edits } = await json();
+            const abs = path.resolve(PROJECT, String(dir ?? ''));
+            if (!abs.startsWith(PROJECT + path.sep) || !fs.existsSync(path.join(abs, 'faces.json'))) return send(res, 400, { error: 'not a face set folder' });
+            fs.writeFileSync(path.join(abs, 'faces.edit.json'), JSON.stringify(edits, null, 1));
+            return send(res, 200, { ok: true });
+          }
           if (url === '/api/scenes' && req.method === 'GET') {
             // scene layers: GLSL files in <project>/scenes (any depth)
             const dir = path.join(PROJECT, 'scenes');

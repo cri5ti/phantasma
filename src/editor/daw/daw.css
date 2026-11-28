@@ -119,3 +119,5 @@ body.dw-dragging-v, body.dw-dragging-v * { cursor: ns-resize !important; user-se
 .dw-help div { display: flex; gap: 10px; }
 .dw-help kbd { min-width: 150px; font: 11px ui-monospace, monospace; color: var(--key); }
 .dw-tb.loop.on { background: #4a3a1c; border-color: #ffb547; color: #ffb547; }
+.dw-lyr { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.dw-lyr .dim { font-size: 11px; }

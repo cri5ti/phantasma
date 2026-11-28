@@ -112,7 +112,7 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
    saying what it is). Match the existing patterns.
 2. **Layering:** `src/core` (pure, shared) ← `src/editor` (React) and `server/` (Node, may import core). The renderer
    (`src/comp`, `src/gen`) must not import editor code. `server/` must not import React.
-3. **All project edits go through `store.edit`** (lyrics: `editSheet`). Never mutate store state in place; sheets are
+3. **All project edits go through `store.edit`** (lyrics: `editSheet`) — each one is an action in the history (design/history.md); give it `{ label }` when the automatic one would be vague. Never mutate store state in place; sheets are
    immutable immer drafts, and analysis is memoised per object identity (`WeakMap`) — in-place mutation returns stale
    results.
 4. **CSS is global.** `src/editor/styles.css` defines generic class names (`.mid`, `.head`, `.warn`, `.row > label`,
@@ -148,6 +148,7 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 | Preview cache (green bar) | `server/previewCache.ts` (background `renderFrames` → `_phantasma/pcache/f<frame>-<hash>.jpg`), `src/editor/previewCache.ts` (per-frame content hash, fill / prefetch, `MV skip`) |
 | Colour grading | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (filter math), `ColorDef` in `MV.tsx` (SVG filter), `GradeBox` in `Inspector.tsx` |
 | DAW mix → video (bounce, analysis, hookup) | `src/editor/daw/mixdown.ts` (watch → chunked offline render → `PUT /api/daw/out` → JS analysis), `src/core/mixAnalysis.ts` (port of `analyze.py`'s features), `songFile` / `analysisDir` / `feedsVideo` in `src/core/daw.ts` (used by `MV.tsx`; mirrored in `scripts/render.mjs`) |
+| History (actions, snapshots, scopes) | `design/history.md` — `src/core/history.ts`, `src/editor/history/*`, `store.edit` (the action log), `server/historyApi.ts` |
 | Tooltips | `src/editor/Tooltip.tsx`: `TooltipHost` upgrades every `title` (convention: `short text (Key) — detail`); `tip(text, detail, keys)` for explicit ones |
 | DAW stage (stems, blocks, mixer, fx) | `src/core/daw.ts` (pure: silence → blocks, tempo estimate, split/carve, grid + snap, fx defaults), `src/editor/daw/engine.ts` (decode, peaks, strips, scheduling), `effects.ts` (Web Audio graphs, any `BaseAudioContext`), `state.ts` (UI state + session edits), `Arrange.tsx` (canvas + hit-testing), `Fx.tsx` |
 | Media panel / media folders | `src/editor/MediaPanel.tsx`, `scripts/lib.mjs` (`mediaFolders`, mirrored in `server/mediaFolders.ts`) |

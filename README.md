@@ -137,6 +137,19 @@ instrument), cut into **blocks** wherever the stem is silent, and the grid's tem
   never touched, so turning it off goes back to them. `npm run render` refuses to start if the mix was never bounced.
 - Everything runs locally (Web Audio); nothing leaves your machine.
 
+## History
+
+**H** (or the ⟲ button in the top bar; in the DAW header too) opens the history of the stage you're on — Lyrics, the
+DAW session, or the timeline:
+
+- **Actions** — every edit of this session, named automatically ("Volume · Drums", "Move ‘Spectrum’", "Edit ‘Verse 1’")
+  and folded into time blocks ("14 edits · DAW"). Click one to go back (or forward) to it; it's the undo history, so
+  ⌘Z / ⇧⌘Z walk the same list. "only DAW" hides the other stages' actions.
+- **Snapshots** — save the state as a named snapshot when it's in a good place, keep going, save again: they form a
+  graph (saving after loading an older one forks a branch). Load, fork, compare two, star the stable ones, add notes.
+  Loading keeps unsaved work as an automatic snapshot first. Saved in the project: `history/daw/`, `history/timeline/`,
+  and `lyrics/versions/` for the lyrics (the same files the lyrics library always used).
+
 ## Lyrics timing & cues
 
 - **Word-timed lyrics** (Brief & AI tab → Word timing): paste or *Load .txt/.lrc*, then **🎤 Transcribe + align** —

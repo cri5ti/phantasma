@@ -10,6 +10,7 @@ import { AiLog } from './aiLog';
 import { loadEnv } from './env';
 import { lyricsApi } from './lyrics';
 import { sheetApi } from './sheetApi';
+import { historyApi } from './historyApi';
 import { Downloader, initSearchCache, providerStatus, RateLimitError, search } from './stock';
 import type { StockProvider } from '../src/core/types';
 
@@ -50,7 +51,8 @@ export function storyApi(root: string, project: string) {
   const ai = new AiLog(project);
   initSearchCache(path.join(project, '_phantasma', 'stock-cache.json'));
   const lyrics = lyricsApi(root, project, ai);
-  const sheet = sheetApi(root, project, ai);
+  const hist = historyApi(project);
+  const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
   const pcache = previewCacheApi(root, project);
 
@@ -60,6 +62,7 @@ export function storyApi(root: string, project: string) {
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
     if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
     if (p.startsWith('/api/sheet/')) return sheet(req, res, url, body, send);
+    if (p.startsWith('/api/history/')) return hist.handler(req, res, url, body, send);
     if (p === '/api/media/stale') {
       const have = known();
       const files = onDisk();

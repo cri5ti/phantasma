@@ -1,5 +1,6 @@
 // Lyrics column: lines laid out against the timeline (locked when zoomed in, flowing when zoomed out, blended in
 // between), click-to-edit with a textarea over an identical mirror, word selection → tag toolbar.
+import { hasSongAudio } from '../lyricsActions';
 import * as Ico from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -201,7 +202,7 @@ export const SheetView: React.FC = () => {
   const an = useAnalysis();
   const selBlock = useLx((x) => x.selBlock);
   const selBlocks = useLx((x) => x.selBlocks);
-  const hasSong = useStore((x) => !!x.project.audio);
+  const hasSong = useStore((x) => hasSongAudio(x.project));
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [vh, setVh] = useState(600);

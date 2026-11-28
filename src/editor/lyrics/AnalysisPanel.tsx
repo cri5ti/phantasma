@@ -1,5 +1,6 @@
 // Analysis drawer: findings (switchable rules), song profile + scorecard, reference shape, section targets, and what
 // the produced song actually sang. Plus the block profile card shown when hovering a block header.
+import { hasSongAudio } from '../lyricsActions';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -353,7 +354,7 @@ const TargetsTab: React.FC = () => {
 const SongTab: React.FC = () => {
   const a = useAnalysis();
   const songTempo = useSheet().songTempo;
-  const hasSong = useStore((x) => !!x.project.audio);
+  const hasSong = useStore((x) => hasSongAudio(x.project));
   const flagged = a.sung.filter((r) => r.flag);
   const name = (id: string) => a.blocks.find((b) => b.id === id)?.name ?? id;
   return (

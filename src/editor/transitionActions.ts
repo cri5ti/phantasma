@@ -5,7 +5,7 @@ import type { Container } from '../core/timeline';
 import { bgFadeToClips, faceMorphToClips, JOIN, nextClip, prevClip, transDefaults, transParams, TRANSITIONS } from '../core/transitions';
 import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
-import { faceCount } from '../gen/facemorph';
+import { faceSetFiles } from '../gen/facemorph';
 import { store } from './store';
 import { cur, editCur } from './tracks';
 
@@ -148,13 +148,16 @@ export async function explodeSequence(id: string): Promise<number> {
   const l = cur().layers.find((x) => x.id === id);
   if (!l || !canExplode(l)) return 0;
   let clips: Layer[];
+  const media = store.state.media;
+  const mediaFor = (r: string) => media.find((m) => m.src === r || m.id === r)?.id;
   if (l.gen === 'facemorph') {
-    const n = await faceCount(String(l.params.folder ?? ''));
-    if (!n) throw new Error(`no face set in ${l.params.folder}`);
-    clips = faceMorphToClips(l, n);
+    const set = await faceSetFiles(String(l.params.folder ?? ''));
+    if (!set?.files.length) throw new Error(`no face set in ${l.params.folder}`);
+    const paths = set.files.map((f) => `${set.dir}/${f}`);
+    if (!paths.some(mediaFor)) throw new Error(`the pictures of ${set.dir} aren't footage yet: move the set into a media folder (analyze/faces.py writes footage/faces/<name>/) and rescan the media`);
+    clips = faceMorphToClips(l, paths, mediaFor).filter((c) => c.media);
   } else {
-    const media = store.state.media;
-    clips = bgFadeToClips(l, bgRefs(l.params), (r) => media.find((m) => m.src === r || m.id === r)?.id);
+    clips = bgFadeToClips(l, bgRefs(l.params), mediaFor);
   }
   if (!clips.length) return 0;
   editCur((d) => {

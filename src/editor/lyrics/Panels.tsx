@@ -1,4 +1,5 @@
 // Lyrics stage panels: word-tag toolbar, library (versions), export, keyboard help, template + song menus.
+import { hasSongAudio } from '../lyricsActions';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { applyTemplate, compileExport, diffLines, lineTimes, sheetToText, sid, structureText, TEMPLATES, EXPORT_DEFAULTS } from '../../core/sheet';
@@ -161,7 +162,7 @@ export function templatesMenu(x: number, y: number) {
 
 import { energyFromSound } from './sound';
 export const SongMenuButton: React.FC = () => {
-  const hasSong = useStore((x) => !!x.project.audio);
+  const hasSong = useStore((x) => hasSongAudio(x.project));
   const aligned = useStore((x) => !!x.project.lyrics?.lines.some((l) => l.sheet));
   const hasLyrics = useStore((x) => !!x.project.lyrics?.lines.length);
   const songTempo = useSheet().songTempo;

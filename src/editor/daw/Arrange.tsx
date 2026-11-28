@@ -3,7 +3,8 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { blockEnd, gridLines, MIN_BLOCK } from '../../core/daw';
 import type { DawBlock, DawTrack } from '../../core/types';
-import { useStore } from '../store';
+import { store, useStore } from '../store';
+import type { Lyrics } from '../../core/types';
 import { engine } from './engine';
 import { carveUnder, dawTempo, dw, editDaw, session, snap, songLength, splitAt, sweepFrom, useDw, useEngine } from './state';
 import { drawWave, onTick } from './wave';
@@ -50,6 +51,7 @@ export const viewWidth = () => laneWidth;
 export const Arrange: React.FC = () => {
   const daw = useStore((s) => s.project.daw);
   const tempo = useStore((s) => s.project.tempo);
+  const lyrics = useStore((s) => s.project.lyrics);
   const u = useDw((s) => s);
   const ev = useEngine();
   const wrap = useRef<HTMLDivElement>(null);
@@ -124,12 +126,16 @@ export const Arrange: React.FC = () => {
         g.fillRect(X(loop.a), 0, (loop.b - loop.a) * pps, Math.min(h, bottom));
       }
       const ts = dw.get().tool;
+      // the lyrics ride on their stem's blocks (the timeline lyrics are their projection)
+      const lsrc = s.lyrics?.src;
+      const lyr = lsrc ? store.state.project.lyrics : undefined;
       s.tracks.forEach((tr, i) => {
         const y = i * trackH - scrollY;
         if (y > h || y + trackH < 0) return;
         for (const b of tr.blocks) {
           if (blockEnd(b) < t0 || b.start > t1) continue;
           drawBlock(g, tr, b, X(b.start), X(blockEnd(b)), y + 2, trackH - 5, sel.has(b.id), pps, w, waveZoom);
+          if (lyr && b.src === lsrc && !b.mute && trackH >= 40) drawWords(g, lyr, b.start, blockEnd(b), X, y + trackH - 16, w);
         }
         const hv = hover.current;
         if (ts === 'split' && hv && hv.ti === i) {
@@ -219,7 +225,7 @@ export const Arrange: React.FC = () => {
   drawRef.current = draw;
   const raf = useRef(0);
   const redraw = () => { cancelAnimationFrame(raf.current); raf.current = requestAnimationFrame(() => drawRef.current()); };
-  useEffect(redraw, [daw, tempo, u, ev, size.current.w, size.current.h]);
+  useEffect(redraw, [daw, tempo, lyrics, u, ev, size.current.w, size.current.h]);
 
   // playhead + follow while playing
   useEffect(() => onTick((pos) => {
@@ -553,6 +559,38 @@ export function scrollBy(dt: number, dy: number) {
   const maxS = Math.max(0, len - (laneWidth / u.pps) * 0.5);
   const maxY = Math.max(0, session().tracks.length * u.trackH - 120);
   dw.set({ scroll: Math.max(0, Math.min(maxS, u.scroll + dt)), scrollY: Math.max(0, Math.min(maxY, u.scrollY + dy)) });
+}
+
+/** the words sung inside [a, b] as a strip along the bottom of a block: text where it fits, ticks elsewhere */
+function drawWords(g: CanvasRenderingContext2D, l: Lyrics, a: number, b: number, X: (t: number) => number, y: number, w: number) {
+  const xa = Math.max(X(a), 0), xb = Math.min(X(b), w);
+  if (xb - xa < 4) return;
+  g.save();
+  g.beginPath(); g.rect(xa, y, xb - xa, 12); g.clip();
+  g.fillStyle = 'rgba(0,0,0,0.45)';
+  g.fillRect(xa, y, xb - xa, 12);
+  g.font = '600 9px system-ui, sans-serif';
+  g.textBaseline = 'middle';
+  let free = -Infinity; // x where the last label ended
+  for (const line of l.lines) {
+    for (let i = 0; i < line.words.length; i++) {
+      const wd = line.words[i];
+      if (wd.e < a || wd.t > b) continue;
+      const x = X(wd.t);
+      if (x > xb) break;
+      const label = wd.w;
+      const tw = g.measureText(label).width;
+      if (x >= free + 3) {
+        g.fillStyle = wd.src === 'manual' ? '#ffd84d' : wd.src === 'interp' ? '#aab2c5' : '#ffffff';
+        g.fillText(label, x + 1, y + 6.5);
+        free = x + tw;
+      } else {
+        g.fillStyle = 'rgba(255,255,255,0.5)';
+        g.fillRect(Math.round(x), y + (i === 0 ? 1 : 7), 1, i === 0 ? 10 : 4);
+      }
+    }
+  }
+  g.restore();
 }
 
 function drawBlock(g: CanvasRenderingContext2D, tr: DawTrack, b: DawBlock, xa: number, xb: number, y: number, h: number, selected: boolean, pps: number, w: number, waveZoom: number) {
