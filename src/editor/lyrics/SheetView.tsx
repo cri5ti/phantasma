@@ -1,5 +1,6 @@
 // Lyrics column: lines laid out against the timeline (locked when zoomed in, flowing when zoomed out, blended in
 // between), click-to-edit with a textarea over an identical mirror, word selection → tag toolbar.
+import * as Ico from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   applyBlockText, applyRawText, blockText, lineKind, lineTimes, parseHeader, segments, sheetToText,
@@ -12,7 +13,8 @@ import type { LyricSheet, SheetBlock, SheetLine, WordTag } from '../../core/type
 import { store, useStore } from '../store';
 import { editSheet, lx, sheet, toast, useLx, useSheet, ZOOM_MAX, ZOOM_MIN, type WordSel } from './state';
 import { askText, blockMenu } from './menus';
-import { seedFromSong } from './actions';
+import { attachCard, detachCard, seedFromSong } from './actions';
+import { cardLabel, KIND_COLORS } from '../../core/lyricBoard';
 
 export const LINE_H = 24;
 const BLOCK_GAP = 18;
@@ -170,8 +172,26 @@ function snapWords(text: string, from: number, to: number): [number, number] {
 
 // ---- the column ---------------------------------------------------------------------------------
 
+/** click selects a block; Ctrl/⌘-click toggles it in the selection, Shift-click selects the range from the last clicked one */
+export function selectBlock(id: string, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
+  const st = lx.get();
+  if (e.shiftKey && st.selBlock) {
+    const order = sorted(sheet()).map((b) => b.id);
+    const a = order.indexOf(st.selBlock), z = order.indexOf(id);
+    if (a >= 0 && z >= 0) return lx.set({ selBlocks: order.slice(Math.min(a, z), Math.max(a, z) + 1), wsel: null });
+  }
+  if (e.ctrlKey || e.metaKey) {
+    const has = st.selBlocks.includes(id);
+    const next = has ? st.selBlocks.filter((x) => x !== id) : [...st.selBlocks, id];
+    return lx.set({ selBlocks: next, selBlock: has ? next[next.length - 1] ?? null : id, wsel: null });
+  }
+  lx.set({ selBlock: id, wsel: null });
+}
+
+const NO_CARDS: import('../../core/types').BoardItem[] = [];
 export const SheetView: React.FC = () => {
   const s = useSheet();
+  const cards = useStore((x) => x.project.storyboard?.board) ?? NO_CARDS;
   const zoom = useLx((x) => x.zoom);
   const editing = useLx((x) => x.editing);
   const raw = useLx((x) => x.raw);
@@ -180,6 +200,7 @@ export const SheetView: React.FC = () => {
   const focus = useLx((x) => x.focus);
   const an = useAnalysis();
   const selBlock = useLx((x) => x.selBlock);
+  const selBlocks = useLx((x) => x.selBlocks);
   const hasSong = useStore((x) => !!x.project.audio);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -329,19 +350,24 @@ export const SheetView: React.FC = () => {
             const links = b.link ? s.blocks.filter((x) => x.link === b.link).length : 0;
             const warns = (fByBlock.get(b.id) ?? []).filter((f) => f.level === 'warn').length;
             return (
-              <div key={bl.id} className={`lx-bhead ${selBlock === b.id ? 'sel' : ''}`} style={{ top: bl.top, height: Math.max(LINE_H, bl.bottom - bl.top), '--c': bl.color } as React.CSSProperties}
+              <div key={bl.id} className={`lx-bhead ${selBlocks.includes(b.id) ? 'sel' : ''}`} style={{ top: bl.top, height: Math.max(LINE_H, bl.bottom - bl.top), '--c': bl.color } as React.CSSProperties}
                 onMouseEnter={(e) => hoverProfile(b.id, e.currentTarget)} onMouseLeave={() => hoverProfile(null)}
-                onMouseDown={(e) => { e.stopPropagation(); hoverProfile(null); lx.set({ selBlock: b.id, wsel: null }); }}
+                onMouseDown={(e) => { e.stopPropagation(); hoverProfile(null); selectBlock(b.id, e); }}
                 onDoubleClick={(e) => { e.stopPropagation(); renameBlock(b, e.clientX, e.clientY); }}
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); lx.set({ selBlock: b.id }); blockMenu(e.clientX, e.clientY, b.id); }}
+                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); if (!lx.get().selBlocks.includes(b.id)) lx.set({ selBlock: b.id }); blockMenu(e.clientX, e.clientY, b.id); }}
+                onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-mv-card')) e.preventDefault(); }}
+                onDrop={(e) => { const raw = e.dataTransfer.getData('application/x-mv-card'); if (!raw) return; e.preventDefault(); const c = JSON.parse(raw); if (c.id) attachCard(b.id, c.id); }}
                 title={`${b.name} · ${+(b.len / s.beatsPerBar).toFixed(2)} bars${links ? ` · linked ×${links} (edits apply to every copy)` : ''}\ndouble-click: rename · right-click: menu`}>
                 <span className="nm">{b.name}</span>
-                <span className="bars">{+(b.len / s.beatsPerBar).toFixed(1)} bars{links ? <span className="lnk" title="linked repeat"> ⛓{links}</span> : null}{warns ? <span className="fw" title={`${warns} warning${warns > 1 ? 's' : ''} — Analysis (F)`}> ▲{warns}</span> : null}</span>
+                <span className="bars">{+(b.len / s.beatsPerBar).toFixed(1)} bars{links ? <span className="lnk" title="linked repeat"> <Ico.Link />{links}</span> : null}{warns ? <span className="fw" title={`${warns} warning${warns > 1 ? 's' : ''} — Analysis (F)`}> <Ico.TriangleAlert />{warns}</span> : null}</span>
+                {(b.refs ?? []).map((id) => { const c = cards.find((x) => x.id === id); return c ? <span key={id} className="lx-ref" style={{ borderColor: KIND_COLORS[c.kind] }} title={`${c.kind}: ${c.text ?? ''}\nclick: show on the board · right-click: detach`}
+                  onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); lx.set({ panel: 'board' }); setTimeout(() => window.dispatchEvent(new CustomEvent('mv-board-focus', { detail: id })), 60); }}
+                  onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); detachCard(b.id, id); }}>{cardLabel(c)}</span> : null; })}
               </div>
             );
           })}
           {L.gaps.map((g) => (
-            <div key={`g${g.after}`} className="lx-gap" style={{ top: g.y - 9 }} title="pause between blocks — G adds a bar, Shift+G removes one (select the block above)">┄ {g.bars} bar{g.bars === 1 ? '' : 's'} pause ┄</div>
+            <div key={`g${g.after}`} className="lx-gap" style={{ top: g.y - 9 }} title="pause between blocks — G adds a bar, Shift+G removes one (select the block above)">{g.bars} bar{g.bars === 1 ? '' : 's'} pause</div>
           ))}
           {L.items.map((it) => {
             if (it.kind === 'editor') return <BlockEditor key={it.key} block={it.block} caret={editing?.caret ?? 0} y={it.y} onHeight={setEditorH} />;
@@ -349,7 +375,7 @@ export const SheetView: React.FC = () => {
               const sh = it.block.shape;
               return (
                 <div key={it.key} className="lx-line empty" data-k={it.key} data-block={it.block.id} data-empty="1" style={{ transform: `translateY(${it.y}px)` }}>
-                  <div className="lx-text">＋ write {it.block.name.toLowerCase()} lyrics…{sh ? <span className="shape-hint"> shape {sh.syl.join(' ')}{sh.rhyme ? ` · ${sh.rhyme}` : ''}</span> : null}</div>
+                  <div className="lx-text"><Ico.Plus /> write {it.block.name.toLowerCase()} lyrics…{sh ? <span className="shape-hint"> shape {sh.syl.join(' ')}{sh.rhyme ? ` · ${sh.rhyme}` : ''}</span> : null}</div>
                 </div>
               );
             }
@@ -389,14 +415,14 @@ const Meter: React.FC<{ m: LineM; fs: Finding[]; denseTh: number }> = ({ m, fs, 
     m.internal ? `${m.internal} internal rhyme${m.internal > 1 ? 's' : ''}` : '',
     m.sustained && t.sustain ? `held note: ${t.sustain.open ? 'open' : 'closed'} vowel` : '',
     t.end ? `end word ${respell(t.end.p)}${t.est.length ? ` · estimated: ${t.est.join(', ')}` : ''}` : '',
-    ...fs.map((f) => `${f.level === 'warn' ? '▲' : '●'} ${f.msg}`),
+    ...fs.map((f) => `${f.level === 'warn' ? '!' : '•'} ${f.msg}`),
   ].filter(Boolean).join('\n');
   return (
     <div className={`lx-meter ${off ? 'off' : ''}`} title={title}>
       <i className="heat" style={{ background: densityColor(m.sps, denseTh) }} />
       <span className="syl">{t.syl}{m.target !== undefined ? <span className="tgt">/{m.target}</span> : null}</span>
       <span className={`rl ${letter?.endsWith('·') ? 'solo' : ''} ${m.rq === 'slant' ? 'slant' : ''}`}>{letter?.[0] ?? ''}</span>
-      <span className={`fd ${warn ? 'w' : fs.length ? 'i' : ''}`}>{warn ? '▲' : fs.length ? '●' : ''}</span>
+      <span className={`fd ${warn ? 'w' : fs.length ? 'i' : ''}`}>{warn ? <Ico.TriangleAlert /> : fs.length ? <Ico.Info /> : null}</span>
     </div>
   );
 };

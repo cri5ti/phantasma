@@ -7,6 +7,8 @@ import { storyApi } from './server/storyApi';
 
 const ROOT = __dirname;
 const PROJECT = path.resolve(process.env.MV_PROJECT ?? process.cwd());
+/** set by the project manager so several projects can share its port: /p/<name>/ */
+const BASE = process.env.MV_BASE || '/';
 const WORK = path.join(PROJECT, '_phantasma');
 const PROJECT_FILE = path.join(PROJECT, 'mv.project.json');
 const AUDIO_EXT = ['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg'];
@@ -49,8 +51,12 @@ function api(): Plugin {
     name: 'phantasma-api',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const url = req.url ?? '';
+        // behind the project manager the editor lives under a base like /p/<name>/ (vite strips it only after this
+        // middleware): take it off here so the api paths match
+        let url = req.url ?? '';
+        if (BASE !== '/' && url.startsWith(BASE)) url = '/' + url.slice(BASE.length);
         if (!url.startsWith('/api/')) return next();
+        req.url = url;
         try {
           const u = new URL(url, 'http://x');
           const json = async () => JSON.parse((await readBody(req)) || '{}');
@@ -108,6 +114,45 @@ function api(): Plugin {
             };
             walk(dir);
             return send(res, 200, { files: files.sort() });
+          }
+          if (url === '/api/daw/files' && req.method === 'GET') {
+            // DAW stage: stems (stems/ or Stems/, any depth) + other audio in the project root
+            const stems: string[] = [];
+            const walk = (d: string, depth: number) => {
+              if (!fs.existsSync(d) || depth > 3) return;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                if (e.name.startsWith('.')) continue;
+                if (e.isDirectory()) walk(path.join(d, e.name), depth + 1);
+                else if (AUDIO_EXT.includes(path.extname(e.name).toLowerCase())) stems.push(path.relative(PROJECT, path.join(d, e.name)).split(path.sep).join('/'));
+              }
+            };
+            const dir = ['stems', 'Stems', 'STEMS'].map((d) => path.join(PROJECT, d)).find((d) => fs.existsSync(d));
+            if (dir) walk(dir, 0);
+            const audio = fs.readdirSync(PROJECT).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
+            return send(res, 200, { stems: stems.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), audio });
+          }
+          if (url === '/api/daw/mix' && req.method === 'GET') {
+            // the bounced DAW mix: which session it was made from (mix.json is written last, after the analysis)
+            const f = path.join(WORK, 'daw', 'mix.json');
+            const ok = fs.existsSync(f) && fs.existsSync(path.join(WORK, 'daw', 'mix.wav'));
+            return send(res, 200, ok ? JSON.parse(fs.readFileSync(f, 'utf8')) : {});
+          }
+          if (u.pathname === '/api/daw/out' && req.method === 'PUT') {
+            // the editor's bounce of the DAW mix + its analysis → _phantasma/daw/ (raw body, streamed, atomic)
+            const name = u.searchParams.get('name') ?? '';
+            if (!['mix.wav', 'mix.json', 'analysis.json', 'bands.u8', 'scalars.u8', 'wave.i8'].includes(name)) return send(res, 400, { error: 'bad name' });
+            const d = path.join(WORK, 'daw');
+            fs.mkdirSync(d, { recursive: true });
+            const tmp = path.join(d, `${name}.tmp`);
+            await new Promise<void>((ok, fail) => {
+              const w = fs.createWriteStream(tmp);
+              req.pipe(w);
+              w.on('finish', () => ok());
+              w.on('error', fail);
+              req.on('error', fail);
+            });
+            fs.renameSync(tmp, path.join(d, name));
+            return send(res, 200, { ok: true, bytes: fs.statSync(path.join(d, name)).size });
           }
           if (url === '/api/scenes' && req.method === 'POST') {
             const { name } = JSON.parse((await readBody(req)) || '{}');
@@ -205,6 +250,7 @@ function api(): Plugin {
 
 export default defineConfig({
   root: path.join(ROOT, 'src', 'editor'),
+  base: BASE,
   publicDir: PROJECT,
   plugins: [react(), api()],
   server: { port: Number(process.env.MV_PORT ?? 5190), strictPort: false },

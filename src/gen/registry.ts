@@ -7,13 +7,15 @@ import { particles } from './particles';
 import { imageGen } from './image';
 import { facesGen } from './faces';
 import { meshGen } from './mesh';
+import { faceMorphGen } from './facemorph';
+import { bgFadeGen } from './bgfade';
 import { isSceneId, sceneGen } from './scene';
 import { isRigId, rigGen } from './rig';
 
 // To add a visualizer: write a GenDef (params + draw) and append it here. The editor picks it up automatically.
 // Scene layers ("scene:<file>") are GLSL files in the project folder, resolved on demand (see scene.ts);
 // skeleton layers ("rig:<file>") are rig JSON files, likewise (see rig.ts).
-export const GENERATORS: GenDef[] = [...VISUALIZERS, ...SHADERS, ...SHAPES, imageGen, facesGen, meshGen, lyricsGen, particles];
+export const GENERATORS: GenDef[] = [...VISUALIZERS, ...SHADERS, ...SHAPES, imageGen, facesGen, meshGen, faceMorphGen, bgFadeGen, lyricsGen, particles];
 
 const byId = new Map(GENERATORS.map((g) => [g.id, g]));
 

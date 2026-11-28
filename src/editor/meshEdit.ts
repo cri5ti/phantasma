@@ -3,12 +3,13 @@ import { CAMERA_PARAMS, cameraMatrix, cameraState, CAM_IDENTITY, COMMON_PARAMS, 
 import { addPoint, delaunay, gridMesh, locate, parseMesh, rectMesh, removePoint, fmtMesh, type MeshData, type Pt } from '../core/mesh';
 import { evalParams, fmtVec, isAnimated, parseVec, setKey, type Values } from '../core/params';
 import { newGenLayer } from '../core/project';
-import { Tempo } from '../core/tempo';
+import type { Tempo } from '../core/tempo';
+import { containerOf, newTrack, type Container } from '../core/timeline';
 import type { Layer, ParamValue } from '../core/types';
 import { imageFor } from '../gen/assets';
 import { isLayerSrc, LAYER_SRC, meshPlacement, MESH_PARAMS, sourceSize } from '../gen/mesh';
 import type { FrameCtx } from '../gen/types';
-import { store } from './store';
+import { compShift, store, tempoNow } from './store';
 
 export interface MeshCtx {
   p: Values;
@@ -27,7 +28,9 @@ export interface MeshCtx {
 
 /** Mesh state of a mesh layer at time t, or a reason why there's none. */
 export function meshCtx(layer: Layer, t: number, tempo: Tempo, withGroove: boolean): MeshCtx | string {
-  const { project, audio } = store.state;
+  const { project } = store.state;
+  // the open composition's clock (a comp edited alone is offset into the song)
+  const audio = store.state.audio?.shifted(compShift()) ?? null;
   const W = project.width, H = project.height;
   const ec = { t, audio, tempo, layerStart: layer.start, layerEnd: layer.end };
   const p = evalParams(layer.params, MESH_PARAMS, ec);
@@ -41,14 +44,14 @@ export function meshCtx(layer: Layer, t: number, tempo: Tempo, withGroove: boole
   const off = parseVec(p.deform, mesh.pts.length * 2);
   const f = withGroove ? ({ t, audio, beat: tempo.at(t), W, H, fps: project.fps, layerT: t - layer.start, tempo, seed: 0 } as FrameCtx) : null;
   let cam = CAM_IDENTITY;
-  if (project.camera) cam = cameraState(evalParams(project.camera, CAMERA_PARAMS, { ...ec, layerStart: 0, layerEnd: project.duration }));
+  if (project.camera && !store.state.comp) cam = cameraState(evalParams(project.camera, CAMERA_PARAMS, { ...ec, layerStart: 0, layerEnd: project.duration }));
   const M = cameraMatrix(cam, c.depth, W, H).multiply(layerMatrix(c, W, H)).multiply(meshPlacement(p, sw, sh, W, H, isLayerSrc(src), f));
   return { p, c, src, sw, sh, mesh, off, M, turned: !!(c.rotX || c.rotY || c.z) };
 }
 
 function editLayer(id: string, fn: (l: Layer) => void, merge?: string) {
   store.edit((d) => {
-    const l = d.layers.find((x) => x.id === id);
+    const l = containerOf(d, store.state.comp).layers.find((x) => x.id === id);
     if (l) fn(l as Layer);
   }, merge);
 }
@@ -178,7 +181,8 @@ export function precompose(layer: Layer) {
     nl.params.anchorY = +(a.y / H).toFixed(4);
   }
   const defaults = Object.fromEntries(COMMON_PARAMS.map((d) => [d.key, d.default]));
-  store.edit((d) => {
+  store.edit((dp) => {
+    const d = containerOf(dp, store.state.comp);
     const i = d.layers.findIndex((x) => x.id === layer.id);
     if (i < 0) return;
     const src = d.layers[i];
@@ -193,15 +197,16 @@ export function precompose(layer: Layer) {
     src.fadeIn = src.fadeOut = 0;
     src.blend = 'normal';
     src.enabled = false;
-    d.layers.splice(i + 1, 0, nl as any);
+    // on a new track right above the source, so it composites over it
+    const ti = d.tracks.findIndex((t) => t.id === src.track);
+    const nt = newTrack(d as Container);
+    d.tracks.splice(ti + 1, 0, nt);
+    nl.track = nt.id;
+    d.layers.push(nl as any);
     const g = d.groups?.find((x) => x.layerIds.includes(layer.id));
     if (g) g.layerIds.push(nl.id);
   });
   store.set({ sel: { layerId: nl.id } });
 }
 
-/** the tempo grid outside React (precompose runs from a click handler) */
-function tempoNow() {
-  const s = store.state;
-  return new Tempo(s.project.tempo, s.audio?.meta.beats ?? [], s.project.duration);
-}
+

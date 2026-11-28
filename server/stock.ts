@@ -1,5 +1,6 @@
 // Stock footage providers, normalised to StockRef. Keys come from the environment (.env):
 //   PEXELS_API_KEY, PIXABAY_API_KEY
+import { stockDir } from './mediaFolders';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -374,7 +375,7 @@ export class Downloader {
       j.state = 'downloading';
       if (!p) throw new Error('local media needs no download');
       const { url, ext } = await p.resolve(j.ref);
-      const dir = path.join(this.projectDir, 'stock');
+      const dir = path.join(this.projectDir, stockDir(this.projectDir));
       fs.mkdirSync(dir, { recursive: true });
       const file = path.join(dir, stockFileBase(j.ref) + ext);
       j.file = path.relative(this.projectDir, file).replace(/\\/g, '/');
@@ -395,9 +396,9 @@ export class Downloader {
     }
   }
 
-  /** stock/credits.json — attribution log (Pexels/Pixabay ask for credit where possible). */
+  /** <stock folder>/credits.json — attribution log (Pexels/Pixabay ask for credit where possible). */
   private credit(ref: StockRef, file: string) {
-    const f = path.join(this.projectDir, 'stock', 'credits.json');
+    const f = path.join(this.projectDir, stockDir(this.projectDir), 'credits.json');
     const all: any[] = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : [];
     if (all.some((c) => c.file === file)) return;
     all.push({ file, provider: ref.provider, id: ref.id, page: ref.page, author: ref.author, authorUrl: ref.authorUrl, at: new Date().toISOString() });

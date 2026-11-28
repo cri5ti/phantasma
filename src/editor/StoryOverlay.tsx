@@ -1,5 +1,6 @@
 // Storyboard preview: the picked thumbnail (or preview clip) of the shot under the playhead, drawn over the player
 // with the planned transitions, plus a caption. The player underneath keeps driving time + audio.
+import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { pickOf } from '../core/storyboard';
 import type { Shot } from '../core/types';
@@ -73,7 +74,7 @@ export const StoryOverlay: React.FC = () => {
           const src = r ? refThumb(r) : undefined;
           return (
             <div key={s.id} className="sb-layer" style={{ opacity: o }}>
-              {s.source === 'gen' ? <div className="sb-gen">⚡ {s.gen ?? 'generator'}<small>rendered by the generator in the timeline</small></div>
+              {s.source === 'gen' ? <div className="sb-gen"><L.Zap /> {s.gen ?? 'generator'}<small>rendered by the generator in the timeline</small></div>
                 : motion && r?.preview ? <Motion src={r.preview} offset={t - s.start} />
                 : src ? <img src={src} />
                 : <div className="sb-gen empty">no pick<small>{s.query}</small></div>}
@@ -84,7 +85,7 @@ export const StoryOverlay: React.FC = () => {
           <div className="sb-caption" onClick={() => store.set({ sel: { shotId: cur.id }, sideTab: 'shot' })}>
             <div className="sb-meta">{cur.section ?? ''} · {sorted.indexOf(cur) + 1}/{sorted.length} · {cur.transition}{cur.fade ? ` ${cur.fade}s` : ''}</div>
             <div>{cur.description}</div>
-            {cur.lyric ? <div className="sb-lyric">♪ {cur.lyric}</div> : null}
+            {cur.lyric ? <div className="sb-lyric"><L.Music /> {cur.lyric}</div> : null}
           </div>
         ) : null}
       </div>

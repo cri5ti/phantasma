@@ -20,6 +20,8 @@ export interface ViewState {
   res?: number;
   /** focused group id */
   g?: string;
+  /** open composition id */
+  c?: string;
 }
 
 let projectKey = '';
@@ -44,7 +46,7 @@ function parseHash(h: string): { p?: string; v: ViewState } {
   return {
     p: q.get('p') ?? undefined,
     v: {
-      mode: q.get('m') === 'story' || q.get('m') === 'edit' ? (q.get('m') as Mode) : undefined,
+      mode: q.get('m') === 'story' || q.get('m') === 'edit' || q.get('m') === 'daw' ? (q.get('m') as Mode) : undefined,
       tab: TABS.includes(q.get('tab') as SideTab) ? (q.get('tab') as SideTab) : undefined,
       t: num(q.get('t')),
       z: num(q.get('z')),
@@ -55,6 +57,7 @@ function parseHash(h: string): { p?: string; v: ViewState } {
       proxies: bool(q.get('px')),
       res: num(q.get('res')),
       g: q.get('g') ?? undefined,
+      c: q.get('c') ?? undefined,
     },
   };
 }
@@ -73,6 +76,7 @@ function toHash(v: ViewState) {
   if (v.proxies !== undefined) q.set('px', v.proxies ? '1' : '0');
   if (v.res !== undefined) q.set('res', String(v.res));
   if (v.g) q.set('g', v.g);
+  if (v.c) q.set('c', v.c);
   return '#' + q.toString().replace(/%2C/g, ',');
 }
 
@@ -103,10 +107,17 @@ export function applyView(v: ViewState) {
   if (v.motion !== undefined) patch.sbMotion = v.motion;
   if (v.proxies !== undefined) patch.useProxies = v.proxies;
   if (v.res !== undefined && [0.25, 0.5, 1].includes(v.res)) patch.previewScale = v.res;
-  if (v.g !== undefined) patch.focusGroup = p.groups?.some((x) => x.id === v.g) ? v.g : null;
+  // reopen the composition that was open (the way back leads to the main timeline)
+  if (v.c !== undefined) {
+    const has = !!p.comps?.some((x) => x.id === v.c);
+    patch.comp = has ? v.c : null;
+    patch.compTrail = has ? [{ comp: null, t: 0, zoom: patch.zoom ?? store.state.zoom, scroll: 0 }] : [];
+  }
+  const groups = (patch.comp ? p.comps?.find((x) => x.id === patch.comp)?.groups : p.groups) ?? [];
+  if (v.g !== undefined) patch.focusGroup = groups.some((x) => x.id === v.g) ? v.g : null;
   store.set(patch as any);
   if (v.bv) boardView.current = v.bv;
-  if (v.t !== undefined) seekWhenReady(Math.max(0, Math.min(p.duration, v.t)));
+  if (v.t !== undefined) seekWhenReady(Math.max(0, Math.min(store.duration, v.t)));
 }
 
 /** the player registers its seek handler after mounting */
@@ -121,6 +132,7 @@ function current(): ViewState {
   return {
     mode: s.mode, tab: s.sideTab, t: store.time, z: s.zoom, s: s.scroll, bv: boardView.current,
     overlay: s.sbOverlay, motion: s.sbMotion, proxies: s.useProxies, res: s.previewScale, g: s.focusGroup ?? undefined,
+    c: s.comp ?? undefined,
   };
 }
 
@@ -144,7 +156,8 @@ export function startViewSync() {
   store.subscribe(() => {
     const s = store.state;
     if (s.mode !== prev.mode || s.sideTab !== prev.tab || s.zoom !== prev.z || s.scroll !== prev.s || s.sbOverlay !== prev.overlay
-      || s.sbMotion !== prev.motion || s.useProxies !== prev.proxies || s.previewScale !== prev.res || (s.focusGroup ?? undefined) !== prev.g) {
+      || s.sbMotion !== prev.motion || s.useProxies !== prev.proxies || s.previewScale !== prev.res || (s.focusGroup ?? undefined) !== prev.g
+      || (s.comp ?? undefined) !== prev.c) {
       prev = current();
       saveViewSoon();
     }

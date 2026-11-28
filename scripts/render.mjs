@@ -9,6 +9,7 @@
 // layers re-simulate their warm-up history for every frame; contiguous chunks keep them at one draw per frame.
 //   --procs        parallel chunks (default auto = logical cores - 1, max 8)
 //   --concurrency  tabs per chunk (default 1 - more only helps projects without feedback layers)
+//   --timeout      seconds a single frame may take before the render fails (default 120)
 //   --priority     idle | belownormal | normal | abovenormal - CPU priority of the whole render (default normal)
 //   --preview      quarter-res generators, half-size output, proxies: for checking timing/looks fast
 import fs from 'node:fs';
@@ -21,11 +22,29 @@ const dir = projectDir();
 const projectPath = path.join(dir, PROJECT_FILE);
 if (!fs.existsSync(projectPath)) throw new Error(`No ${PROJECT_FILE} in ${dir} — open the editor first (npm run edit -- "${dir}")`);
 const project = JSON.parse(fs.readFileSync(projectPath, 'utf8'));
+// the DAW stage feeds the video: its mix is bounced by the editor (on leaving the DAW stage)
+if (project.daw?.toVideo && project.daw.tracks?.length && !fs.existsSync(path.join(dir, WORK, 'daw', 'mix.wav'))) {
+  throw new Error(`The DAW mix hasn't been bounced yet — open the editor (npm run edit -- "${dir}"), it mixes the DAW session on its own`);
+}
 const media = JSON.parse(fs.readFileSync(path.join(dir, WORK, 'media.json'), 'utf8')).media;
 {
   const have = new Set(media.map((m) => m.id));
-  const missing = project.layers.filter((l) => l.enabled && l.media && !have.has(l.media));
+  const missing = [...project.layers, ...(project.comps ?? []).flatMap((c) => c.layers)].filter((l) => l.enabled && l.media && !have.has(l.media));
   if (missing.length) console.warn(`warning: ${missing.length} layer(s) use media that isn't downloaded and will be blank: ${[...new Set(missing.map((l) => l.media))].join(', ')}`);
+  const byId = new Map(media.map((m) => [m.id, m]));
+  // flow on, but no copy, or the clip shows source seconds outside the computed range (same rule as core flowCovers)
+  const covers = (l, m) => {
+    const f = m.flow;
+    if (!f) return false;
+    const off = typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0;
+    const sp = typeof l.params.speed === 'number' ? Math.max(0.05, l.params.speed) : 1;
+    const need = (l.end - l.start) * sp;
+    const to = l.params.loop !== false && need > m.duration - off + 1e-3 ? m.duration : Math.min(m.duration, off + need);
+    const tol = 1 / Math.max(1, m.fps || 30);
+    return (f.from ?? 0) <= off + tol && (f.to ?? m.duration) >= to - tol;
+  };
+  const noFlow = [...project.layers, ...(project.comps ?? []).flatMap((c) => c.layers)].filter((l) => l.enabled && l.params?.flow === true && l.media && byId.has(l.media) && !covers(l, byId.get(l.media)));
+  if (noFlow.length) console.warn(`warning: optical flow is on but not computed (or not for the part used) for ${[...new Set(noFlow.map((l) => l.media))].join(', ')} — rendering the original frames`);
 }
 
 const preview = !!flag('preview');
@@ -112,6 +131,12 @@ const chunks = Array.from({ length: procs }, (_, i) => [a + i * size, Math.min(b
 const crf = Number(flag('crf') ?? (preview ? 30 : draft ? 26 : 16));
 const scale = flag('scale') ? Number(flag('scale')) : preview ? 0.5 : 1;
 const tabs = Math.max(1, Math.round(Number(flag('concurrency') ?? 1)));
+// Remotion sizes each render's OffthreadVideo frame cache at ~half the free RAM and its decode threads at ~cpus × 2/3 —
+// per process. With N parallel chunks that overcommits the machine N times over, and at 4K a starved tab stops
+// answering (frame timeout). Give each chunk its share instead, and a longer per-frame timeout for transient stalls.
+const videoCache = Math.max(256e6, Math.floor((os.totalmem() * 0.35) / procs));
+const videoThreads = Math.max(1, Math.floor((os.cpus().length * 2) / 3 / procs));
+const frameTimeout = Math.max(1, Number(flag('timeout') ?? 120)) * 1000;
 
 // leftovers of a cancelled render
 for (const d of fs.readdirSync(path.join(dir, WORK))) if (d.startsWith('render-chunks-')) fs.rmSync(path.join(dir, WORK, d), { recursive: true, force: true });
@@ -120,7 +145,7 @@ console.log('phase: bundling');
 const { bundle } = await import('@remotion/bundler');
 const { renderMedia, selectComposition, makeCancelSignal } = await import('@remotion/renderer');
 
-console.log(`${n} frames (${a}-${b}) in ${chunks.length} chunk(s) × ${tabs} tab(s), ${preview ? 'preview' : draft ? 'draft' : 'final'}, crf ${crf}${scale !== 1 ? `, scale ${scale}` : ''}`);
+console.log(`${n} frames (${a}-${b}) in ${chunks.length} chunk(s) × ${tabs} tab(s), ${preview ? 'preview' : draft ? 'draft' : 'final'}, crf ${crf}${scale !== 1 ? `, scale ${scale}` : ''}, video cache ${(videoCache / 1e9).toFixed(1)} GB × ${videoThreads} thread(s) per chunk`);
 const t0 = Date.now();
 let lastPct = -1;
 const serveUrl = await bundle({
@@ -146,6 +171,7 @@ try {
       codec: 'h264', crf, muted: true, scale, overwrite: true,
       imageFormat: 'jpeg', jpegQuality: 92,
       frameRange: [s, e], concurrency: tabs,
+      offthreadVideoCacheSizeInBytes: videoCache, offthreadVideoThreads: videoThreads, timeoutInMilliseconds: frameTimeout,
       outputLocation: files[i],
       onProgress: ({ renderedFrames }) => { done[i] = renderedFrames; },
     }).catch((err) => { cancel(); throw err; }),
@@ -158,7 +184,9 @@ console.log(`Rendered ${n}/${n}`);
 // ---- join the chunks + the audio slice ------------------------------------------------------------
 const list = path.join(tmp, 'list.txt');
 fs.writeFileSync(list, files.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'));
-const audioFile = project.audio ? path.resolve(dir, project.audio) : null;
+// the DAW mix (bounced by the editor) when the DAW feeds the video, else the song file
+const dawMix = !!project.daw?.toVideo && project.daw.tracks?.length > 0;
+const audioFile = dawMix ? path.join(dir, WORK, 'daw', 'mix.wav') : project.audio ? path.resolve(dir, project.audio) : null;
 const hasAudio = !!audioFile && fs.existsSync(audioFile);
 const ff = ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list];
 if (hasAudio) ff.push('-ss', String(a / fps), '-t', String(n / fps), '-i', audioFile, '-map', '0:v', '-map', '1:a', '-c:a', 'aac', '-b:a', '320k', '-shortest');

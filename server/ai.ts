@@ -1,27 +1,52 @@
 // LLM layer for the storyboard stage: Claude (default) or OpenAI, both returning schema-validated JSON.
 //   ANTHROPIC_API_KEY (or an `ant auth login` profile)   MV_CLAUDE_MODEL  (default claude-opus-5-5)
-//   OPENAI_API_KEY                                       MV_OPENAI_MODEL  (default gpt-5)
+//   OPENAI_API_KEY                                       OPENAI_MODELS  (comma separated, first = default; default gpt-5)
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import type { AiLog } from './aiLog';
 
 export type LLMProvider = 'claude' | 'openai';
 
+/** OPENAI_MODELS=a,b,c — the first is the default, all are offered in the model picker (MV_OPENAI_MODEL still works) */
+export const openaiModels = (): string[] => {
+  const l = (process.env.OPENAI_MODELS || process.env.MV_OPENAI_MODEL || '').split(',').map((m) => m.trim()).filter(Boolean);
+  return l.length ? [...new Set(l)] : ['gpt-5'];
+};
 export const defaultModel = (p: LLMProvider) =>
-  p === 'openai' ? process.env.MV_OPENAI_MODEL || 'gpt-5' : process.env.MV_CLAUDE_MODEL || 'claude-opus-5-5';
+  p === 'openai' ? openaiModels()[0] : process.env.MV_CLAUDE_MODEL || 'claude-opus-5-5';
 
 export function llmStatus() {
   return {
-    claude: { available: !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN), model: defaultModel('claude'), why: 'set ANTHROPIC_API_KEY (or run `ant auth login`)' },
-    openai: { available: !!process.env.OPENAI_API_KEY, model: defaultModel('openai'), why: 'set OPENAI_API_KEY' },
+    claude: { available: !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN), model: defaultModel('claude'), models: [defaultModel('claude')], why: 'set ANTHROPIC_API_KEY (or run `ant auth login`)' },
+    openai: { available: !!process.env.OPENAI_API_KEY, model: defaultModel('openai'), models: openaiModels(), why: 'set OPENAI_API_KEY' },
   };
 }
 
 let anthropic: Anthropic | null = null;
 let openai: OpenAI | null = null;
+/** Shared SDK clients — every LLM caller (storyboard, lyrics chat, analysis, board) goes through these. */
+export const getAnthropic = () => (anthropic ??= new Anthropic());
+export const getOpenAI = () => (openai ??= new OpenAI());
+
+const LABEL: Record<LLMProvider, string> = { claude: 'Claude', openai: 'OpenAI' };
+
+/**
+ * One rule for every LLM call: use the requested provider if it has credentials, otherwise fall back to the
+ * other one (dropping the model override, which belonged to the requested provider). Throws a single,
+ * consistent error when neither is configured.
+ */
+export function resolveLLM(requested?: string, model?: string): { provider: LLMProvider; model: string; fellBack: boolean } {
+  const want: LLMProvider = requested === 'openai' ? 'openai' : 'claude';
+  const st = llmStatus();
+  if (st[want].available) return { provider: want, model: model || defaultModel(want), fellBack: false };
+  const other: LLMProvider = want === 'claude' ? 'openai' : 'claude';
+  if (st[other].available) return { provider: other, model: defaultModel(other), fellBack: true };
+  throw new Error(`No AI provider is configured — set ${st.claude.why.replace(/^set /, '')} or ${st.openai.why.replace(/^set /, '')} in phantasma/.env, then restart the editor`);
+}
 
 interface JsonCall {
-  provider: LLMProvider;
+  /** preferred provider; falls back to whichever is configured (see resolveLLM) */
+  provider?: LLMProvider;
   model?: string;
   system: string;
   user: string;
@@ -29,9 +54,9 @@ interface JsonCall {
   schema: Record<string, unknown>;
 }
 
-export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data: T; model: string; runId: string }> {
-  const model = c.model || defaultModel(c.provider);
-  const run = log.start(c.name, c.provider, model, c.system, c.user);
+export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data: T; model: string; provider: LLMProvider; runId: string }> {
+  const { provider, model } = resolveLLM(c.provider, c.model);
+  const run = log.start(c.name, provider, model, c.system, c.user);
   // live progress: throttled "N chars, M items" lines + thinking summary sentences as they complete
   let lastTick = 0, thinkCut = 0;
   const items = (s: string) => (s.match(/"description"\s*:|"text"\s*:/g) ?? []).length;
@@ -50,8 +75,8 @@ export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data
     if (chunk) log.event(run, `thinking: ${chunk.replace(/\s+/g, ' ').slice(0, 400)}`);
   };
   try {
-    if (c.provider === 'openai') {
-      openai ??= new OpenAI();
+    if (provider === 'openai') {
+      const openai = getOpenAI();
       log.event(run, 'request sent (streaming)');
       const stream = await openai.chat.completions.create({
         model,
@@ -75,7 +100,7 @@ export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data
       if (refusal) throw new Error(`OpenAI refused: ${refusal}`);
       if (!run.text) throw new Error(`OpenAI returned no content (finish_reason ${finish})`);
     } else {
-      anthropic ??= new Anthropic();
+      const anthropic = getAnthropic();
       log.event(run, 'request sent (streaming, adaptive thinking, effort medium)');
       // Streaming: a full-song shot list is long output. Server-side fallback reroutes a classifier decline.
       const stream = anthropic.beta.messages.stream({
@@ -106,7 +131,7 @@ export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data
     try { data = JSON.parse(run.text) as T; } catch (e) { throw new Error(`response is not valid JSON: ${(e as Error).message}`); }
     log.event(run, `parsed ${items(run.text)} item(s)`);
     log.finish(run);
-    return { data, model: run.servedBy ?? model, runId: run.id };
+    return { data, model: run.servedBy ?? model, provider, runId: run.id };
   } catch (e) {
     log.finish(run, e);
     throw Object.assign(e instanceof Error ? e : new Error(String(e)), { runId: run.id });

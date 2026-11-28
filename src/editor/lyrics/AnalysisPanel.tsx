@@ -1,5 +1,6 @@
 // Analysis drawer: findings (switchable rules), song profile + scorecard, reference shape, section targets, and what
 // the produced song actually sang. Plus the block profile card shown when hovering a block header.
+import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CATEGORIES, DIM_LABELS, RULES, ruleOn, ruleTh, shapeFromText, type BlockM, type Dims, type Finding, type RefShape,
@@ -63,7 +64,7 @@ const BlockProfile: React.FC<{ b: BlockM }> = ({ b }) => (
           <tr><td>rhyme</td><td>{b.rhyme}{b.shape?.rhyme ? <span className="dim"> · target {b.shape.rhyme}</span> : null}</td></tr>
           <tr><td>stress</td><td className="mono">{b.stress.slice(0, 4).map((x, i) => <div key={i}>{x}</div>)}{b.stress.length > 4 ? <div className="dim">…</div> : null}</td></tr>
           <tr><td>syl / beat</td><td>{b.density.map((d) => d.toFixed(1)).join(' ')}</td></tr>
-          <tr><td>held notes</td><td>{b.sustain.map((v) => (v === 'open' ? '○' : v === 'closed' ? '●' : '·')).join(' ')}</td></tr>
+          <tr><td>held notes</td><td>{b.sustain.map((v, i) => <span key={i} style={{ marginRight: 4 }}>{v === 'open' ? <L.Circle /> : v === 'closed' ? <L.CircleDot /> : '·'}</span>)}</td></tr>
           <tr><td>meter</td><td>{b.meter ?? '—'} <span className="dim">({pct(b.meterFit)} fit)</span></td></tr>
           <tr><td>breath</td><td>{b.breathMax.toFixed(1)} s max · {pct(b.restShare)} rest</td></tr>
           <tr><td>repetition</td><td>{pct(b.repetition)} lines · {pct(b.lexical)} unique words</td></tr>
@@ -75,7 +76,7 @@ const BlockProfile: React.FC<{ b: BlockM }> = ({ b }) => (
         <Radar dims={b.dims} size={150} />
       </div>
     )}
-    <div className="dim pc-note">amounts, not grades — ○ open / ● closed vowel on a held note</div>
+    <div className="dim pc-note">amounts, not grades — open / closed vowel on a held note</div>
   </>
 );
 
@@ -94,7 +95,7 @@ export const AnalysisPanel: React.FC = () => {
         <span className="tabs">{tabs.map(([id, l]) => <button key={id} className={tab === id ? 'on' : ''} onClick={() => lx.set({ atab: id })}>{l}</button>)}</span>
         <span className="grow" />
         <DictBadge />
-        <button onClick={() => lx.set({ panel: null })}>✕</button>
+        <button onClick={() => lx.set({ panel: null })}><L.X /></button>
       </div>
       <div className="lx-an">
         {tab === 'findings' ? <FindingsTab /> : tab === 'profile' ? <ProfileTab /> : tab === 'shape' ? <ShapeTab /> : tab === 'targets' ? <TargetsTab /> : <SongTab />}
@@ -153,7 +154,7 @@ const FindingsTab: React.FC = () => {
       <div className="lx-flist">
         {!list.length ? <div className="hint pad">No findings{cat ? ' in this category' : ''}. Findings flag mismatches (with the tempo, a sibling section, a target) — not quality. {hiddenN ? `${hiddenN} more from rules that are off.` : ''}</div> : list.map((f) => (
           <div key={f.id} className={`lx-f lvl-${f.level}`} onClick={() => jumpTo(f)} title="click: jump to it">
-            <span className="ic">{f.level === 'warn' ? '▲' : '●'}</span>
+            <span className="ic">{f.level === 'warn' ? <L.TriangleAlert /> : <L.Info />}</span>
             <div className="info">
               <div><span className="blk">{name(f.block)}</span> {f.msg}</div>
               {f.detail ? <div className="dim">{f.detail}</div> : null}
@@ -177,7 +178,7 @@ const RulesSettings: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   });
   return (
     <div className="lx-rules">
-      <div className="row pad"><button onClick={onBack}>‹ Findings</button><span className="grow" />
+      <div className="row pad"><button onClick={onBack}><L.ChevronLeft /> Findings</button><span className="grow" />
         <label className="chk" title="AI proposals that change a line's syllable count by more than one are rejected and the AI retries">
           <input type="checkbox" checked={!!s.lint?.strict} onChange={(e) => editSheet((d) => { d.lint = { ...d.lint, strict: e.target.checked }; })} /> strict meter for AI edits
         </label>
@@ -225,7 +226,7 @@ const ProfileTab: React.FC = () => {
       </div>
       <div className="row pad meaning">
         <button className="accent" disabled={busy} onClick={() => runMeaning(llm.provider)} title="one AI call for the changed blocks: emotion, imagery, narrative, clichés — cached by block text">
-          {busy ? 'analysing…' : stale ? `Analyse meaning (${stale} block${stale > 1 ? 's' : ''})` : 'Meaning analysed ✓'}
+          {busy ? 'analysing…' : stale ? `Analyse meaning (${stale} block${stale > 1 ? 's' : ''})` : 'Meaning analysed'}
         </button>
         {!stale && !busy ? <button onClick={() => runMeaning(llm.provider, true)} title="ask again, ignoring the cache">Re-analyse</button> : null}
         <span className="dim">imagery and narrative need it; the emotion lane shows it against the energy curve</span>
@@ -357,7 +358,7 @@ const SongTab: React.FC = () => {
   const name = (id: string) => a.blocks.find((b) => b.id === id)?.name ?? id;
   return (
     <div className="lx-songtab">
-      <p className="dim pad">What the produced song actually sang, from the alignment: lines the generator rushed, stretched or didn’t sing as written, and where the stressed syllables landed on the beat grid{songTempo ? '' : ' (needs Song ▸ Use song tempo)'}.</p>
+      <p className="dim pad">What the produced song actually sang, from the alignment: lines the generator rushed, stretched or didn’t sing as written, and where the stressed syllables landed on the beat grid{songTempo ? '' : ' (needs Song → Use song tempo)'}.</p>
       {!hasSong ? <div className="hint pad">No song yet.</div> : null}
       <table className="lx-btable">
         <thead><tr><th>block</th><th>lines</th><th>rushed</th><th>stretched</th><th>not as written</th><th>stresses on beat</th></tr></thead>
@@ -370,7 +371,7 @@ const SongTab: React.FC = () => {
           const m = a.byKey.get(r.key)!;
           return (
             <div key={r.key} className={`lx-f lvl-${r.flag === 'stretched' ? 'info' : 'warn'}`} onClick={() => jumpTo(r)}>
-              <span className="ic">{r.flag === 'stretched' ? '●' : '▲'}</span>
+              <span className="ic">{r.flag === 'stretched' ? <L.Info /> : <L.TriangleAlert />}</span>
               <div className="info"><div><span className="blk">{name(r.block)}</span> {r.flag}: {m.text}</div>
                 <div className="dim">sung {fmt(r.t0)}–{fmt(r.t1)} ({(r.t1 - r.t0).toFixed(1)} s, {r.sps.toFixed(1)} syl/s) · planned {m.dur.toFixed(1)} s ({m.sps.toFixed(1)} syl/s)</div></div>
             </div>

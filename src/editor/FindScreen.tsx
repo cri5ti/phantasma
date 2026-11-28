@@ -1,4 +1,5 @@
 // Full-screen footage search: big tiles, up to 200 results per request, pick straight onto the selected shot.
+import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { pickOf, refKey } from '../core/storyboard';
 import type { Shot, StockRef } from '../core/types';
@@ -97,12 +98,12 @@ export const FindScreen: React.FC = () => {
   return (
     <div className="findscreen" style={{ '--tile': `${tile}px` } as React.CSSProperties}>
       <div className="find-head">
-        <button onClick={closeFind} title="back (Esc)">← Back</button>
+        <button onClick={closeFind} title="back (Esc)"><L.ArrowLeft /> Back</button>
         {shot ? (
           <>
-            <button onClick={() => go(-1)} disabled={i <= 0}>◀</button>
+            <button onClick={() => go(-1)} disabled={i <= 0}><L.ChevronLeft /></button>
             <b>Shot {i + 1}/{shots.length}</b>
-            <button onClick={() => go(1)} disabled={i >= shots.length - 1}>▶</button>
+            <button onClick={() => go(1)} disabled={i >= shots.length - 1}><L.ChevronRight /></button>
             <span className="dim">{fmtTime(shot.start)} → {fmtTime(shot.end)} · {(shot.end - shot.start).toFixed(1)}s{shot.section ? ` · ${shot.section}` : ''}</span>
             <span className="find-desc" title={shot.description}>{shot.description}</span>
           </>
@@ -116,14 +117,14 @@ export const FindScreen: React.FC = () => {
             <div className="find-cand" key={refKey(c)}>
               <RefThumb r={c} on={shot.pick === k} onClick={() => editShot(shot.id, (s) => { s.pick = k; })}>
                 <div className="ref-acts" onClick={(e) => e.stopPropagation()}>
-                  <button title="remove" onClick={() => removeCand(k)}>✕</button>
+                  <button title="remove" onClick={() => removeCand(k)}><L.X /></button>
                 </div>
               </RefThumb>
             </div>
           ))}
           {!shot.candidates.length ? <span className="hint">none yet — click a result below</span> : null}
           <span className="grow" />
-          {pick && !pick.media ? <button disabled={running} onClick={() => downloadPicks([pick])}>⬇ Download pick</button> : null}
+          {pick && !pick.media ? <button disabled={running} onClick={() => downloadPicks([pick])}><L.Download /> Download pick</button> : null}
         </div>
       ) : null}
 
@@ -135,7 +136,7 @@ export const FindScreen: React.FC = () => {
           <option value="image">photo</option>
         </select>
         <input ref={inputRef} className="grow" autoFocus value={q} placeholder="search query…" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doSearch(1)} />
-        <button className="accent" onClick={() => doSearch(1)} disabled={running}>🔍 Search</button>
+        <button className="accent" onClick={() => doSearch(1)} disabled={running}><L.Search /> Search</button>
         <label className="chk" title="results requested per search (Pixabay allows 200, Pexels 80)">per page
           <select value={perPage} onChange={(e) => setPerPage(Number(e.target.value))}>{PER_PAGE.map((n) => <option key={n} value={n}>{n}</option>)}</select>
         </label>

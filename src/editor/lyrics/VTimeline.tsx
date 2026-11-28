@@ -1,5 +1,6 @@
 // Vertical timeline (time runs down, in beats): ruler, verse blocks, BPM layer, song alignment lane, label tracks
 // (channel / mixed) and the energy curve. Content layers are translated imperatively so playback doesn't re-render.
+import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   lineTimes, paintEnergy, paintSpans, reorderBlock, ripple, sheetEnd, sid, sorted, BLOCK_COLORS, LABEL_COLORS, normalize,
@@ -7,6 +8,7 @@ import {
 import type { LyricSheet, SheetSpan, SheetTrack } from '../../core/types';
 import { store, useStore } from '../store';
 import { gapAfter, newBlockAt, pasteBlock } from './actions';
+import { selectBlock } from './SheetView';
 import { askText, blockMenu, openMenu, type MenuItem } from './menus';
 import { beatToY, shared } from './SheetView';
 import { clockOf, editSheet, lx, sheet, useLx, useSheet, ZOOM_MAX, ZOOM_MIN, type Lane } from './state';
@@ -19,7 +21,7 @@ import { densityColor, runMeaning, useAnalysis, useMeaningBusy, valenceColor } f
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 const W = { link: 26, ruler: 50, wave: 56, blocks: 126, bpm: 46, song: 20, track: 92, energy: 72, add: 30, lane: 16, emotion: 44 };
 const LANES: { id: Lane; label: string; head: string; help: string }[] = [
-  { id: 'wave', label: 'Sound wave', head: '〰', help: 'the song’s loudness down the timeline (needs the produced song); the energy curve can be set from it in Song ▾' },
+  { id: 'wave', label: 'Sound wave', head: '~', help: 'the song’s loudness down the timeline (needs the produced song); the energy curve can be set from it in the Song menu' },
   { id: 'density', label: 'Syllable density', head: 'syl', help: 'syllables per second of each line — cool = sparse, hot = dense for the tempo' },
   { id: 'breath', label: 'Breath', head: 'air', help: 'stretches sung without a rest — red when longer than the breath rule allows' },
   { id: 'hooks', label: 'Hook positions', head: 'hook', help: 'where the most recurring phrases are sung' },
@@ -54,6 +56,7 @@ export const VTimeline: React.FC = () => {
   const s = useSheet();
   const zoom = useLx((x) => x.zoom);
   const selBlock = useLx((x) => x.selBlock);
+  const selBlocks = useLx((x) => x.selBlocks);
   const selSpan = useLx((x) => x.selSpan);
   const selTempo = useLx((x) => x.selTempo);
   const brush = useLx((x) => x.brush);
@@ -149,6 +152,7 @@ export const VTimeline: React.FC = () => {
     const prevEnd = i > 0 ? order[i - 1].at + order[i - 1].len : 0;
     const next = order[i + 1];
     const start = beatAt(e.clientY);
+    if (e.shiftKey || e.ctrlKey || e.metaKey) { selectBlock(id, e); lx.set({ selSpan: null, selTempo: null }); return; }
     lx.set({ selBlock: id, selSpan: null, selTempo: null });
     if (part === 'grip') {
       let idx: number | undefined;
@@ -427,16 +431,16 @@ export const VTimeline: React.FC = () => {
         <div style={{ width: W.ruler }} className="vt-h">bar</div>
         <div style={{ width: BLOCKS_W }} className="vt-h">blocks</div>
         <div style={{ width: W.bpm }} className="vt-h" title={`base ${s.bpm} bpm — drag in the column to change the tempo over a range`}>bpm</div>
-        {showSong ? <div style={{ width: W.song }} className="vt-h" title="where the song actually sings each block (aligned)">♪</div> : null}
+        {showSong ? <div style={{ width: W.song }} className="vt-h" title="where the song actually sings each block (aligned)"><L.Music /></div> : null}
         {LANES.filter((l) => lanes.includes(l.id)).map((l) => (
           <div key={l.id} style={{ width: laneW(l.id) }} className="vt-h lane" title={`${l.label}: ${l.help} — click for options`} onClick={(e) => laneMenu(e, l.id)} onContextMenu={(e) => laneMenu(e, l.id)}>{l.head}</div>
         ))}
         {s.tracks.map((t) => (
           <div key={t.id} style={{ width: t.kind === 'energy' ? W.energy : W.track }} className={`vt-h trk ${t.kind}`} onClick={(e) => trackMenu(e, t)} onContextMenu={(e) => trackMenu(e, t)} title={`${t.name} (${t.kind}${t.label ? `: ${labelOf(t.label)?.name}` : ''}) — click for options`}>
-            {t.kind === 'channel' ? <span className="sw" style={{ background: labelOf(t.label!)?.color }} /> : t.kind === 'energy' ? '∿ ' : '≡ '}{t.name}
+            {t.kind === 'channel' ? <span className="sw" style={{ background: labelOf(t.label!)?.color }} /> : t.kind === 'energy' ? <><L.ChartSpline /> </> : <><L.Rows3 /> </>}{t.name}
           </div>
         ))}
-        <div style={{ width: W.add }} className="vt-h add" onClick={addTrackMenu} title="add a track">＋</div>
+        <div style={{ width: W.add }} className="vt-h add" onClick={addTrackMenu} title="add a track"><L.Plus /></div>
       </div>
       <div className="vt-vp" ref={vpRef} onWheel={onWheel}>
         <div className="vt-cols">
@@ -466,13 +470,13 @@ export const VTimeline: React.FC = () => {
                 return (
                   <React.Fragment key={b.id}>
                     {gap > 0.01 && gap * z > 12 ? <div className="vt-gap" style={{ top: (b.at - gap) * z, height: gap * z }}><span>{+(gap / bpb).toFixed(2)} bar{gap === bpb ? '' : 's'}</span></div> : null}
-                    <div className={`vt-block ${selBlock === b.id ? 'sel' : ''} ${b.link ? 'linked' : ''}`} style={{ top: b.at * z, height: h, '--c': color } as React.CSSProperties}
+                    <div className={`vt-block ${selBlocks.includes(b.id) ? 'sel' : ''} ${b.link ? 'linked' : ''}`} style={{ top: b.at * z, height: h, '--c': color } as React.CSSProperties}
                       onMouseDown={(e) => blockDown(e, b.id, 'body')}
                       onDoubleClick={(e) => { e.stopPropagation(); lx.set({ editing: { block: b.id, caret: 0 }, selBlock: b.id }); }}
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); lx.set({ selBlock: b.id }); blockMenu(e.clientX, e.clientY, b.id); }}
                       title={`${b.name} — drag: move (later blocks follow; Alt: only this) · bottom edge: length · ⠿: reorder · dbl-click: edit lyrics`}>
-                      <div className="grip" onMouseDown={(e) => blockDown(e, b.id, 'grip')}>⠿</div>
-                      {h > 14 ? <div className="nm">{b.name}{b.link ? ' ⛓' : ''}</div> : null}
+                      <div className="grip" onMouseDown={(e) => blockDown(e, b.id, 'grip')}><L.GripVertical /></div>
+                      {h > 14 ? <div className="nm">{b.name}{b.link ? <> <L.Link /></> : null}</div> : null}
                       {h > 28 ? <div className="bars">{+(b.len / bpb).toFixed(2)} bars · {fmt(clock.sec(b.at))}</div> : null}
                       {h > b.lines.length * 7 ? times.slice(1).map((t, k) => (
                         <div key={k} className="div" style={{ top: (t.at - b.at) * z }} onMouseDown={(e) => dividerDown(e, b.id, k + 1)} title="drag: give the line above more or less time" />
@@ -508,7 +512,7 @@ export const VTimeline: React.FC = () => {
                   const a = clock.beat(l.words[0].t), e2 = clock.beat(l.words[l.words.length - 1].e);
                   const b = blockById.get(l.sheet!.block);
                   const off = b ? a < b.at - 1 || e2 > b.at + b.len + 1 : true;
-                  return <div key={l.id} className={`vt-sung ${off ? 'off' : ''}`} style={{ top: a * z, height: Math.max(2, (e2 - a) * z) }} title={`${l.words.map((w) => w.w).join(' ')}${off ? ' — outside its planned block (Song ▸ Adopt song timing)' : ''}`} />;
+                  return <div key={l.id} className={`vt-sung ${off ? 'off' : ''}`} style={{ top: a * z, height: Math.max(2, (e2 - a) * z) }} title={`${l.words.map((w) => w.w).join(' ')}${off ? ' — outside its planned block (Song → Adopt song timing)' : ''}`} />;
                 })}
               </div>
             </div>
@@ -661,7 +665,7 @@ const Palette: React.FC = () => {
     openMenu(x, y, [
       { head: 'Paint label' },
       { label: 'none', checked: !brush, on: () => lx.set({ brush: null }) },
-      ...s.labels.map((l) => ({ label: l.name, color: l.color, hint: brush === l.id ? '✓' : undefined, on: () => lx.set({ brush: l.id }) })),
+      ...s.labels.map((l) => ({ label: l.name, color: l.color, hint: brush === l.id ? 'on' : undefined, on: () => lx.set({ brush: l.id }) })),
       '-',
       { label: 'New label…', on: () => newLabel(x, y) },
       { label: 'Edit labels…', disabled: !s.labels.length, on: () => openMenu(x, y, [{ head: 'Edit which label?' }, ...s.labels.map((l) => ({ label: l.name, color: l.color, on: () => labelMenu(x, y, l.id) }))]) },
@@ -672,9 +676,9 @@ const Palette: React.FC = () => {
       <span className="dim">paint</span>
       <button className="brush" onClick={open} onContextMenu={(e) => { e.preventDefault(); if (cur) labelMenu(e.clientX, e.clientY, cur.id); }}
         title="label painted when you drag down a mixed track — right-click to edit it">
-        {cur ? <><span className="sw" style={{ background: cur.color }} />{cur.name}</> : <span className="dim">pick a label</span>} ▾
+        {cur ? <><span className="sw" style={{ background: cur.color }} />{cur.name}</> : <span className="dim">pick a label</span>} <L.ChevronDown />
       </button>
-      {cur ? <button className="clr" onClick={() => lx.set({ brush: null })} title="clear the brush">✕</button> : null}
+      {cur ? <button className="clr" onClick={() => lx.set({ brush: null })} title="clear the brush"><L.X /></button> : null}
     </div>
   );
 };

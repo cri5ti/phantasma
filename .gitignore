@@ -22,3 +22,4 @@ Thumbs.db
 
 # offline optical-flow tools (analyze/morph.py)
 .venv-flow/
+.venv-face/

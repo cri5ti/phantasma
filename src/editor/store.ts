@@ -4,6 +4,7 @@ import { useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
 import { Tempo } from '../core/tempo';
 import { emptyStoryboard } from '../core/storyboard';
+import { auditionOf, containerOf } from '../core/timeline';
 import type { MediaItem, Project, StockRef, Storyboard } from '../core/types';
 
 export interface Selection {
@@ -16,6 +17,8 @@ export interface Selection {
   /** extra selected layers (Ctrl/Shift+click) — layerId stays the primary one */
   layerIds?: string[];
   groupId?: string;
+  /** a cut between two clips: the incoming clip's id (its transition, or the bare edge) */
+  trans?: string;
 }
 
 /** a keyframe in the dopesheet: layer + param path ("p.<key>" | "m.<maskId>.<key>") + time */
@@ -25,7 +28,7 @@ export interface KeyRef {
   t: number;
 }
 
-export type Mode = 'lyrics' | 'edit' | 'story' | 'find' | 'render';
+export type Mode = 'lyrics' | 'daw' | 'edit' | 'story' | 'find' | 'render';
 export type SideTab = 'brief' | 'shot' | 'board' | 'ai';
 
 export interface UIState {
@@ -68,8 +71,28 @@ export interface UIState {
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail */
   footMenu: { x: number; y: number; ref: StockRef } | null;
-  /** layers expanded into dopesheet tracks */
+  /** tracks expanded into dopesheet key rows */
   dope: string[];
+  /** composition open in the timeline / player (null = the main one) */
+  comp: string | null;
+  /** how we got into the open comp: the compositions (and views) to go back to, outermost first */
+  compTrail: { comp: string | null; t: number; zoom: number; scroll: number }[];
+  /** media panel: highlighted item (footage id or `comp:<id>`) */
+  mediaSel: string | null;
+  /** targeted track (click a track head): new clips go there when it has room */
+  trackSel: string | null;
+  /** media scan in progress (Media panel progress bar) */
+  scan: { phase: string; done: number; total: number; file: string } | null;
+  /** the properties (right) panel is hidden */
+  sideOff: boolean;
+  /** timeline edit mode: normal (clips move alone) or ripple (later clips on every track follow moves, trims, deletes) */
+  editMode: 'normal' | 'ripple';
+  /** preview cache (previewCache.ts): on, how many seconds from the playhead, what the background render is doing */
+  pcache: boolean;
+  pcacheSecs: number;
+  pcacheStatus: { phase: string; done: number; total: number; error: string } | null;
+  /** optical flow jobs (server) — see flowActions.ts */
+  flowJobs: import('./flowActions').FlowJobView[];
   /** selected keyframes (dopesheet) */
   keySel: KeyRef[];
   /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
@@ -126,6 +149,17 @@ class Store {
       meshRadius: 120,
       dope: [],
       keySel: [],
+      comp: null,
+      compTrail: [],
+      mediaSel: null,
+      trackSel: null,
+      scan: null,
+      flowJobs: [],
+      pcache: (() => { try { return localStorage.getItem('mv.pcache') === '1'; } catch { return false; } })(),
+      pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs')) || 10; } catch { return 10; } })(),
+      pcacheStatus: null,
+      editMode: (() => { try { return localStorage.getItem('mv.tl.editMode') === 'ripple' ? 'ripple' : 'normal'; } catch { return 'normal'; } })(),
+      sideOff: (() => { try { return localStorage.getItem('mv.side.off') === '1'; } catch { return false; } })(),
     };
   }
 
@@ -138,6 +172,11 @@ class Store {
     return () => void this.timeListeners.delete(l);
   };
   private emit() {
+    // an undo (or a delete) can take away the open composition: fall back to the main timeline
+    const c = this.state.comp;
+    if (c && !this.state.project.comps?.some((x) => x.id === c)) {
+      this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [] };
+    }
     this.listeners.forEach((l) => l());
   }
 
@@ -152,17 +191,22 @@ class Store {
     this.timeListeners.forEach((l) => l());
   }
 
+  /** length of the open composition (s) */
+  get duration() {
+    return containerOf(this.state.project, this.state.comp).duration;
+  }
+
   /** seek the player (and the store) */
   seek(t: number) {
     const p = this.state.project;
-    t = Math.max(0, Math.min(p.duration - 1 / p.fps, t));
+    t = Math.max(0, Math.min(this.duration - 1 / p.fps, t));
     this.setTime(t);
     this.seekHandler?.(t);
   }
 
   /** Loop playback over [a, b] (A/B points), jump to A, optionally start playing. */
   loopRange(a: number, b: number, play = false) {
-    const d = this.state.project.duration;
+    const d = this.duration;
     const lo = Math.max(0, Math.min(a, b)), hi = Math.min(d, Math.max(a, b));
     if (hi - lo < 1 / this.state.project.fps) return;
     this.set({ inPoint: +lo.toFixed(3), outPoint: +hi.toFixed(3), loop: true });
@@ -276,14 +320,36 @@ export function useTime(): number {
 }
 
 let tempoCache: { key: unknown; audio: unknown; tempo: Tempo } | null = null;
-export function useTempo(): Tempo {
-  const sections = useStore((s) => s.project.tempo);
-  const audio = useStore((s) => s.audio);
-  const duration = useStore((s) => s.project.duration);
+function songTempo(sections: Project['tempo'], audio: AudioData | null, duration: number): Tempo {
   if (!tempoCache || tempoCache.key !== sections || tempoCache.audio !== audio) {
     tempoCache = { key: sections, audio, tempo: new Tempo(sections, audio?.meta.beats ?? [], duration) };
   }
   return tempoCache.tempo;
+}
+
+/** song time at the open composition's local 0 (0 for the main one) */
+export const compShift = (s: UIState = store.state) => (s.comp ? auditionOf(s.project, s.comp) : 0);
+
+/** The tempo grid on the open composition's clock (a comp edited alone lines up with its audition point). */
+export function useTempo(): Tempo {
+  const sections = useStore((s) => s.project.tempo);
+  const audio = useStore((s) => s.audio);
+  const duration = useStore((s) => s.project.duration);
+  const shift = useStore((s) => compShift(s));
+  return songTempo(sections, audio, duration).shifted(shift);
+}
+
+/** the same, outside React (click handlers, shortcuts) */
+export function tempoNow(): Tempo {
+  const s = store.state;
+  return songTempo(s.project.tempo, s.audio, s.project.duration).shifted(compShift(s));
+}
+
+/** the audio features on the open composition's clock */
+export function useCompAudio(): AudioData | null {
+  const audio = useStore((s) => s.audio);
+  const shift = useStore((s) => compShift(s));
+  return audio?.shifted(shift) ?? null;
 }
 
 export const fmtTime = (t: number) => {

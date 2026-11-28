@@ -1,0 +1,316 @@
+// Tracks + compositions: the timeline model shared by the editor and the renderer.
+//
+// A *container* is a composition: the project itself (the main one, id null) or an entry of `project.comps`.
+// It has tracks (bottom → top) and clips (`Layer`, each on a track via `layer.track`).
+//
+// Compositing order: tracks bottom → top; on one track a clip that starts later draws over an earlier one, so an
+// overlap on a track is a transition (the incoming clip's fade-in crossfades). Array order breaks ties.
+//
+// Time inside a composition is local (0..duration). A comp clip at `start` with in-point `offset` shows the comp at
+// local time t - start + offset; audio and beat sources inside it follow the *song* (what you hear at that moment), so
+// a comp reacts to whatever part of the song it is placed over. Editing a comp on its own lines its 0 up with its
+// audition point (`auditionOf`).
+import type { Comp, Layer, Lyrics, MediaItem, Project, Track } from './types';
+
+export type Container = Project | Comp;
+
+const rid = (p: string) => `${p}${Math.random().toString(36).slice(2, 8)}`;
+const EPS = 1e-6;
+
+export const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) =>
+  a.start < b.end - EPS && b.start < a.end - EPS;
+
+/** The composition with this id (null / unknown = the main one). Works on immer drafts too. */
+export function containerOf<T extends Project>(p: T, id: string | null | undefined): T | NonNullable<T['comps']>[number] {
+  if (!id) return p;
+  return p.comps?.find((c) => c.id === id) ?? p;
+}
+
+export const isMain = (c: Container): c is Project => 'fps' in c;
+
+export function nextTrackName(c: { tracks: Track[] }): string {
+  const names = new Set(c.tracks.map((t) => t.name));
+  let n = c.tracks.length + 1;
+  while (names.has(`V${n}`)) n++;
+  return `V${n}`;
+}
+
+export function newTrack(c: { tracks: Track[] }, name?: string): Track {
+  return { id: rid('t'), name: name ?? nextTrackName(c) };
+}
+
+/**
+ * Pack clips (given bottom → top) onto as few tracks as possible without changing what renders. Every clip must stay
+ * above each earlier clip it overlaps in time (the only order compositing depends on): it goes on the highest track
+ * holding such a clip when it only takes over from them there (starts later and ends later: a later start draws on top
+ * within a track, so a crossfade stays on one track), else on the track above. Stacked clips (one covering the other)
+ * get their own tracks. Clips that never meet share tracks. Rows bottom → top.
+ */
+export function packRows(layers: Layer[]): Layer[][] {
+  const rows: Layer[][] = [];
+  for (const l of layers) {
+    let m = -1;
+    rows.forEach((row, k) => { if (row.some((x) => overlaps(x, l))) m = k; });
+    const handoff = (x: Layer) => !overlaps(x, l) || (x.start < l.start - EPS && x.end < l.end - EPS);
+    const join = m >= 0 && rows[m].every(handoff);
+    (rows[join ? m : m + 1] ??= []).push(l);
+  }
+  return rows;
+}
+
+/**
+ * Old files had one row per layer and no tracks: pack them (order-safe). Clips pointing at a missing track are
+ * packed onto new tracks on top. Returns the same object when there is nothing to fix.
+ */
+export function normalizeContainer<C extends { tracks?: Track[]; layers: Layer[] }>(c: C): C & { tracks: Track[] } {
+  const have = new Set((c.tracks ?? []).map((t) => t.id));
+  const orphans = c.layers.filter((l) => !l.track || !have.has(l.track));
+  if (c.tracks && !orphans.length) return c as C & { tracks: Track[] };
+  const tracks = [...(c.tracks ?? [])];
+  const assign = new Map<string, string>();
+  for (const row of packRows(orphans)) {
+    const t = newTrack({ tracks });
+    tracks.push(t);
+    row.forEach((l) => assign.set(l.id, t.id));
+  }
+  return { ...c, tracks, layers: c.layers.map((l) => (assign.has(l.id) ? { ...l, track: assign.get(l.id) } : l)) };
+}
+
+const normCache = new WeakMap<Project, Project>();
+/** Project with every composition on tracks (idempotent, memoised per object). */
+export function normalizeProject(p: Project): Project {
+  const hit = normCache.get(p);
+  if (hit) return hit;
+  let out: Project = normalizeContainer(p);
+  if (p.comps?.length) {
+    const comps = p.comps.map((c) => normalizeContainer(c));
+    if (comps.some((c, i) => c !== p.comps![i])) out = { ...out, comps };
+  }
+  normCache.set(p, out);
+  return out;
+}
+
+// ---- compositing order ----------------------------------------------------------------------------------------
+
+const orderCache = new WeakMap<Layer[], { tracks: Track[]; out: Layer[] }>();
+/** clips bottom → top, as they composite */
+export function stackOrder(c: { tracks: Track[]; layers: Layer[] }): Layer[] {
+  const hit = orderCache.get(c.layers);
+  if (hit && hit.tracks === c.tracks) return hit.out;
+  const ti = new Map(c.tracks.map((t, i) => [t.id, i]));
+  const out = c.layers
+    .map((l, i) => ({ l, i, k: ti.get(l.track ?? '') ?? 0 }))
+    .sort((a, b) => a.k - b.k || a.l.start - b.l.start || a.i - b.i)
+    .map((x) => x.l);
+  orderCache.set(c.layers, { tracks: c.tracks, out });
+  return out;
+}
+
+/** clips that render (clip on, track eye on, solo on tracks / clips respected), bottom → top */
+export function renderedClips(c: { tracks: Track[]; layers: Layer[] }): Layer[] {
+  const order = stackOrder(c);
+  const tsolo = c.tracks.some((t) => t.solo);
+  const lsolo = c.layers.some((l) => l.solo);
+  const tr = new Map(c.tracks.map((t) => [t.id, t]));
+  return order.filter((l) => {
+    const t = tr.get(l.track ?? '');
+    if (!l.enabled || (lsolo && !l.solo)) return false;
+    if (t?.hidden || (tsolo && !t?.solo)) return false;
+    return true;
+  });
+}
+
+/** index of the clip directly below `i` in a rendered stack that is showing at time t (clip-to-below source) */
+export function belowAt(stack: Layer[], i: number, t: number): Layer | undefined {
+  for (let j = i - 1; j >= 0; j--) if (t >= stack[j].start && t < stack[j].end) return stack[j];
+  return undefined;
+}
+
+export const clipsOn = (c: { layers: Layer[] }, trackId: string) => c.layers.filter((l) => l.track === trackId);
+
+/** is [a, b] free on this track (ignoring `skip`)? */
+export function trackFree(c: { layers: Layer[] }, trackId: string, a: number, b: number, skip?: Set<string>): boolean {
+  return !c.layers.some((l) => l.track === trackId && !skip?.has(l.id) && overlaps(l, { start: a, end: b }));
+}
+
+/** Drop tracks that hold no clips (keeps at least `keep` tracks). Mutates. */
+export function dropEmptyTracks(c: { tracks: Track[]; layers: Layer[] }, keep = 1) {
+  const used = new Set(c.layers.map((l) => l.track));
+  let tracks = c.tracks.filter((t) => used.has(t.id));
+  if (tracks.length < keep) tracks = c.tracks.slice(0, Math.max(keep, tracks.length));
+  c.tracks = tracks;
+}
+
+/**
+ * Re-pack a whole composition onto the fewest tracks (order-safe, see packRows). Existing tracks are reused bottom-up
+ * (names / flags kept); extra empty ones are dropped. Mutates.
+ */
+export function compactTracks(c: { tracks: Track[]; layers: Layer[] }) {
+  const rows = packRows(stackOrder(c));
+  const tracks: Track[] = rows.map((_, i) => c.tracks[i] ?? newTrack({ tracks: c.tracks.slice(0, i) }));
+  rows.forEach((row, i) => row.forEach((l) => { l.track = tracks[i].id; }));
+  c.tracks = tracks.length ? tracks : c.tracks.slice(0, 1);
+}
+
+// ---- compositions -------------------------------------------------------------------------------------------
+
+export function newComp(p: Project, name?: string, duration = 8): Comp {
+  const n = (p.comps?.length ?? 0) + 1;
+  const names = new Set(p.comps?.map((c) => c.name));
+  let nm = name ?? `Comp ${n}`;
+  for (let k = n; names.has(nm); k++) nm = `Comp ${k + 1}`;
+  return { id: rid('c'), name: nm, duration, tracks: [{ id: rid('t'), name: 'V1' }], layers: [] };
+}
+
+/** every clip that places this comp, with the composition it sits in */
+export function compUses(p: Project, id: string): { in: Container; layer: Layer }[] {
+  const out: { in: Container; layer: Layer }[] = [];
+  for (const c of [p as Container, ...(p.comps ?? [])]) for (const l of c.layers) if (l.kind === 'comp' && l.comp === id) out.push({ in: c, layer: l });
+  return out;
+}
+
+/** does comp `from` show comp `target` (itself or anywhere nested inside)? */
+export function compReaches(p: Project, from: string, target: string, seen = new Set<string>()): boolean {
+  if (from === target) return true;
+  if (seen.has(from)) return false;
+  seen.add(from);
+  const c = p.comps?.find((x) => x.id === from);
+  return !!c?.layers.some((l) => l.kind === 'comp' && !!l.comp && compReaches(p, l.comp, target, seen));
+}
+
+/** can comp `child` be placed inside composition `parent` (null = main) without a loop? */
+export const canNest = (p: Project, parent: string | null, child: string) => !parent || !compReaches(p, child, parent);
+
+export const compOffset = (l: Layer) => (typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0);
+export const compLoops = (l: Layer) => l.params.loop === true;
+
+/** song time a comp's local 0 lines up with when it's edited on its own: set by hand, else its first placement */
+export function auditionOf(p: Project, id: string, depth = 0): number {
+  const c = p.comps?.find((x) => x.id === id);
+  if (!c || depth > 8) return 0;
+  if (typeof c.audition === 'number') return c.audition;
+  const main = p.layers.filter((l) => l.kind === 'comp' && l.comp === id).sort((a, b) => a.start - b.start)[0];
+  if (main) return Math.max(0, main.start - compOffset(main));
+  for (const o of p.comps ?? []) {
+    const l = o.layers.filter((x) => x.kind === 'comp' && x.comp === id).sort((a, b) => a.start - b.start)[0];
+    if (l) return Math.max(0, auditionOf(p, o.id, depth + 1) + l.start - compOffset(l));
+  }
+  return 0;
+}
+
+/**
+ * Seconds of source a clip can show from its in-point (video at its speed, comp at its duration); null when it has
+ * no fixed length (generators, images, unknown media).
+ */
+export function sourceLen(l: Layer, p: Project, media: MediaItem[]): number | null {
+  const off = typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0;
+  if (l.kind === 'comp') {
+    const c = p.comps?.find((x) => x.id === l.comp);
+    return c ? Math.max(0.05, c.duration - off) : null;
+  }
+  if (l.kind !== 'video' || !l.media) return null;
+  const it = media.find((m) => m.id === l.media);
+  if (!it || !(it.duration > 0)) return null;
+  const sp = typeof l.params.speed === 'number' ? Math.max(0.05, l.params.speed) : 1;
+  return Math.max(0.05, (it.duration - off) / sp);
+}
+
+/** does the clip repeat its source past the end? (video default on, comps default off) */
+export const clipLoops = (l: Layer) => (l.kind === 'comp' ? compLoops(l) : l.params.loop !== false);
+
+/** all clips of the project, every composition */
+export const allLayers = (p: Project): Layer[] => (p.comps?.length ? [...p.layers, ...p.comps.flatMap((c) => c.layers)] : p.layers);
+
+// ---- song-time views for nested compositions ------------------------------------------------------------------
+
+const lyrCache = new WeakMap<Lyrics, Map<number, Lyrics>>();
+/** lyrics expressed in a local time where song time = local + dt */
+export function shiftLyrics(l: Lyrics | undefined, dt: number): Lyrics | undefined {
+  if (!l || !dt) return l;
+  let m = lyrCache.get(l);
+  if (!m) lyrCache.set(l, (m = new Map()));
+  const k = Math.round(dt * 1000);
+  let s = m.get(k);
+  if (!s) {
+    s = { ...l, lines: l.lines.map((x) => ({ ...x, words: x.words.map((w) => ({ ...w, t: w.t - dt, e: w.e - dt })) })) };
+    m.set(k, s);
+  }
+  return s;
+}
+
+// ---- optical flow ranges ----------------------------------------------------------------------------------------
+// A flow copy (analyze/flow.py) covers only source seconds [from, to) of a clip — the part the timeline uses.
+
+/** seconds kept around the used range, so small trims don't need a recompute */
+export const FLOW_HANDLE = 0.5;
+
+/** source seconds [from, to] a video clip shows (in-point, speed, length; looping = the rest of the clip) */
+export function flowWindow(l: Layer, item: MediaItem): { from: number; to: number } {
+  const off = typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0;
+  const sp = typeof l.params.speed === 'number' ? Math.max(0.05, l.params.speed) : 1;
+  const dur = item.duration > 0 ? item.duration : off + (l.end - l.start) * sp;
+  const need = (l.end - l.start) * sp;
+  const loops = l.params.loop !== false && need > dur - off + 1e-3;
+  return { from: Math.min(off, dur), to: loops ? dur : Math.min(dur, off + need) };
+}
+
+/** does a flow copy cover what this clip shows? (1-frame tolerance) */
+export function flowCovers(flow: { from?: number; to?: number } | undefined, l: Layer, item: MediaItem): boolean {
+  if (!flow) return false;
+  const w = flowWindow(l, item);
+  const tol = 1 / Math.max(1, item.fps || 30);
+  return (flow.from ?? 0) <= w.from + tol && (flow.to ?? item.duration) >= w.to - tol;
+}
+
+/** range to compute for a clip's footage: the hull of every flow-enabled clip using it (all compositions), + handles */
+export function flowRange(p: Project, item: MediaItem, also?: Layer): { from: number; to: number } {
+  const ws = allLayers(p).filter((l) => l.kind === 'video' && l.media === item.id && (l.params.flow === true || l.id === also?.id)).map((l) => flowWindow(l, item));
+  if (also && !ws.length) ws.push(flowWindow(also, item));
+  if (!ws.length) return { from: 0, to: item.duration };
+  const from = Math.max(0, Math.min(...ws.map((w) => w.from)) - FLOW_HANDLE);
+  const to = Math.min(item.duration || Infinity, Math.max(...ws.map((w) => w.to)) + FLOW_HANDLE);
+  return { from: +from.toFixed(3), to: +to.toFixed(3) };
+}
+
+// ---- ripple editing ------------------------------------------------------------------------------------------
+// Ripple mode: a change to a clip shifts the clips that follow it, on every track. "Follow" goes by start time, so a
+// shot crossfading into the next one (they overlap) still takes the next one along.
+
+/**
+ * clips that ripple with a change to a clip starting at `from`: every clip starting after it (all tracks), minus
+ * `skip`; `inclusive` also takes clips starting at the same moment (a move takes stacked clips along, a trim doesn't)
+ */
+export function rippleSet(c: { layers: Layer[] }, from: number, skip: Set<string>, inclusive = true): Set<string> {
+  return new Set(c.layers.filter((l) => !skip.has(l.id) && (inclusive ? l.start >= from - 1e-4 : l.start > from + 1e-4)).map((l) => l.id));
+}
+
+/**
+ * Clamp a shift of the clips `ids` so that, going left, none starts before 0 or runs into a clip that stays on its
+ * track: not past its end when they didn't overlap, never past its start when they did (crossfades survive).
+ * `ignore` = clips that change along (the one being trimmed); `freeTrack` = a track not to check (ripple delete closes
+ * the gap there by construction). Going right is never limited.
+ */
+export function rippleClamp(c: { layers: Layer[] }, ids: Set<string>, delta: number, ignore: Set<string> = new Set(), freeTrack?: string): number {
+  if (delta >= 0) return delta;
+  let d = delta;
+  for (const m of c.layers) {
+    if (!ids.has(m.id)) continue;
+    d = Math.max(d, -m.start);
+    if (m.track === freeTrack) continue;
+    for (const s of c.layers) {
+      if (ids.has(s.id) || ignore.has(s.id) || s.track !== m.track || s.start >= m.start - 1e-4) continue;
+      d = Math.max(d, (s.end <= m.start + 1e-4 ? s.end : s.start + 0.05) - m.start);
+    }
+  }
+  return Math.min(0, d);
+}
+
+/**
+ * How far a ripple delete of `l` pulls the rest back: its length, or — when the next clip on its track starts sooner
+ * (a crossfade) — up to that clip, which then takes `l`'s place (and its overlap with the clip before).
+ */
+export function rippleDeleteShift(c: { layers: Layer[] }, l: Layer, after: Set<string>): number {
+  const next = c.layers.filter((x) => after.has(x.id) && x.track === l.track).reduce((m, x) => Math.min(m, x.start), Infinity);
+  const want = Math.min(l.end - l.start, next - l.start);
+  return rippleClamp(c, after, -want, new Set(), l.track);
+}

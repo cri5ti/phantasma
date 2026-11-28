@@ -13,8 +13,9 @@ The editor has a top-bar **mode** (`Mode` in `src/editor/store.ts`). Each stage 
 | Mode | Purpose | Main code |
 |---|---|---|
 | `lyrics` | Write and measure lyrics before (or after) the song exists; block out structure; AI chat | `src/editor/lyrics/*`, `src/core/{sheet,lyricMetrics,phonetics}.ts`, `server/sheetApi.ts` |
+| `daw` | The song as stems: tracks cut into blocks at silences, tempo grid, block editing, mixer, per-track effects (Web Audio) | `src/editor/daw/*`, `src/core/daw.ts`, `/api/daw/files` (`vite.config.ts`) |
 | `story` | Storyboard: brief, AI shot list, stock footage search, idea board | `src/editor/{StoryPanel,Board,StoryOverlay,storyActions}.ts*`, `src/core/storyboard.ts`, `server/{ai,storyApi,stock}.ts` |
-| `edit` | Layer timeline: generators, footage, masks, keyframes, audio modulation | `src/editor/{App,Timeline,Inspector,dopesheet}.ts*`, `src/core/{params,tempo}.ts`, `src/comp/*`, `src/gen/*` |
+| `edit` | Track timeline + Media panel: clips (footage, generators, compositions), masks, keyframes, audio modulation | `src/editor/{App,Timeline,MediaPanel,Inspector,tracks,dopesheet}.ts*`, `src/core/{timeline,params,tempo}.ts`, `src/comp/*`, `src/gen/*` |
 | `find` / `render` | Footage browser, render queue | `FindScreen.tsx`, `RenderScreen.tsx`, `scripts/render.mjs` |
 
 Data flows one way along the stages: **lyrics sheet → storyboard brief → layers → render**. The sheet writes
@@ -31,7 +32,7 @@ npm run edit -- <projectDir>          scripts/edit.mjs
             ├─ project file read/write, backups, scenes, media, render jobs     (vite.config.ts)
             └─ server/storyApi.ts  →  /api/story  /api/stock  /api/ai  /api/media
                  ├─ server/lyrics.ts     /api/lyrics/*  transcribe · separate · refine (jobs)
-                 └─ server/sheetApi.ts   /api/sheet/*   versions · chat tool loop · meaning analysis · cmudict
+                 └─ server/sheetApi.ts   /api/sheet/*   versions (parent-linked graph) · idea-board card generation · chat tool loop · meaning analysis · cmudict
 
 npm run render -- <projectDir>        scripts/render.mjs  → Remotion (src/remotion/Root.tsx → src/comp/MV.tsx)
 npm run analyze / media               scripts/analyze.mjs, scripts/media.mjs (+ analyze/*.py)
@@ -46,7 +47,9 @@ tools (`analyze/`). Node 22, ffmpeg on PATH.
 ```
 <project>/
   song.wav | *.mp3 …           the produced song (optional — lyrics-first projects have none)
-  stock/, any footage          media; stock downloads land in stock/ with credits.json
+  stems/                       one audio file per instrument (DAW stage tracks; read-only, blocks only reference them)
+  footage/                     media (default media folder; more in project.mediaFolders). Stock downloads land in
+                               footage/stock/ (or an existing stock/) with credits.json
   scenes/*.frag                per-project GLSL scene layers
   mv.project.json             the Project (see §4). Written by the editor, atomic rename, rolling backups
   lyrics/versions/<id>.json    saved sheet versions (user content: commit-worthy, NOT regenerable)
@@ -62,7 +65,9 @@ Rule: **user content lives outside `_phantasma/`; anything inside `_phantasma/` 
 ## 4. The Project document
 
 `Project` (`src/core/types.ts`) is serialisable JSON; times are **seconds** except the lyrics sheet (beats).
-Main parts: `tempo` (sections with bpm + downbeat anchor), `layers` (bottom → top; `video | image | gen`),
+Main parts: `tempo` (sections with bpm + downbeat anchor), `tracks` (bottom → top) + `layers` (the clips, each on a
+track via `layer.track`; `video | image | gen | comp`), `comps` (compositions used as media: their own tracks + clips
+on a local timeline), `mediaFolders`,
 `params` (constants or `{ $k: keyframes, $mod: modulation }`), masks, `storyboard`, `lyrics` (word-timed lines, after
 transcription), `sheet` (the lyric sheet, in beats), `markers`, `cues`.
 
@@ -73,8 +78,14 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 
 ## 5. Rendering model
 
-- `src/comp/MV.tsx` renders a `Project` at a given frame: layers → generators (`src/gen/registry.ts`) drawn to canvas
-  or WebGL, composited with blend modes, masks, clip-to-below, filters.
+- `src/comp/MV.tsx` renders a `Project` at a given frame: the clips of a composition in stacking order
+  (`core/timeline.ts`: tracks bottom → top, later start on top within a track) → generators (`src/gen/registry.ts`)
+  drawn to canvas or WebGL, footage in Remotion Sequences, composited with blend modes, masks, clip-to-below, filters.
+- Compositions nest: a `comp` clip renders the comp's stack on its local clock (t − start + in-point). Audio, tempo
+  and lyrics are handed down as *shifted views* (`AudioData.shifted`, `Tempo.shifted`, `shiftLyrics`) so everything
+  inside reads local time but reacts to the song where it plays. Nested footage is placed with a frame base
+  (`Env.f0`), not nested Sequences. Old projects (no tracks) are normalised on the fly (`normalizeProject`, an
+  order-safe packing), in the renderer and on editor load.
 - Parameters are evaluated per frame by `src/core/params.ts` from keyframes + modulation sources (audio scalars,
   tempo phase, LFO …). Audio features come from `AudioData` (`src/core/audio.ts`): per-frame scalars `rms bass mid high
   onset centroid` and a spectrum, from `_phantasma/analysis.json` + binary.
@@ -87,7 +98,7 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 ## 6. AI layer
 
 - `server/ai.ts` — provider-neutral JSON completion (`jsonCompletion`) for Claude (default) and OpenAI, schema-validated.
-  Env: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MV_CLAUDE_MODEL`, `MV_OPENAI_MODEL`. Keys come from `.env` (repo, then
+  Env: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MV_CLAUDE_MODEL`, `OPENAI_MODELS` (comma separated, first = default; old `MV_OPENAI_MODEL` still read). Keys come from `.env` (repo, then
   project folder) via `server/env.ts`.
 - `server/aiLog.ts` — **every** AI request or job is an `AiRun` (prompts, events, streamed output, usage). Finished runs
   go to `_phantasma/ai-log/`. New AI features must log through it.
@@ -116,9 +127,10 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
    services other than the configured AI/stock providers.
 9. **Downloads and network fetches** (CMUdict, stock footage) happen only via the existing scripts/endpoints and
    only when the user has asked for them.
-10. **Verify:** `npm run typecheck` must pass. Pure `src/core` logic can be exercised with `tsx` scripts; UI changes
+10. **Tooltips:** write `title="short text (Key) — longer explanation"` (the key part is optional; prose in parentheses stays text), or spread `tip(text, detail, keys)` for anything richer. The app-wide host renders them; don't build per-component tooltip popovers.
+11. **Verify:** `npm run typecheck` must pass. Pure `src/core` logic can be exercised with `tsx` scripts; UI changes
     should be checked in the browser (`npm run edit -- <project>`) — typecheck does not prove layout.
-11. **Don't commit** unless asked; the working branch is `master`.
+12. **Don't commit** unless asked; the working branch is `master`.
 
 ## 8. Where to start for common tasks
 
@@ -131,3 +143,11 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 | New lyrics chat tool | `server/sheetApi.ts` (tool table + `SYSTEM` prompt), `src/editor/lyrics/Chat.tsx` |
 | New timeline lane in the lyrics stage | `src/editor/lyrics/VTimeline.tsx` (`LANES`), `state.ts` (`Lane`) |
 | Project schema change | `src/core/types.ts`; keep old projects loading (default/migrate on read) |
+| Timeline model (tracks, stacking, comps) | `src/core/timeline.ts` (pure), `src/editor/tracks.ts` (editing actions), `Timeline.tsx` |
+| Optical flow (smooth slow motion) | `analyze/flow.py` (RAFT, bakes `_phantasma/flow/<id>-x<N>.mp4`), `server/flowApi.ts` (jobs), `src/editor/flowActions.ts`, layer param `flow` (`comp/common.ts`), file swap in `MediaLayer` |
+| Preview cache (green bar) | `server/previewCache.ts` (background `renderFrames` → `_phantasma/pcache/f<frame>-<hash>.jpg`), `src/editor/previewCache.ts` (per-frame content hash, fill / prefetch, `MV skip`) |
+| Colour grading | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (filter math), `ColorDef` in `MV.tsx` (SVG filter), `GradeBox` in `Inspector.tsx` |
+| DAW mix → video (bounce, analysis, hookup) | `src/editor/daw/mixdown.ts` (watch → chunked offline render → `PUT /api/daw/out` → JS analysis), `src/core/mixAnalysis.ts` (port of `analyze.py`'s features), `songFile` / `analysisDir` / `feedsVideo` in `src/core/daw.ts` (used by `MV.tsx`; mirrored in `scripts/render.mjs`) |
+| Tooltips | `src/editor/Tooltip.tsx`: `TooltipHost` upgrades every `title` (convention: `short text (Key) — detail`); `tip(text, detail, keys)` for explicit ones |
+| DAW stage (stems, blocks, mixer, fx) | `src/core/daw.ts` (pure: silence → blocks, tempo estimate, split/carve, grid + snap, fx defaults), `src/editor/daw/engine.ts` (decode, peaks, strips, scheduling), `effects.ts` (Web Audio graphs, any `BaseAudioContext`), `state.ts` (UI state + session edits), `Arrange.tsx` (canvas + hit-testing), `Fx.tsx` |
+| Media panel / media folders | `src/editor/MediaPanel.tsx`, `scripts/lib.mjs` (`mediaFolders`, mirrored in `server/mediaFolders.ts`) |

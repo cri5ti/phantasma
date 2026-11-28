@@ -1,9 +1,11 @@
+import * as L from 'lucide-react';
 import React, { useState } from 'react';
 import {
   baseAt, EASINGS, evalParam, isAnimated, keyAt, removeKey, setKey, setMods, setValue, sortedKeys, type ParamDef,
 } from '../core/params';
 import type { Easing, Modulation, ModSource, ParamValue, Prim } from '../core/types';
 import { store, useStore, useTempo, useTime } from './store';
+import { footageOpts, MediaPick } from './MediaPick';
 
 const MOD_SOURCES: ModSource[] = ['bass', 'rms', 'mid', 'high', 'onset', 'centroid', 'beat', 'bar', 'lfo', 'sectionProgress', 'layerProgress'];
 
@@ -105,12 +107,9 @@ export const ParamField: React.FC<Props> = ({ def, raw, onChange, mergeKey, laye
         const v = String(base);
         const opts = media.filter((m) => def.media === 'any' || m.kind === def.media).map((m) => m.id);
         if (v && !opts.includes(v)) opts.unshift(v);
-        control = (
-          <select value={v} onChange={(e) => set(e.target.value, true)}>
-            <option value="">— none —</option>
-            {opts.map((o) => <option key={o} value={o}>{o}</option>)}
-          </select>
-        );
+        const known = footageOpts(media, [], def.media);
+        control = <MediaPick value={v} none="— none —" onPick={(x) => set(x, true)}
+          opts={[...opts.filter((o) => !known.some((k) => k.value === o)).map((o) => ({ value: o, label: o })), ...known]} />;
         break;
       }
       control = <textarea rows={String(base).length > 30 ? 3 : 1} value={String(base)} onChange={(e) => set(e.target.value)} />;
@@ -134,22 +133,22 @@ export const ParamField: React.FC<Props> = ({ def, raw, onChange, mergeKey, laye
       </div>
       {!def.static ? (
         <div className="kf">
-          <button className="nav" disabled={!prevKey} onClick={() => prevKey && store.seek(prevKey.t)} title="previous key">‹</button>
+          <button className="nav" disabled={!prevKey} onClick={() => prevKey && store.seek(prevKey.t)} title="previous key"><L.ChevronLeft /></button>
           <button
             className={`diamond ${k ? 'on' : animated ? 'anim' : ''}`}
             title={k ? 'remove keyframe' : 'add keyframe at playhead'}
             onClick={() => onChange(k ? removeKey(raw, t) : setKey(raw, t, base))}
           >
-            ◆
+            <L.Diamond />
           </button>
-          <button className="nav" disabled={!nextKey} onClick={() => nextKey && store.seek(nextKey.t)} title="next key">›</button>
+          <button className="nav" disabled={!nextKey} onClick={() => nextKey && store.seek(nextKey.t)} title="next key"><L.ChevronRight /></button>
           {def.type === 'number' ? (
-            <button className={`mod ${mods.length ? 'on' : ''}`} title="audio / beat modulation" onClick={() => setModOpen(!modOpen)}>∿</button>
+            <button className={`mod ${mods.length ? 'on' : ''}`} title="audio / beat modulation" onClick={() => setModOpen(!modOpen)}><L.AudioWaveform /></button>
           ) : <span className="mod-spacer" />}
           {k ? (
             // tiny button; the (invisible) native select over it opens the easing list
             <label className={`ease-btn ${(k.e ?? 'easeInOut') !== 'easeInOut' ? 'set' : ''}`} title={`ease → next key: ${k.e ?? 'easeInOut'}`}>
-              ⋯
+              <L.Ellipsis />
               <select value={k.e ?? 'easeInOut'} onChange={(e) => onChange(setKey(raw, t, k.v, e.target.value as Easing))}>
                 {EASINGS.map((x) => <option key={x}>{x}</option>)}
               </select>
@@ -180,7 +179,7 @@ const ModEditor: React.FC<{ def: ParamDef; mods: Modulation[]; onChange: (m: Mod
           <input type="number" step={0.1} value={m.curve ?? 1} onChange={(e) => upd(i, { curve: Number(e.target.value) })} />
           <span title="ignore source below this level">gate</span>
           <input type="number" step={0.05} min={0} max={0.95} value={m.gate ?? 0} onChange={(e) => upd(i, { gate: Number(e.target.value) })} />
-          <button onClick={() => onChange(mods.filter((_, j) => j !== i))}>✕</button>
+          <button onClick={() => onChange(mods.filter((_, j) => j !== i))}><L.X /></button>
         </div>
       ))}
       <button className="add" onClick={() => onChange([...mods, { src: 'bass', amount: +(span * 0.25).toPrecision(3) }])}>+ modulation</button>

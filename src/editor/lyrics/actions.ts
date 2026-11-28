@@ -7,6 +7,7 @@ import {
 } from '../../core/sheet';
 import type { BlockKind, LyricSheet, SheetBlock } from '../../core/types';
 import type { ProfileSummary } from '../../core/lyricMetrics';
+import { uid } from '../../core/project';
 import { store } from '../store';
 import { clockOf, editSheet, lx, sheet, toast } from './state';
 
@@ -14,7 +15,7 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 // ---- library ------------------------------------------------------------------------------------
 
-export interface VersionInfo { id: string; name: string; at: string; source: string; note?: string; blocks: number; lines: number; duration: number; profile?: ProfileSummary }
+export interface VersionInfo { id: string; name: string; at: string; source: string; note?: string; parent?: string | null; starred?: boolean; blocks: number; lines: number; duration: number; profile?: ProfileSummary }
 
 async function j<T>(r: Promise<Response>): Promise<T> {
   const res = await r;
@@ -25,7 +26,8 @@ async function j<T>(r: Promise<Response>): Promise<T> {
 
 export const listVersions = () => j<{ versions: VersionInfo[] }>(fetch('/api/sheet/versions')).then((r) => r.versions);
 export const getVersion = (id: string) => j<{ id: string; name: string; sheet: LyricSheet; profile?: ProfileSummary }>(fetch(`/api/sheet/versions/${id}`));
-export const renameVersion = (id: string, name: string) => j(fetch(`/api/sheet/versions/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }));
+export const patchVersion = (id: string, p: { name?: string; note?: string; starred?: boolean }) => j(fetch(`/api/sheet/versions/${id}`, { method: 'PATCH', body: JSON.stringify(p) }));
+export const renameVersion = (id: string, name: string) => patchVersion(id, { name });
 export const deleteVersion = (id: string) => j(fetch(`/api/sheet/versions/${id}`, { method: 'DELETE' }));
 
 /** content fingerprint (ignores the version pointer) */
@@ -37,9 +39,10 @@ export const isDirtySinceVersion = () => {
 };
 export const markSaved = () => { const s = store.state.project.sheet; savedFp = s ? fp(s) : null; };
 
-export async function saveVersion(name: string, source = 'manual', note?: string) {
+/** save the working copy as a child of the version it came from (so saving after loading an older one forks the history) */
+export async function saveVersion(name: string, source = 'manual', note?: string, parent: string | null = sheet().version?.id ?? null) {
   const s = sheet();
-  const r = await j<{ id: string; name: string }>(fetch('/api/sheet/versions', { method: 'POST', body: JSON.stringify({ name, source, note, sheet: { ...s, version: undefined } }) }));
+  const r = await j<{ id: string; name: string }>(fetch('/api/sheet/versions', { method: 'POST', body: JSON.stringify({ name, source, note, parent, sheet: { ...s, version: undefined } }) }));
   if (source === 'manual') {
     editSheet((d) => { d.version = { id: r.id, name: r.name }; });
     markSaved();
@@ -64,11 +67,70 @@ export async function loadVersion(id: string) {
   toast(`loaded “${v.name}”`);
 }
 
+/** start a branch from a version: load it, then save it right away under a new name (parent = that version) */
+export async function forkVersion(id: string, name: string, note?: string) {
+  await loadVersion(id);
+  return saveVersion(name, 'manual', note, id);
+}
+
+/** detach the working copy from the history: the next save starts a new root (a rewrite from scratch) */
+export function startFresh() {
+  editSheet((d) => { delete d.version; });
+  markSaved();
+  toast('detached — the next save starts a new line of history');
+}
+
 export const nextVersionName = async () => {
   const vs = await listVersions().catch(() => []);
   const n = vs.filter((v) => v.source === 'manual').length + 1;
   return `v${n}`;
 };
+
+// ---- idea-board cards ↔ lyrics ------------------------------------------------------------------
+
+/** attach a board card to a block: the AI reads it whenever that block is in focus */
+export function attachCard(blockId: string, cardId: string) {
+  const b = sheet().blocks.find((x) => x.id === blockId);
+  if (!b || b.refs?.includes(cardId)) return toast(b ? 'already attached' : 'select a block first');
+  editSheet((d) => { const x = d.blocks.find((y) => y.id === blockId); if (x) x.refs = [...(x.refs ?? []), cardId]; });
+  toast(`attached to ${b.name}`);
+}
+export const detachCard = (blockId: string, cardId: string) =>
+  editSheet((d) => { const x = d.blocks.find((y) => y.id === blockId); if (x) x.refs = (x.refs ?? []).filter((r) => r !== cardId); });
+
+/** mark a card as being about a library version (shown as a badge in the history graph) */
+export function markCardVersion(cardId: string, versionId: string) {
+  store.editSB((d) => { const c = d.board.find((x) => x.id === cardId); if (c) c.versions = c.versions?.includes(versionId) ? c.versions.filter((v) => v !== versionId) : [...(c.versions ?? []), versionId]; });
+}
+
+/** add cards the AI wrote through its add_card tool (placed under the existing ones) */
+export function addAiCards(cards: { kind: string; title: string; text: string; tags: string[]; links: string[] }[], model: string) {
+  store.editSB((d) => {
+    const at = new Date().toISOString();
+    const bottom = d.board.reduce((m, b) => Math.max(m, b.y), 0);
+    cards.forEach((c, i) => d.board.push({ id: uid('b'), kind: c.kind as any, title: c.title, text: c.text, tags: c.tags, links: c.links, x: 20 + (i % 4) * 230, y: bottom + 200 + Math.floor(i / 4) * 200, source: { model, at } }));
+  });
+}
+
+/** one-time import of the notes the first lyrics board kept on disk (lyrics/board.json) into the shared idea board */
+export async function importLegacyNotes() {
+  try {
+    const { notes } = await (await fetch('/api/sheet/board/legacy')).json() as { notes: any[] };
+    if (!notes?.length) return;
+    const ids = new Map<string, string>(notes.map((n) => [n.id, uid('b')]));
+    store.editSB((d) => {
+      const bottom = d.board.reduce((m, b) => Math.max(m, b.y), 0);
+      notes.forEach((n, i) => d.board.push({
+        id: ids.get(n.id)!, kind: n.kind ?? 'note', title: n.title, text: n.body, tags: n.tags ?? [], pinned: n.pinned || undefined,
+        links: [...(n.links ?? []), ...(n.from ? [n.from] : [])].map((l: string) => ids.get(l)).filter(Boolean) as string[],
+        versions: n.versions?.length ? n.versions : undefined, x: 20 + (i % 4) * 230, y: bottom + 200 + Math.floor(i / 4) * 200,
+        source: n.by === 'ai' ? { model: n.model ?? 'AI', at: n.at } : undefined,
+      }));
+    });
+    await fetch('/api/sheet/board/legacy', { method: 'POST' });
+    toast(`moved ${notes.length} board note(s) to the idea board`);
+  } catch { /* ignore */ }
+}
 
 // ---- block clipboard ----------------------------------------------------------------------------
 

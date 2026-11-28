@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>phantasma — projects</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg-0:#0d0e12;--bg-1:#14161c;--bg-2:#1b1e26;--bg-3:#252935;--line:#2a2e3a;--fg:#e6e8ee;--dim:#8a90a0;--accent:#ff8a3d;--green:#3ddc97;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg-0);color:var(--fg);font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column}
+button,input,select{font:inherit;color:var(--fg)}
+button{background:var(--bg-3);border:1px solid var(--line);border-radius:5px;padding:4px 10px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
+button:hover{border-color:var(--dim)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#1a1008;font-weight:600}
+button.stop{border-color:#a04040;color:#ff8a8a}
+button.sm{padding:2px 8px;font-size:12px}
+input{background:var(--bg-1);border:1px solid var(--line);border-radius:5px;padding:4px 8px}
+a{text-decoration:none;color:inherit}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header{background:var(--bg-1);border-bottom:1px solid var(--line);padding:8px 16px;display:flex;gap:12px;align-items:center}
+h1{font-size:14px;margin:0;letter-spacing:.3px}
+.search{position:relative}.search svg{position:absolute;left:8px;top:7px;color:var(--dim);width:14px;height:14px}
+#q{width:240px;padding-left:28px}
+.root{color:var(--dim);font-size:11px;margin-left:auto}
+.body{flex:1;display:flex;min-height:0}
+aside{width:230px;flex:none;background:var(--bg-1);border-right:1px solid var(--line);overflow:auto;padding:10px 8px}
+aside h2{font-size:10px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);margin:14px 8px 4px;font-weight:600}
+aside h2:first-child{margin-top:2px}
+.nav{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:5px;cursor:pointer;user-select:none;color:#c4c8d4}
+.nav:hover{background:var(--bg-2)}
+.nav.on{background:var(--bg-3);color:var(--fg)}
+.nav .n{margin-left:auto;color:var(--dim);font-size:11px}
+.nav .st{margin-left:auto;font-size:10px;color:var(--accent);font-weight:600}
+.nav .dot{width:9px;height:9px;border-radius:50%;flex:none}
+.nav.not.on{color:#ff9a9a}
+.hint{color:var(--dim);font-size:11px;padding:2px 8px}
+.clear{margin:10px 8px 0}
+.listwrap{flex:1;overflow:auto}
+table{width:100%;border-collapse:collapse}
+thead th{position:sticky;top:0;background:var(--bg-0);z-index:2;text-align:left;font-weight:500;font-size:11px;color:var(--dim);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th.sortable{cursor:pointer}th.sortable:hover{color:var(--fg)}
+th.f,td.f{width:34px;text-align:center;padding:0}
+td{padding:7px 10px;border-bottom:1px solid #1a1d25;vertical-align:middle}
+tr:hover td{background:#11131a}
+tr.running td{background:#0f1c18}
+tr.other .name{opacity:.55}
+.name{font-weight:600;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{color:var(--dim);font-size:11px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+td.f svg{width:17px;height:17px;color:var(--fg)}
+td.f.off svg{color:#3a3f4d;opacity:.55}
+.kind{font-size:11px;color:var(--dim);white-space:nowrap}
+.tags{display:flex;gap:5px;flex-wrap:wrap;align-items:center;min-width:150px}
+.tag{display:inline-flex;gap:4px;align-items:center;border:1px solid currentColor;border-radius:10px;padding:0 4px 0 8px;font-size:11px;line-height:17px;cursor:pointer}
+.tag b{font-weight:400;opacity:.55;display:grid}.tag b:hover{opacity:1}.tag b svg{width:11px;height:11px}
+.add{width:66px;font-size:11px;padding:1px 6px;border-color:transparent;background:transparent}
+.add:focus,.add:hover{border-color:var(--line);background:var(--bg-1);width:100px}
+.when{color:var(--dim);font-size:11px;white-space:nowrap}
+td.act{text-align:right;white-space:nowrap}
+td.act>*{margin-left:6px}
+.log{color:var(--dim);font-size:11px}
+.newbar{display:none;gap:8px;align-items:center;padding:8px 16px;background:var(--bg-2);border-bottom:1px solid var(--line)}
+.newbar.on{display:flex}.newbar input{width:340px}
+.err{display:none;padding:7px 16px;background:#3a1c1c;color:#ffb0b0;border-bottom:1px solid #6a2a2a;cursor:pointer}
+.err.on{display:block}
+.empty{color:var(--dim);text-align:center;padding:50px}
+</style></head><body>
+<header>
+  <h1>phantasma · projects</h1>
+  <div class="search"><svg class="i" data-i="search"></svg><input id="q" placeholder="Search projects…" autocomplete="off"></div>
+  <button id="new"><svg class="i" data-i="folder-plus"></svg>New project</button>
+  <span class="root" id="root"></span>
+</header>
+<form class="newbar" id="newbar"><span>New project folder in <b id="newroot"></b>:</span><input id="newname" placeholder="e.g. 13 - My Song" autocomplete="off"><button class="primary sm" type="submit">Create</button><button class="sm" type="button" id="newcancel">Cancel</button></form>
+<div class="err" id="err" title="Click to dismiss"></div>
+<div class="body">
+  <aside id="side"></aside>
+  <div class="listwrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+</div>
+<datalist id="tagList"></datalist>
+<script>
+// feature columns: key, lucide icon, label
+const FEATURES = [
+  ['lyrics', 'pen-line', 'Lyrics'],
+  ['music', 'music', 'Song'],
+  ['synced', 'timer', 'Word-timed lyrics'],
+  ['story', 'layout-list', 'Storyboard'],
+  ['video', 'clapperboard', 'Timeline clips'],
+  ['render', 'film', 'Rendered video'],
+];
+const VIEWS = [
+  ['all', 'folder', 'All projects', () => true],
+  ['running', 'play', 'Editor running', (p) => !!p.editor],
+  ['lyrics-only', 'pen-line', 'Lyrics only', (p) => p.stages.lyrics && !p.stages.music],
+  ['song-only', 'music', 'Song, no video yet', (p) => p.stages.music && !p.stages.video && !p.stages.render],
+  ['in-edit', 'clapperboard', 'In the editor', (p) => p.stages.video && !p.stages.render],
+  ['done', 'film', 'Rendered', (p) => p.stages.render],
+  ['untagged', 'tag', 'Untagged', (p) => !p.tags.length],
+];
+const PRESET = ['draft', 'in progress', 'produced', 'published', 'idea', 'archived'];
+const COLORS = { draft: '#d6a23a', 'in progress': '#5b8cff', produced: '#3ddc97', published: '#2fb4c4', idea: '#b07bff', archived: '#6c7280' };
+const hue = (t) => COLORS[t] ?? `hsl(${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
+const ICONS = [...new Set([...FEATURES.map((f) => f[1]), ...VIEWS.map((v) => v[1]), 'search', 'folder-plus', 'tag', 'x', 'play', 'square', 'external-link', 'loader', 'eye', 'eye-off', 'filter-x'])];
+const $ = (id) => document.getElementById(id);
+let icons = {}, data = { root: '', projects: [] }, busy = false;
+const S = { view: 'all', feat: {}, tags: new Set(), other: false, sort: 'modified', dir: -1 }; // feat: key -> 1 (has) | -1 (lacks)
+
+const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${icons[n] ?? ''}</svg>`;
+const api = (p, b) => fetch('/api/' + p, b ? { method: 'POST', body: JSON.stringify(b) } : undefined).then(async (r) => {
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+});
+const ago = (ms) => {
+  const s = (Date.now() - ms) / 1000;
+  if (s < 3600) return Math.max(1, Math.round(s / 60)) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  if (s < 86400 * 60) return Math.round(s / 86400) + ' d ago';
+  return new Date(ms).toLocaleDateString();
+};
+const dur = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '');
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function kind(st) {
+  if (st.render) return 'Rendered';
+  if (st.video || st.story) return 'In the editor';
+  if (st.music && st.lyrics) return 'Song + lyrics';
+  if (st.music) return 'Song only';
+  if (st.lyrics) return 'Lyrics only';
+  return 'Empty';
+}
+
+async function load() {
+  if (busy) return;
+  try { data = await api('projects'); } catch { return; }
+  $('root').textContent = data.root;
+  render();
+}
+
+/** projects passing every filter except `skip` (so the sidebar counts show what clicking would give) */
+function visible(skip) {
+  const q = $('q').value.trim().toLowerCase();
+  const view = VIEWS.find((v) => v[0] === S.view)[3];
+  return data.projects.filter((p) =>
+    (S.other || !p.other) &&
+    (skip === 'view' || view(p)) &&
+    (!q || (p.name + ' ' + p.tags.join(' ')).toLowerCase().includes(q)) &&
+    (skip === 'feat' || Object.entries(S.feat).every(([k, v]) => (v === 1) === !!p.stages[k])) &&
+    (skip === 'tags' || [...S.tags].every((t) => p.tags.includes(t))));
+}
+
+function sidebar() {
+  const tags = [...new Set(data.projects.flatMap((p) => p.tags))].sort();
+  S.tags = new Set([...S.tags].filter((t) => tags.includes(t)));
+  const base = visible('view');
+  const nav = (attr, on, cls, icon, label, right) => `<div class="nav ${cls ?? ''} ${on ? 'on' : ''}" ${attr}>${icon}<span>${label}</span>${right}</div>`;
+  const filtering = S.view !== 'all' || Object.keys(S.feat).length || S.tags.size;
+  const other = data.projects.filter((p) => p.other).length;
+  return `<h2>Views</h2>` +
+    VIEWS.map(([k, i, l, fn]) => nav(`data-view="${k}"`, S.view === k, '', ic(i), l, `<span class="n">${visible('view').filter(fn).length}</span>`)).join('') +
+    `<h2>Has / lacks</h2>` +
+    FEATURES.map(([k, i, l]) => {
+      const v = S.feat[k];
+      return nav(`data-feat="${k}"`, !!v, v === -1 ? 'not' : '', ic(i), v === -1 ? 'No ' + l.toLowerCase() : l, v ? `<span class="st">${v === 1 ? 'HAS' : 'LACKS'}</span>` : `<span class="n">${visible('feat').filter((p) => p.stages[k]).length}</span>`);
+    }).join('') + `<div class="hint">Click once to require, twice to exclude.</div>` +
+    `<h2>Tags</h2>` +
+    (tags.length ? tags.map((t) => nav(`data-tag="${esc(t)}"`, S.tags.has(t), '', `<span class="dot" style="background:${hue(t)}"></span>`, esc(t), `<span class="n">${visible('tags').filter((p) => p.tags.includes(t)).length}</span>`)).join('') : `<div class="hint">No tags yet — add one on a project.</div>`) +
+    `<h2>Folders</h2>` +
+    nav('data-other', S.other, '', ic(S.other ? 'eye' : 'eye-off'), 'Show other folders', `<span class="n">${other}</span>`) +
+    (filtering ? `<button class="clear sm" data-clear>${ic('filter-x')}Clear filters</button>` : '');
+}
+
+function render() {
+  $('side').innerHTML = sidebar();
+  $('tagList').innerHTML = [...new Set([...PRESET, ...data.projects.flatMap((p) => p.tags)])].map((t) => `<option value="${esc(t)}">`).join('');
+  const arrow = (k) => (S.sort === k ? (S.dir > 0 ? ' ↑' : ' ↓') : '');
+  $('head').innerHTML = `<tr><th class="sortable" data-sort="name">Project${arrow('name')}</th>` +
+    FEATURES.map(([, i, l]) => `<th class="f" title="${l}">${ic(i)}</th>`).join('') +
+    `<th>Stage</th><th>Tags</th><th class="sortable" data-sort="modified">Modified${arrow('modified')}</th><th></th></tr>`;
+  const list = visible().sort((a, b) => S.sort === 'name' ? S.dir * a.name.localeCompare(b.name, undefined, { numeric: true }) : S.dir * (a.modified - b.modified));
+  $('rows').innerHTML = list.length ? list.map(row).join('') : `<tr><td colspan="${FEATURES.length + 4}" class="empty">No projects match.</td></tr>`;
+}
+
+function row(p) {
+  const st = p.stages, ed = p.editor;
+  const bits = [p.audio, dur(p.duration), p.clips && p.clips + (p.clips === 1 ? ' clip' : ' clips'), p.shots && p.shots + (p.shots === 1 ? ' shot' : ' shots'), p.renders && p.renders + (p.renders === 1 ? ' render' : ' renders')].filter(Boolean).join(' · ');
+  const feats = FEATURES.map(([k, i, l]) => `<td class="f ${st[k] ? '' : 'off'}" title="${l}${st[k] ? '' : ' — not yet'}">${ic(i)}</td>`).join('');
+  const tags = p.tags.map((t) => `<span class="tag" style="color:${hue(t)}" data-ftag="${esc(t)}" title="Filter by ${esc(t)}">${esc(t)}<b data-rm="${esc(t)}" title="Remove tag">${ic('x')}</b></span>`).join('');
+  let act;
+  if (ed && ed.ready) act = `<a href="${url(p.name)}" target="_blank" rel="noopener"><button class="primary sm">${ic('external-link')}Open</button></a><button class="stop sm" data-stop>${ic('square')}Stop</button>`;
+  else if (ed) act = `<span class="log">${esc(ed.log.at(-1) ?? 'starting…')}</span><button class="stop sm" data-stop>Cancel</button>`;
+  else act = `<button class="primary sm" data-open>${ic('play')}${p.hasProject ? 'Open' : 'Start'}</button>`;
+  return `<tr class="${ed ? 'running' : ''} ${p.other ? 'other' : ''}" data-n="${esc(p.name)}">
+    <td><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub" title="${esc(bits)}">${esc(bits) || '&nbsp;'}</div></td>
+    ${feats}<td class="kind">${kind(st)}</td>
+    <td><div class="tags">${tags}<input class="add" list="tagList" placeholder="+ tag" data-add></div></td>
+    <td class="when">${ago(p.modified)}</td><td class="act">${act}</td></tr>`;
+}
+
+const url = (n) => '/p/' + encodeURIComponent(n) + '/';
+const nameOf = (el) => el.closest('tr').dataset.n;
+async function setTags(name, fn) {
+  const p = data.projects.find((x) => x.name === name);
+  p.tags = fn(p.tags); render();
+  await api('tags', { name, tags: p.tags });
+}
+const toggle = (set, v) => (set.has(v) ? set.delete(v) : set.add(v));
+
+$('side').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-view],[data-feat],[data-tag],[data-other],[data-clear]');
+  if (!el) return;
+  const d = el.dataset;
+  if (d.view) S.view = d.view;
+  else if (d.feat) { const v = S.feat[d.feat]; if (!v) S.feat[d.feat] = 1; else if (v === 1) S.feat[d.feat] = -1; else delete S.feat[d.feat]; }
+  else if (d.tag) toggle(S.tags, d.tag);
+  else if (d.other !== undefined) S.other = !S.other;
+  else if (d.clear !== undefined) { S.view = 'all'; S.feat = {}; S.tags.clear(); }
+  render();
+});
+$('head').addEventListener('click', (e) => {
+  const k = e.target.closest('[data-sort]')?.dataset.sort; if (!k) return;
+  if (S.sort === k) S.dir *= -1; else { S.sort = k; S.dir = k === 'name' ? 1 : -1; }
+  render();
+});
+$('rows').addEventListener('click', async (e) => {
+  const rm = e.target.closest('[data-rm]');
+  if (rm) return setTags(nameOf(rm), (tags) => tags.filter((x) => x !== rm.dataset.rm));
+  const ft = e.target.closest('[data-ftag]');
+  if (ft) { S.tags.add(ft.dataset.ftag); return render(); }
+  const stop = e.target.closest('[data-stop]');
+  if (stop) { await api('stop', { name: nameOf(stop) }); return load(); }
+  const open = e.target.closest('[data-open]');
+  if (open) window.open(url(nameOf(open)), '_blank'); // the project page starts its editor on demand
+});
+$('rows').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.dataset.add !== undefined) {
+    const v = e.target.value.trim().toLowerCase();
+    if (v) setTags(nameOf(e.target), (tags) => (tags.includes(v) ? tags : [...tags, v]));
+  }
+});
+$('rows').addEventListener('focusin', () => (busy = true));
+$('rows').addEventListener('focusout', () => (busy = false));
+$('q').addEventListener('input', render);
+const fail = (m) => { $('err').textContent = String(m); $('err').classList.add('on'); };
+$('err').onclick = () => $('err').classList.remove('on');
+$('new').onclick = () => {
+  $('newroot').textContent = data.root;
+  $('newbar').classList.add('on');
+  $('newname').focus();
+};
+$('newcancel').onclick = () => { $('newbar').classList.remove('on'); $('newname').value = ''; };
+$('newname').addEventListener('keydown', (e) => { if (e.key === 'Escape') $('newcancel').onclick(); });
+$('newbar').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('newname').value.trim();
+  if (!name) return;
+  try {
+    const made = (await api('new', { name })).name; // the server may have cleaned up the name
+    $('newcancel').onclick();
+    $('err').classList.remove('on');
+    S.view = 'all'; S.feat = {}; S.tags.clear();
+    $('q').value = '';
+    await load();
+    window.open(url(made), '_blank');
+  } catch (err) { fail(err.message); }
+});
+(async () => {
+  icons = await api('icons?n=' + ICONS.join(','));
+  document.querySelectorAll('svg[data-i]').forEach((s) => { s.setAttribute('viewBox', '0 0 24 24'); s.innerHTML = icons[s.dataset.i] ?? ''; });
+  $('new').innerHTML = ic('folder-plus') + 'New project';
+  await load(); setInterval(load, 2500);
+})();
+</script></body></html>

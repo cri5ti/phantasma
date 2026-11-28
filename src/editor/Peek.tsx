@@ -1,5 +1,6 @@
 // Clip previews: an enlarged floating preview on hover, and a big view over the player (⤢ on any thumbnail).
 // Both play the CDN preview files — no API calls involved.
+import * as L from 'lucide-react';
 import React from 'react';
 import { refKey, refMediaId } from '../core/storyboard';
 import type { Shot, StockRef } from '../core/types';
@@ -66,12 +67,12 @@ export const PeekOverlay: React.FC<{ r: StockRef }> = ({ r }) => {
       </div>
       <div className="meta">
         <Meta r={r} />
-        {local ? <span>✓ local</span> : <span>streaming preview</span>}
-        {r.page ? <a href={r.page} target="_blank" rel="noreferrer">source page ↗</a> : null}
+        {local ? <span><L.Check /> local</span> : <span>streaming preview</span>}
+        {r.page ? <a href={r.page} target="_blank" rel="noreferrer">source page <L.ExternalLink /></a> : null}
         <span className="grow" />
         {shotId ? <button onClick={use}>Use for selected shot</button> : null}
-        {!local && r.provider !== 'local' ? <button onClick={() => downloadPicks([r])}>⬇ Download</button> : null}
-        <button onClick={() => store.set({ peek: null })}>✕ Close (Esc)</button>
+        {!local && r.provider !== 'local' ? <button onClick={() => downloadPicks([r])}><L.Download /> Download</button> : null}
+        <button onClick={() => store.set({ peek: null })}><L.X /> Close (Esc)</button>
       </div>
     </div>
   );

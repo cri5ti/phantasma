@@ -2,7 +2,7 @@
 import type { AudioData } from '../core/audio';
 import { evalParams, type EvalCtx } from '../core/params';
 import type { Tempo } from '../core/tempo';
-import type { Layer, Lyrics, MediaItem } from '../core/types';
+import type { Layer, Lyrics, MediaItem, Project } from '../core/types';
 import { getGen } from '../gen/registry';
 import { hashString, type FrameCtx } from '../gen/types';
 import { applyTransform, COMMON_PARAMS, fitRect, MEDIA_PARAMS } from './common';
@@ -16,8 +16,17 @@ export interface Env {
   tempo: Tempo;
   media: Map<string, MediaItem>;
   lyrics?: Lyrics;
-  /** all project layers (precomposed sources look them up by id) */
+  /** clips of the composition being drawn (precomposed sources look them up by id) */
   layers?: Layer[];
+  /** the whole project (nested compositions) */
+  project?: Project;
+  /** composition nesting depth (0 = the one being rendered) */
+  depth?: number;
+  /**
+   * Remotion frame (of the enclosing timeline) at this composition's local 0 — media clips of nested compositions
+   * are placed with it, so no Sequence nesting is needed
+   */
+  f0?: number;
 }
 
 export const evalCtx = (env: Env, layer: Layer): EvalCtx => ({
@@ -190,3 +199,4 @@ export function buildMask(layer: Layer, below: Layer | undefined, env: Env, scal
   }
   return acc.canvas;
 }
+

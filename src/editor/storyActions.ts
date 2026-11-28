@@ -2,13 +2,14 @@
 import { uid } from '../core/project';
 import { buildLayers, emptyStoryboard, withStreamed, normalizeShots, parseLRC, pickOf, refKey, refMediaId, spliceShots } from '../core/storyboard';
 import { Tempo } from '../core/tempo';
+import { allLayers, newTrack, packRows } from '../core/timeline';
 import type { BoardItem, MediaItem, Shot, StockProvider, StockRef, Storyboard } from '../core/types';
 import { GENERATORS } from '../gen/registry';
 import { pruneGroups } from './groups';
 import { store } from './store';
 
 export interface ServiceStatus {
-  llm: Record<'claude' | 'openai', { available: boolean; model: string; why?: string }>;
+  llm: Record<'claude' | 'openai', { available: boolean; model: string; models?: string[]; why?: string }>;
   stock: Record<StockProvider, { available: boolean; why?: string }>;
 }
 
@@ -242,13 +243,39 @@ export async function reloadMedia() {
   return media;
 }
 
-/** Pick up footage dropped into the project folder: scan, probe, thumbnails + proxies. */
+/** Follow a running media scan (server side) into store.scan until it ends. Safe to call more than once. */
+let watching = false;
+export async function watchScan() {
+  if (watching) return;
+  watching = true;
+  try {
+    let seen = false;
+    for (let misses = 0; misses < 6;) {
+      let st: any = null;
+      try { st = await (await fetch('/api/media/scan/status')).json(); } catch { /* server restarting */ }
+      if (st?.running) {
+        seen = true;
+        store.set({ scan: { phase: st.phase, done: st.done, total: st.total, file: st.file } });
+      } else if (seen) break; // finished
+      else misses++; // not started yet (or already over): give it ~2 s
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  } finally {
+    watching = false;
+    store.set({ scan: null });
+  }
+}
+
+/** Pick up footage dropped into a media folder: scan, probe, thumbnails + proxies (progress in store.scan). */
 export async function scanFootage() {
   const before = store.state.media.length;
-  await task('Scanning footage folder (new clips get proxies)…', async () => {
-    await post('/api/media/scan', {});
+  await task('Scanning media folders (new clips get proxies)…', async () => {
+    const req = post('/api/media/scan', {});
+    watchScan();
+    await req;
     await reloadMedia();
   });
+  store.set({ scan: null });
   return store.state.media.length - before;
 }
 
@@ -268,7 +295,7 @@ export async function checkNewFootage() {
 export function streamedInTimeline(): StockRef[] {
   const p = store.state.project;
   const local = new Set(store.state.media.map((m) => m.id));
-  const used = new Set(p.layers.filter((l) => l.enabled && l.media && !local.has(l.media)).map((l) => l.media!));
+  const used = new Set(allLayers(p).filter((l) => l.enabled && l.media && !local.has(l.media)).map((l) => l.media!));
   return (p.storyboard?.shots ?? []).flatMap((s) => {
     const r = pickOf(s);
     return r && r.provider !== 'local' && used.has(r.media ?? refMediaId(r)) ? [r] : [];
@@ -288,6 +315,7 @@ export async function downloadPicks(refs?: StockRef[]) {
       const mine = st.jobs.filter((j: any) => uniq.some((u) => refKey(u) === j.key));
       const done = mine.filter((j: any) => j.state === 'done').length;
       const err = mine.filter((j: any) => j.state === 'error');
+      if (st.scanning) watchScan();
       store.set({ busy: st.scanning ? 'Scanning media + building proxies…' : `Downloading ${done}/${uniq.length}${err.length ? ` (${err.length} failed)` : ''}` });
       if (!st.busy) {
         await reloadMedia();
@@ -327,9 +355,19 @@ export function buildTimeline() {
   const remote = new Set(all.filter((m) => m.remote).map((m) => m.id));
   const streamed = layers.filter((l) => l.media && remote.has(l.media)).length;
   store.edit((p) => {
-    p.layers = [...layers, ...p.layers.filter((l) => !l.shot)];
+    // the old storyboard clips go, with the tracks only they used; the new ones pack onto tracks at the bottom
+    const oldTracks = new Set(p.layers.filter((l) => l.shot).map((l) => l.track));
+    p.layers = p.layers.filter((l) => !l.shot);
+    const still = new Set(p.layers.map((l) => l.track));
+    p.tracks = p.tracks.filter((t) => !oldTracks.has(t.id) || still.has(t.id));
+    const rows = packRows(layers);
+    const fresh = rows.map((_, i) => ({ ...newTrack({ tracks: [] }), name: `SB${i + 1}` }));
+    rows.forEach((row, i) => row.forEach((l) => { l.track = fresh[i].id; }));
+    p.tracks.unshift(...fresh);
+    if (!p.tracks.length) p.tracks.push(newTrack(p));
+    p.layers.push(...(layers as any));
     pruneGroups(p);
   });
-  store.set({ mode: 'edit', sel: {} });
+  store.set({ mode: 'edit', sel: {}, comp: null, compTrail: [] });
   return { built: layers.length, missing, streamed };
 }

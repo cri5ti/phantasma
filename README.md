@@ -6,7 +6,8 @@ its lyrics and a brief into a shot list, finds matching stock footage, and build
 
 ## Features
 
-- **Timeline editor** in the browser: layers, keyframes, audio-driven modulation, blend modes, masks, clipping.
+- **Timeline editor** in the browser: video tracks holding any number of clips, nested compositions, a Media panel,
+  keyframes, audio-driven modulation, blend modes, masks, clipping.
 - **Audio analysis** (librosa): bands, onsets, beats, sections, tempo candidates, with an editable tempo map.
 - **Generators**: visualizers, GLSL shaders, shapes, particles, word-timed lyrics, trails/feedback.
 - **AI storyboard** (optional): idea board, shot planning, Pexels / Pixabay stock search and download.
@@ -30,18 +31,21 @@ cp .env.example .env      # then add whichever keys you want
 ```
 
 API keys go in `phantasma/.env` or in a song folder's own `.env`; shell variables take precedence.
-`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` power the storyboard AI, `OPENAI_API_KEY` also powers lyric transcription,
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` power every AI feature (storyboard, lyrics chat/analysis/board); either one is enough — if the chosen provider has no key the other is used, `OPENAI_API_KEY` also powers lyric transcription,
 and `PEXELS_API_KEY` / `PIXABAY_API_KEY` enable stock search. All are optional: the editor and renderer work without them.
 Keys are only read locally and sent to the respective provider; never commit your `.env`.
 
 ## Per-video workflow
 
-A *project* is just a folder with a song and footage (any sub-folders):
+A *project* is just a folder with a song and footage. Footage is picked from `footage/` (any sub-folders); add more
+folders in the Media panel (📁), they're saved in the project as `mediaFolders`. Stock downloads land in
+`footage/stock/` (or `stock/` in projects that already have one) and are always included. Projects from before
+media folders keep the folders their footage already came from.
 
 ```
 my-video/
   song.wav
-  stock/*.mp4
+  footage/**/*.mp4|png  ← media (+ footage/stock/ downloads)
   mv.project.json      ← the script (created/edited by the editor)
   _phantasma/              ← analysis, proxies, thumbs, backups (generated)
   out/                 ← renders
@@ -55,9 +59,24 @@ npm run render -- "..\my-video"                 # final render (originals, full-
 npm run render -- "..\my-video" --draft         # fast: proxies + half-res generators
 npm run render -- "..\my-video" --from 60 --to 75
 npm run still  -- "..\my-video" --at 62.5
-npm run media  -- "..\my-video"                 # re-scan after adding footage (--force rebuilds proxies)
+npm run media  -- "..\my-video"                 # re-scan the media folders (--force rebuilds proxies)
 npm run analyze -- "..\my-video"                # re-run audio analysis
 ```
+
+## Project manager
+
+```
+npm run manage                      # lists every song folder next to this repo, at http://localhost:5170
+npm run manage -- "D:\videos"       # or point it at another root (--port to change the port)
+```
+
+Projects are listed one per row with an icon column per feature (lyrics, song, word-timed lyrics, storyboard, timeline
+clips, rendered video; dimmed = not yet), so lyrics-only projects stand out. The sidebar has quick views (lyrics only,
+song but no video yet, rendered, …), has/lacks filters per feature (click once to require, twice to exclude) and tag
+filters, all with live counts. Tag projects freely (`draft`, `in progress`, `produced`, `published`, …). Every project is served by the manager itself at `http://localhost:5170/p/<folder>/`, so there is one port and
+a project's URL (including its `#…` view state) keeps working: if you restart the manager, reloading the page starts
+that project's editor again on demand. **Open** opens that URL in a new tab; **Stop** shuts the editor down. Tags
+are saved in `.phantasma-manager.json` in the root folder, not in the projects. Icons are [Lucide](https://lucide.dev).
 
 ## Storyboard stage
 
@@ -82,6 +101,42 @@ Toggle **Storyboard / Edit** in the top bar (or **Tab**). Everything is saved in
 5. **Idea board**: free canvas (drag to pan, wheel to zoom), notes, lyric-line cards, stock and local footage cards,
    tag chips to filter, 🔍 on an idea searches stock around it, ⠿ handle drags a card onto a timeline shot.
 
+## DAW stage
+
+Top bar → **DAW**. The song as stems: put one audio file per instrument in a `stems/` folder in the project (Suno
+Studio's stem export works as is). On the first visit every stem becomes a track (named from the file, coloured by
+instrument), cut into **blocks** wherever the stem is silent, and the grid's tempo + bar 1 are detected from the drums
+(or follow the song's tempo map when it has one). Everything is saved in `mv.project.json` under `daw` (undoable).
+
+- **Arrange:** click a lane to move the playhead, drag across lanes to select a range (snaps to the grid), click /
+  Shift-click blocks to select. Drag a block to move it (also onto another track; a drop overwrites what it covers),
+  drag its edges to trim, its top corners for fades, double-click (or the ✂ tool, **C**) to split. **S** splits the
+  selection at the playhead or a range at its edges; **Delete** removes blocks or cuts the range out; ⌘C/X/V/D copy,
+  cut, paste at the playhead, duplicate. Hold **Alt** while dragging to ignore the grid.
+- **Sweep tool** (**B**, like ripple in the video timeline): drag right from a point to insert time on every track
+  (blocks across the point split, everything after moves right), drag left to remove the time before the point and
+  pull everything after it back. Snaps to the grid; Shift = only the grabbed track.
+- **Loop:** **L** (or ⟳) loops playback. The loop follows the selection (selected blocks' span, or the range); drag
+  the ruler's top strip to draw one (drag it / its ends to adjust, double-click toggles), **I** / **O** set its ends at
+  the playhead. Play with the playhead outside the loop starts at the loop.
+- **Grid:** auto (follows the zoom) or a fixed 1/1 … 1/32, **G** toggles snapping. Own-grid tools: bpm, ½× / 2×,
+  ✨ detect from the drums, ⌖ bar 1 at the playhead, ‹ › nudge 10 ms.
+- **View:** ⌘/Ctrl + wheel (or pinch) zooms at the cursor, Shift + wheel scrolls sideways, Alt + wheel sets the track
+  height, Alt+Shift + drag scales the waveforms of every track (the ×n button resets), **Shift+Z** fits the song; the strip at the bottom shows the whole song (drag its box).
+- **Mixer:** per track M / S (Alt-click S = solo only it), volume, pan, colour, live meters; master fader. Right-click
+  a track head to rename, recolour, re-detect its blocks (threshold / min gap in the inspector), reorder or delete.
+- **Effects** (inspector, per track, in order, each with bypass): parametric **EQ** (6 bands; drag the points, wheel
+  = Q, the track's live spectrum behind the curve), Compressor (gain-reduction meter), Filter, Saturation, tempo-synced
+  Delay, Reverb.
+- **Mix → video** (DAW header; on by default when the project has no song file): the Edit stage, audio-reactive
+  layers, the preview cache and the render use the DAW mix instead of the song file. About a second after you leave
+  the DAW stage (or an undo elsewhere changes the session) the editor bounces the mix (parallel offline render,
+  sample-identical to playback) to `_phantasma/daw/mix.wav` and analyses it in the browser (features + beats from the
+  DAW grid) — a few seconds; no Python needed. The top-bar chip shows mixing / analysing / up to date (and warns if the
+  mix clips). A project without a song takes its length and tempo map from the mix; the song file and its analysis are
+  never touched, so turning it off goes back to them. `npm run render` refuses to start if the mix was never bounced.
+- Everything runs locally (Web Audio); nothing leaves your machine.
+
 ## Lyrics timing & cues
 
 - **Word-timed lyrics** (Brief & AI tab → Word timing): paste or *Load .txt/.lrc*, then **🎤 Transcribe + align** —
@@ -105,11 +160,44 @@ Toggle **Storyboard / Edit** in the top bar (or **Tab**). Everything is saved in
 - **Tempo map** (`project.tempo`): sections with bpm + downbeat anchor. Seeded from analysis, fix it in the editor
   (click the coloured strip; tap tempo with **T**; ×2 / ÷2 / ×⅔ buttons; detected alternates). Beat/bar modulation,
   snapping and the beat lamp all follow it.
-- **Layers** (bottom → top): `video`, `image`, or `gen` (any generator). Each has start/end, fades, blend mode,
-  transform/filter params, masks, and optional **clip to below** (Photoshop clipping mask).
+- **Tracks & clips**: the timeline is a stack of tracks (V1 at the bottom); each track holds any number of clips
+  (`layer`s: `video`, `image`, `gen` = any generator, or `comp`). Tracks composite bottom → top; on one track a clip
+  that starts later draws over an earlier one, so an overlap is a transition (the incoming clip's fade-in crossfades;
+  the overlap is hatched). Each clip has start/end, fades, blend mode, transform/filter params, masks, and optional
+  **clip to below** (clipped to the clip showing directly underneath). Track heads: ● hide, S solo, L lock, ▸ keys,
+  dbl-click to rename, drag to reorder, click to target the track for new clips. **⇊ Compact** packs clips onto the
+  fewest tracks without changing the picture (older projects are packed like this when opened).
+- **Edit modes** (timeline toolbar): **Normal** (V) — clips move, trim and delete on their own. **Ripple** (B) —
+  moving, trimming or deleting a clip shifts everything after it on every track (by start time, so crossfaded shots
+  stay together; a ripple delete lets the next shot take the deleted one's place and crossfade). Rippled clips never
+  run back into clips that stay. Right-click → *Ripple delete* works in either mode.
+- **Fades** show as a gradient with an opacity ramp (diagonal) and a white line where the fade-in reaches full opacity /
+  the fade-out begins; those points are snap targets. Drag the small square on a clip's top edge to set a fade (the
+  full-height grips at the ends trim).
+- **Preview cache** (top bar → *cache*, off by default): while paused, the next 5–60 s from the playhead render in the
+  background with the real renderer (draft quality, `_phantasma/pcache/`), then play at full speed — the green bar on
+  the ruler. Edits drop the frames they affect from the bar and they re-render on the next pause; the folder is capped
+  to ~3× the chosen seconds. Useful for heavy timelines (shaders, trails, many layers). Nothing is sent anywhere.
+- **Media panel** (left of the player): compositions and footage. Drag onto a track, or onto the edge between two
+  tracks (or the strip under them) for a new track; Alt+drop on a clip swaps its source; double-click = at the
+  playhead. Selecting footage shows its path in the project folder. Hover a clip for a big preview: move across the
+  thumbnail to scrub, hold still to play from there. Modes: ◧ collapsed (a rail that opens as an
+  overlay), ▥ docked, ▭ full width. The Inspector shows each clip's linked source at the top (relink there).
+- **Optical flow** (video clips, Inspector → Media): tick **Optical flow** under Speed and press **≈ Compute flow**.
+  RAFT flow between every pair of frames bakes an interpolated copy — ×2 / ×4 / ×8 the frames, same timing — in
+  `_phantasma/flow/`, so slowed-down clips play smooth instead of stepping. Only the source seconds the timeline uses
+  are computed (the span of every flow-enabled clip of that footage, ± 0.5 s); trim outside it and the clip plays its
+  original frames until you recompute (≈? on the clip; the render warns). Offset, speed and loop stay as they are; the
+  factor is picked from the speed. Roughly 0.8 s per source frame at ×4 on Apple silicon. Needs the `.venv-flow` env
+  (setup in `analyze/morph.py`).
+- **Compositions**: timelines used as media. ▣ **Nest** (N) turns the selected clips into one; ＋ New in the Media
+  panel starts an empty one. Double-click a comp clip to edit it (breadcrumb / Esc to go back). Inside, time is local
+  (0 → duration); audio-reactive params and beats follow the song where each copy plays, and a comp edited on its own
+  plays the song from its *Audition at* point. A comp clip has an in-point and optional loop; the project camera
+  applies to the main timeline only.
 - **Params** are constants or animated: `{ "$k": [{t, v, e}], "$mod": [{src, amount, release, curve, gate}] }`.
   Keyframes use absolute song time. Modulation sources: `rms bass mid high onset centroid beat bar lfo sectionProgress layerProgress`.
-- **Dopesheet**: ▸ on a layer head expands one track per keyframed param (masks included). Click a key = select +
+- **Dopesheet**: ▸ on a track head expands one row per keyframed param of its clips (masks included). Click a key = select +
   seek, Shift/Ctrl+click = add, drag on a track = box-select, drag a key = move the selection (snaps; Alt = free),
   click a track name = all its keys, Del = delete, right-click = easing. Key shape shows the easing (square = hold).
 - **Masks** reuse generators (shape, text, gradient, even visualizers) as alpha or luminance, combined add/subtract/intersect, with feather + invert.
@@ -194,6 +282,21 @@ keyframe. In the Inspector's *Mesh deform* panel pick the **Source**, then work 
 
 The deform is a keyframeable number vector (`vec:dx,dy,…`) that interpolates per component with the key's easing.
 Rendering is WebGL (no seams between triangles).
+
+## Colour grading (every layer)
+
+Inspector → **Color** (+ *Color · Tones*, *Color · Channels*), all keyframeable / audio-modulatable:
+
+- **Color**: exposure (stops), temperature, tint (green ↔ magenta), contrast (S-curve around a pivot), saturation,
+  vibrance (boosts muted colours, spares vivid ones and skin), hue rotation. *Look…* starts from a preset (teal &
+  orange, warm film, cool night, bleach bypass, faded matte, neon pop, mono, sepia); *Bypass* compares before/after;
+  *Copy to N selected* puts the same grade on the other selected clips.
+- **Tones**: blacks / shadows / midtones / highlights / whites, a colour + amount pushed into shadows, midtones and
+  highlights (split-toning), and a balance that moves the shadow/highlight split.
+- **Channels**: gain, lift and gamma for red, green and blue.
+
+The grade is one SVG filter per layer (per-channel curves → hue/saturation → vibrance), applied before the *Look*
+filters, identical in the editor, the preview cache and the final render. A neutral grade adds nothing.
 
 ## Camera & parallax
 

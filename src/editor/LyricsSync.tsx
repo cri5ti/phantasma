@@ -1,4 +1,5 @@
 // Brief tab block: get word-timed lyrics (transcribe → align to the text above → optional local refine).
+import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { alignStored, downloadSRT, lyricsToBrief, lyricsTools, refineTiming, separateVocals, transcribe, type LyricsTools } from './lyricsActions';
 import { store, useStore } from './store';
@@ -31,17 +32,17 @@ export const LyricsSync: React.FC = () => {
       <div className="btns">
         <button className="accent" disabled={running || !tools?.openai} onClick={() => transcribe({ useVocals, language: lang || undefined })}
           title={`${tools?.transcribeModel ?? 'whisper-1'} transcribes the ${useVocals && tools?.vocals ? 'vocal stem' : 'song'} with per-word timestamps, then your lyrics above are aligned to it (your words and line breaks win; the transcript only gives timing)`}>
-          🎤 Transcribe + align
+          <L.Mic /> Transcribe + align
         </button>
-        <button disabled={running || !tools?.transcript} onClick={() => alignStored()} title="re-align the saved transcript to the lyrics above — no API call; use after fixing the lyrics text">⇄ Re-align</button>
+        <button disabled={running || !tools?.transcript} onClick={() => alignStored()} title="re-align the saved transcript to the lyrics above — no API call; use after fixing the lyrics text"><L.ArrowLeftRight /> Re-align</button>
         <button disabled={running || !tools?.demucs} onClick={() => separateVocals()} title={tools?.demucs ? 'local Demucs vocal stem (a few minutes on CPU) — cleaner transcripts and much tighter alignment' : `needs demucs: ${tools?.install}`}>
-          Isolate vocals{tools?.vocals ? ' ✓' : ''}
+          Isolate vocals{tools?.vocals ? <> <L.Check /></> : null}
         </button>
         <button disabled={running || !tools?.torchaudio || !words} onClick={() => refineTiming()} title={tools?.torchaudio ? 'local forced alignment of every word (torchaudio MMS_FA) inside its line — precise word boundaries; hand-edited words are kept' : `needs torchaudio: ${tools?.install}`}>
-          ⌖ Refine timing
+          <L.Crosshair /> Refine timing
         </button>
-        <button disabled={!words} onClick={lyricsToBrief} title="write the timed lines into the lyrics box as LRC, so the storyboard AI plans against real timings">→ LRC</button>
-        <button disabled={!words} onClick={downloadSRT} title="download the timed lyrics as an .srt subtitle file, one cue per line">⇩ SRT</button>
+        <button disabled={!words} onClick={lyricsToBrief} title="write the timed lines into the lyrics box as LRC, so the storyboard AI plans against real timings"><L.FileText /> LRC</button>
+        <button disabled={!words} onClick={downloadSRT} title="download the timed lyrics as an .srt subtitle file, one cue per line"><L.Download /> SRT</button>
       </div>
       <div className="row">
         <label className="chk" title="transcribe the isolated vocal stem when one exists"><input type="checkbox" checked={useVocals} onChange={(e) => setUseVocals(e.target.checked)} /> use vocal stem</label>
@@ -54,7 +55,7 @@ export const LyricsSync: React.FC = () => {
           {lyrics.source?.model ? <> · {lyrics.source.model}</> : null}
         </div>
       ) : (
-        <div className="hint">Paste or load the lyrics above, then Transcribe + align. The Lyrics lane appears on the timeline: lines, ▸ expands to words. Drag words to move, edges to trim, dbl-click to fix text, Alt+←/→ nudges.</div>
+        <div className="hint">Paste or load the lyrics above, then Transcribe + align. The Lyrics lane appears on the timeline: lines, the arrow expands to words. Drag words to move, edges to trim, dbl-click to fix text, Alt+←/→ nudges.</div>
       )}
       {tools && (!tools.demucs || !tools.torchaudio) ? (
         <details className="hint">

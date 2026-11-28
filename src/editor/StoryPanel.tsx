@@ -1,3 +1,4 @@
+import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { pickOf, refKey, refMediaId } from '../core/storyboard';
 import type { Shot, ShotTransition, StockProvider, StockRef } from '../core/types';
@@ -103,7 +104,7 @@ const BusyBar: React.FC<{ busy: string }> = ({ busy }) => {
       <span className="grow busytext" onClick={() => err && store.set({ busy: null })} title={err ? 'click to dismiss' : undefined}>
         {err ? busy : <><span className="spin" /> {busy}…{last ? <span className="dim"> {last}</span> : null}</>}
       </span>
-      <button onClick={() => store.set({ sideTab: 'ai' })} title="open the AI log">log ›</button>
+      <button onClick={() => store.set({ sideTab: 'ai' })} title="open the AI log">log <L.ChevronRight /></button>
     </div>
   );
 };
@@ -164,8 +165,11 @@ const BriefTab: React.FC = () => {
           <option value="claude">Claude</option>
           <option value="openai">OpenAI</option>
         </select>
-        <input placeholder={llmInfo?.model ?? 'model'} value={llm.model ?? ''} onChange={(e) => setLLM({ ...llm, model: e.target.value || undefined })} title="model override" />
-        {llmInfo && !llmInfo.available ? <span className="warn" title={llmInfo.why}>no key</span> : null}
+        <input list="llm-models" placeholder={llmInfo?.model ?? 'model'} value={llm.model ?? ''} onChange={(e) => setLLM({ ...llm, model: e.target.value || undefined })} title="model override — OPENAI_MODELS in .env lists the choices (first = default)" />
+        <datalist id="llm-models">{(llmInfo?.models ?? []).map((m) => <option key={m} value={m} />)}</datalist>
+        {llmInfo && !llmInfo.available ? (svc?.llm.claude.available || svc?.llm.openai.available
+          ? <span className="dim" title={`${llmInfo.why} — the other provider is used instead`}>no key · using the other</span>
+          : <span className="warn" title={llmInfo.why}>no key</span>) : null}
       </div>
 
       <label className="lbl">Director prompt</label>
@@ -180,9 +184,9 @@ const BriefTab: React.FC = () => {
       <input value={instr} onChange={(e) => setInstr(e.target.value)} placeholder="e.g. more ocean in the choruses, fewer people" />
 
       <div className="btns">
-        <button disabled={running} onClick={() => suggestIdeas(llm, instr).then(() => store.set({ sideTab: 'board' }))} title="adds AI idea cards to the board">✦ Suggest ideas</button>
-        <button disabled={running} className="accent" onClick={plan}>▦ Plan storyboard</button>
-        <button disabled={running || !range} onClick={() => range && generateStoryboard(llm, range, instr)} title="set In/Out (I / O keys) to re-plan just that part">↻ Re-plan In→Out</button>
+        <button disabled={running} onClick={() => suggestIdeas(llm, instr).then(() => store.set({ sideTab: 'board' }))} title="adds AI idea cards to the board"><L.Sparkles /> Suggest ideas</button>
+        <button disabled={running} className="accent" onClick={plan}><L.LayoutList /> Plan storyboard</button>
+        <button disabled={running || !range} onClick={() => range && generateStoryboard(llm, range, instr)} title="set In/Out (I / O keys) to re-plan just that part"><L.RefreshCw /> Re-plan In→Out</button>
       </div>
 
       <div className="sb-sum">
@@ -197,24 +201,24 @@ const BriefTab: React.FC = () => {
           : <StockUsage provider={stock} />}
       </div>
       <div className="btns">
-        <button disabled={running || !footage.length} onClick={() => fillThumbnails(stock)} title="search each shot's query, keep the hits as candidates">⬚ Fetch thumbnails</button>
-        <button disabled={running} onClick={() => scanFootage()} title="pick up clips you dropped into the project folder (e.g. stock/): probes them and builds thumbnails + proxies">↻ Scan footage folder</button>
-        <button disabled={running || !picked.length} onClick={() => downloadPicks()} title="download picked clips into stock/, then build proxies">⬇ Download picks</button>
+        <button disabled={running || !footage.length} onClick={() => fillThumbnails(stock)} title="search each shot's query, keep the hits as candidates"><L.Images /> Fetch thumbnails</button>
+        <button disabled={running} onClick={() => scanFootage()} title="pick up clips you dropped into the project folder (e.g. stock/): probes them and builds thumbnails + proxies"><L.RefreshCw /> Scan footage folder</button>
+        <button disabled={running || !picked.length} onClick={() => downloadPicks()} title="download picked clips into stock/, then build proxies"><L.Download /> Download picks</button>
         <button disabled={running || !shots.length} className="accent" onClick={() => {
           const r = buildTimeline();
           if (r.missing.length) store.set({ busy: `⚠ Built ${r.built} layers — ${r.missing.length} shot(s) skipped (no downloaded pick)` });
-        }} title="replace storyboard layers in the timeline; your other layers are kept">Build timeline →</button>
+        }} title="replace storyboard layers in the timeline; your other layers are kept">Build timeline <L.ArrowRight /></button>
       </div>
       <div className="btns">
         <button disabled={running || !candCount} onClick={() => {
           if (candCount > 20 && !confirm(`Download ${candCount} candidate clip(s) for ${footage.length} shot(s)? This can be large and uses API calls (undo does not remove files).`)) return;
           downloadPicks(undownloadedCandidates());
-        }} title="download every candidate of every footage shot, not just the picks">⬇ Download all candidates{candCount ? ` (${candCount})` : ''}</button>
+        }} title="download every candidate of every footage shot, not just the picks"><L.Download /> Download all candidates{candCount ? ` (${candCount})` : ''}</button>
         <button disabled={running || !shots.length} onClick={async () => {
           const r = await commitToLayers();
           if (!r.committed) store.set({ busy: '⚠ Not committed - some clips failed to download, layers stay linked to the storyboard' });
           else if (r.missing.length) store.set({ busy: `⚠ Committed ${r.built} layers - ${r.missing.length} shot(s) skipped (no downloaded pick)` });
-        }} title="build the timeline from the picks, download streamed clips, and turn the layers into normal layers detached from the storyboard">⇥ Commit to layers</button>
+        }} title="build the timeline from the picks, download streamed clips, and turn the layers into normal layers detached from the storyboard"><L.GitCommitHorizontal /> Commit to layers</button>
       </div>
 
       {storyboard?.log.length ? (
@@ -269,8 +273,8 @@ export const RefThumb: React.FC<{ r: StockRef; on?: boolean; onClick?: () => voi
       onDragStart={(e) => e.dataTransfer.setData('application/x-mv-ref', JSON.stringify(r))}
     >
       <img src={refThumb(r)} loading="lazy" />
-      <span>{r.kind === 'video' ? `${r.duration ?? '?'}s` : 'img'}{local ? ' · ✓ local' : ''}</span>
-      <button className="peek-btn" title="preview big in the player (Esc closes)" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); hoverOff(); store.set({ peek: r }); }}>⤢</button>
+      <span>{r.kind === 'video' ? `${r.duration ?? '?'}s` : 'img'}{local ? <> · <L.Check /> local</> : null}</span>
+      <button className="peek-btn" title="preview big in the player (Esc closes)" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); hoverOff(); store.set({ peek: r }); }}><L.Maximize2 /></button>
       {children}
     </div>
   );
@@ -311,11 +315,11 @@ const ShotTab: React.FC = () => {
   return (
     <div className="shot">
       <div className="row">
-        <button onClick={() => go(-1)} disabled={i <= 0}>◀</button>
+        <button onClick={() => go(-1)} disabled={i <= 0}><L.ChevronLeft /></button>
         <b>Shot {i + 1}/{shots.length}</b>
         <span className="dim">{fmtTime(shot.start)} → {fmtTime(shot.end)} · {(shot.end - shot.start).toFixed(2)}s{shot.section ? ` · ${shot.section}` : ''}</span>
         <span className="grow" />
-        <button onClick={() => go(1)} disabled={i >= shots.length - 1}>▶</button>
+        <button onClick={() => go(1)} disabled={i >= shots.length - 1}><L.ChevronRight /></button>
       </div>
       <label className="lbl">Description</label>
       <VResize id="shot.description" def={52} min={32}><textarea value={shot.description} onChange={(e) => set('description')(e.target.value)} /></VResize>
@@ -351,7 +355,7 @@ const ShotTab: React.FC = () => {
 
       <div className="row">
         <input className="grow" value={instr} onChange={(e) => setInstr(e.target.value)} placeholder="AI: re-think this shot… (optional instruction)" />
-        <button disabled={running} onClick={() => generateStoryboard(llm, { start: shot.start, end: shot.end }, instr)}>↻ AI</button>
+        <button disabled={running} onClick={() => generateStoryboard(llm, { start: shot.start, end: shot.end }, instr)}><L.RefreshCw /> AI</button>
       </div>
 
       <div className="isec-h static">Candidates {pick ? <span className="dim">· pick: {pick.provider} {pick.id}</span> : null}</div>
@@ -359,20 +363,20 @@ const ShotTab: React.FC = () => {
         {shot.candidates.map((c, k) => (
           <RefThumb key={refKey(c)} r={c} on={shot.pick === k} onClick={() => editShot(shot.id, (s) => { s.pick = k; })}>
             <div className="ref-acts" onClick={(e) => e.stopPropagation()}>
-              <button title="pin to idea board" onClick={() => store.editSB((d) => { d.board.push(card('stock', shot.query, [...shot.tags], undefined, d.board, 0, { stock: c })); })}>📌</button>
+              <button title="pin to idea board" onClick={() => store.editSB((d) => { d.board.push(card('stock', shot.query, [...shot.tags], undefined, d.board, 0, { stock: c })); })}><L.Pin /></button>
               <button title="remove" onClick={() => editShot(shot.id, (s) => {
                 s.candidates.splice(k, 1);
                 if (s.pick === k) s.pick = s.candidates.length ? 0 : undefined;
                 else if (s.pick !== undefined && s.pick > k) s.pick--;
-              })}>✕</button>
+              })}><L.X /></button>
             </div>
           </RefThumb>
         ))}
         {!shot.candidates.length ? <div className="hint">No candidates yet — search below or drop a stock card from the board on the shot.</div> : null}
       </div></VResize>
-      {pick && !pick.media ? <button disabled={running} onClick={() => downloadPicks([pick])}>⬇ Download pick</button> : null}
+      {pick && !pick.media ? <button disabled={running} onClick={() => downloadPicks([pick])}><L.Download /> Download pick</button> : null}
 
-      <div className="isec-h static">Search <button onClick={() => openFind()} title="big tiles, up to 200 results at a time (F)">⤢ Full screen</button></div>
+      <div className="isec-h static">Search <button onClick={() => openFind()} title="big tiles, up to 200 results at a time (F)"><L.Maximize2 /> Full screen</button></div>
       <div className="row">
         <StockSelect value={provider} onChange={setProvider} />
         <StockUsage provider={provider} />
@@ -381,7 +385,7 @@ const ShotTab: React.FC = () => {
           <option value="image">photo</option>
         </select>
         <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doSearch(1)} />
-        <button onClick={() => doSearch(1)}>🔍</button>
+        <button onClick={() => doSearch(1)}><L.Search /></button>
       </div>
       <VResize id="shot.results" def={280} min={60} scroll><div className="cand-grid">
         {results.map((r) => <RefThumb key={refKey(r)} r={r} on={shot.candidates.some((c) => refKey(c) === refKey(r))} onClick={() => addCand(r)} />)}

@@ -58,6 +58,34 @@ export class AudioData {
     return this.meta.duration;
   }
 
+  private shiftCache?: Map<number, AudioData>;
+  /**
+   * The same features on a local clock where song time = local + dt (nested compositions): every time-based lookup
+   * is offset. Cached per dt; shares the buffers.
+   */
+  shifted(dt: number): AudioData {
+    if (!dt) return this;
+    const k = Math.round(dt * 1000);
+    const m = (this.shiftCache ??= new Map());
+    let s = m.get(k);
+    if (!s) {
+      const base = this;
+      const df = Math.round(dt * this.rate);
+      s = Object.create(base) as AudioData;
+      Object.assign(s, {
+        scalarAtFrame: (n: ScalarName, f: number) => base.scalarAtFrame(n, f + df),
+        scalar: (n: ScalarName, t: number, r?: number) => base.scalar(n, t + dt, r),
+        integral: (n: ScalarName, t: number) => base.integral(n, t + dt),
+        bands: (t: number, r?: number) => base.bands(t + dt, r),
+        bars: (t: number, c: number, r?: number, lo?: number, hi?: number, out?: Float32Array) => base.bars(t + dt, c, r, lo, hi, out),
+        wave: (t: number) => base.wave(t + dt),
+        shifted: (d2: number) => base.shifted(dt + d2),
+      });
+      m.set(k, s);
+    }
+    return s;
+  }
+
   private fi(t: number) {
     return Math.max(0, Math.min(this.frames - 1, t * this.rate));
   }

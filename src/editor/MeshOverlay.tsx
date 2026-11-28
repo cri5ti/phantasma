@@ -3,6 +3,7 @@
 //   Animate mode: drag a point (or anywhere, with a falloff radius) = key the deform at the playhead
 // Coordinates: an SVG in stage units over the letterboxed player; getScreenCTM handles fit + zoom / pan.
 import React, { useRef, useState, useSyncExternalStore } from 'react';
+import { containerOf } from '../core/timeline';
 import type { Pt } from '../core/mesh';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { addMeshPoint, keyDeform, meshCtx, moveMeshPoint, removeMeshPoint, type MeshCtx } from './meshEdit';
@@ -14,7 +15,7 @@ type Drag =
 
 export const MeshOverlay: React.FC = () => {
   const mode = useStore((s) => s.meshEdit);
-  const layer = useStore((s) => s.project.layers.find((l) => l.id === s.sel.layerId));
+  const layer = useStore((s) => containerOf(s.project, s.comp).layers.find((l) => l.id === s.sel.layerId));
   useStore((s) => s.project.camera);
   const W = useStore((s) => s.project.width);
   const H = useStore((s) => s.project.height);

@@ -1,25 +1,36 @@
+import { removeTransition } from './transitionActions';
+import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
 import { MV, type MVProps } from '../comp/MV';
 import { cloneLayer } from '../core/project';
-import { Tempo } from '../core/tempo';
+import { containerOf } from '../core/timeline';
 import { Inspector } from './Inspector';
-import { Splitter, usePersistedSize } from './Resizer';
+import { Splitter, startDrag, usePersistedSize } from './Resizer';
 import { withStreamed } from '../core/storyboard';
 import { checkNewFootage } from './storyActions';
+import { resumeFlowWatch } from './flowActions';
+import { cachedBitmap, setCacheEnabled, setCacheSecs, skipLive, startPreviewCache } from './previewCache';
 import { FindScreen, closeFind, openFind } from './FindScreen';
 import { RenderScreen, RenderStatus, closeRender, openRender } from './RenderScreen';
 import { FootageMenu } from './FootageMenu';
+import { MediaPanel, type MediaMode } from './MediaPanel';
 import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, pruneGroups, selectedLayerIds, ungroup } from './groups';
 import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
 import { StoryOverlay } from './StoryOverlay';
 import { MeshOverlay } from './MeshOverlay';
 import { StoryPanel } from './StoryPanel';
-import { fmtTime, store, useStore, useTempo, useTime } from './store';
+import { fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
+import { cur, deleteClips, editCur, exitComp, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
 import { Timeline } from './Timeline';
 import { useZoomPan } from './useZoomPan';
 import { LyricsScreen } from './lyrics/LyricsScreen';
+import { DawScreen } from './daw/DawScreen';
+import { MixStatus } from './daw/MixStatus';
+import { TooltipHost } from './Tooltip';
+import { startMixWatch, useMix } from './daw/mixdown';
+import { feedsVideo } from '../core/daw';
 
 const Preview: React.FC = () => {
   const project = useStore((s) => s.project);
@@ -32,16 +43,22 @@ const Preview: React.FC = () => {
   const mode = useStore((s) => s.mode);
   const sbOverlay = useStore((s) => s.sbOverlay);
   const hasShots = useStore((s) => !!s.project.storyboard?.shots.length);
+  const comp = useStore((s) => s.comp);
+  const dur = useStore((s) => containerOf(s.project, s.comp).duration);
   const ref = useRef<PlayerRef>(null);
   const fps = project.fps;
-  const total = Math.max(1, Math.ceil(project.duration * fps));
+  // the player shows the open composition (a comp plays on its own, the song from its audition point)
+  const total = Math.max(1, Math.ceil(dur * fps));
 
   // picks that aren't downloaded yet stream from the CDN (low res) until the local file lands
   const sbData = project.storyboard;
   const allMedia = useMemo(() => withStreamed(sbData, media), [sbData, media]);
+  // the DAW mix as the song: the bounced version on disk (null = none yet → silent until the first bounce lands)
+  const mix = useMix();
+  const mixVersion = feedsVideo(project) ? mix.hash : undefined;
   const inputProps = useMemo<MVProps>(
-    () => ({ project, media: allMedia, assetBase: '/', useProxies, renderScale: previewScale, maskScale: 0.35 }),
-    [project, allMedia, useProxies, previewScale],
+    () => ({ project, media: allMedia, assetBase: '/', useProxies, renderScale: previewScale, maskScale: 0.35, comp, skip: skipLive, mixVersion }),
+    [project, allMedia, useProxies, previewScale, comp, mixVersion],
   );
   const peek = useStore((s) => s.peek);
   const zp = useZoomPan();
@@ -69,7 +86,7 @@ const Preview: React.FC = () => {
   // A/B range: either point alone means "from A to the end" / "from the start to B"
   const ranged = inP !== null || outP !== null;
   const inFrame = ranged ? Math.round((inP ?? 0) * fps) : undefined;
-  const outFrame = ranged ? Math.min(total - 1, Math.round((outP ?? project.duration) * fps)) : undefined;
+  const outFrame = ranged ? Math.min(total - 1, Math.round((outP ?? dur) * fps)) : undefined;
 
   return (
     <div className="preview">
@@ -93,12 +110,13 @@ const Preview: React.FC = () => {
         bufferStateDelayInMilliseconds={300}
         acknowledgeRemotionLicense
       />
-      {mode === 'story' && sbOverlay && hasShots ? <StoryOverlay /> : null}
+      {mode === 'story' && sbOverlay && hasShots && !comp ? <StoryOverlay /> : null}
       {mode === 'edit' ? <MeshOverlay /> : null}
+      <CacheOverlay />
       </div>
       </div>
       {mode === 'edit' ? (
-        <button className="fs-btn" title="full screen (Esc to exit)" onClick={() => ref.current?.requestFullscreen()}>⛶</button>
+        <button className="fs-btn" title="full screen (Esc to exit)" onClick={() => ref.current?.requestFullscreen()}><L.Maximize /></button>
       ) : null}
       {zp.zoom > 1 ? (
         <button className="zoom-btn" title={`zoomed to ${Math.round(zp.zoom * 100)}% — back to fit (pinch / ctrl+wheel zooms, drag or two-finger scroll pans)`} onClick={zp.reset}>
@@ -108,6 +126,34 @@ const Preview: React.FC = () => {
       {peek && mode !== 'find' ? <PeekOverlay r={peek} /> : null}
     </div>
   );
+};
+
+/** Draws cached frames over the player while playing through them (the live composition is skipped there). */
+const CacheOverlay: React.FC = () => {
+  const on = useStore((s) => s.pcache);
+  const ref = useRef<HTMLCanvasElement>(null);
+  const W = useStore((s) => s.project.width);
+  const H = useStore((s) => s.project.height);
+  useEffect(() => {
+    if (!on) return;
+    const draw = () => {
+      const cv = ref.current;
+      if (!cv) return;
+      const f = Math.floor(store.time * store.state.project.fps);
+      const b = skipLive(f) ? cachedBitmap(f) : null;
+      cv.style.display = b ? 'block' : 'none';
+      if (!b) return;
+      if (cv.width !== b.width || cv.height !== b.height) { cv.width = b.width; cv.height = b.height; }
+      cv.getContext('2d')!.drawImage(b, 0, 0);
+    };
+    draw();
+    const a = store.subscribeTime(draw);
+    const b = store.subscribe(draw);
+    return () => { a(); b(); };
+  }, [on]);
+  if (!on) return null;
+  // same box as the player's composition (letterboxed to its aspect)
+  return <canvas ref={ref} className="cache-overlay" width={W} height={H} style={{ display: 'none' }} />;
 };
 
 const BeatLamp: React.FC = () => {
@@ -132,7 +178,7 @@ const LoopControls: React.FC<{ t: number }> = ({ t }) => {
   const loop = useStore((s) => s.loop);
   const inP = useStore((s) => s.inPoint);
   const outP = useStore((s) => s.outPoint);
-  const dur = useStore((s) => s.project.duration);
+  const dur = useStore((s) => containerOf(s.project, s.comp).duration);
   const ranged = inP !== null || outP !== null;
   const a = inP ?? 0, b = outP ?? dur;
   const point = (which: 'inPoint' | 'outPoint', v: number | null) => (e: React.MouseEvent) => {
@@ -142,11 +188,11 @@ const LoopControls: React.FC<{ t: number }> = ({ t }) => {
   };
   return (
     <div className={`loopctl ${loop ? 'on' : ''}`}>
-      <button className={`loopbtn ${loop ? 'on' : ''}`} onClick={() => store.set({ loop: !loop })} title={`loop ${ranged ? 'A→B' : 'the whole song'} (L)`}>⟳</button>
+      <button className={`loopbtn ${loop ? 'on' : ''}`} onClick={() => store.set({ loop: !loop })} title={`loop ${ranged ? 'A→B' : 'the whole song'} (L)`}><L.Repeat /></button>
       <button className={`ab ${inP !== null ? 'set' : ''}`} onClick={point('inPoint', inP)} title="A: set at playhead (I) · Shift+click clears · Ctrl+click jumps there">A <span>{inP !== null ? fmtTime(inP) : '—'}</span></button>
       <button className={`ab ${outP !== null ? 'set' : ''}`} onClick={point('outPoint', outP)} title="B: set at playhead (O) · Shift+click clears · Ctrl+click jumps there">B <span>{outP !== null ? fmtTime(outP) : '—'}</span></button>
       {ranged ? <span className="dim len" title="loop length">{(b - a).toFixed(2)}s</span> : null}
-      {ranged ? <button className="ab clr" onClick={() => store.clearLoopRange()} title="clear A/B (Shift+I, Shift+O)">✕</button> : null}
+      {ranged ? <button className="ab clr" onClick={() => store.clearLoopRange()} title="clear A/B (Shift+I, Shift+O)"><L.X /></button> : null}
     </div>
   );
 };
@@ -155,6 +201,8 @@ const Transport: React.FC = () => {
   const t = useTime();
   const playing = useStore((s) => s.playing);
   const project = useStore((s) => s.project);
+  const dur = useStore((s) => containerOf(s.project, s.comp).duration);
+  const compName = useStore((s) => (s.comp ? containerOf(s.project, s.comp) as { name: string } : null)?.name);
   const loop = useStore((s) => s.loop);
   const autoKey = useStore((s) => s.autoKey);
   const inP = useStore((s) => s.inPoint);
@@ -165,9 +213,9 @@ const Transport: React.FC = () => {
   const p = () => (window as any).__player as PlayerRef | undefined;
   return (
     <div className="transport">
-      <button onClick={() => store.seek(0)}>⏮</button>
-      <button className="play" onClick={() => p()?.toggle()}>{playing ? '❚❚' : '▶'}</button>
-      <span className="tc">{fmtTime(t)} <span className="dim">/ {fmtTime(project.duration)} · f{Math.round(t * project.fps)}</span></span>
+      <button onClick={() => store.seek(0)}><L.SkipBack /></button>
+      <button className="play" onClick={() => p()?.toggle()}>{playing ? <L.Pause /> : <L.Play />}</button>
+      <span className="tc">{compName ? <span className="comp-tag" title="playing a composition on its own — Esc goes back out"><L.SquareStack /> {compName}</span> : null}{fmtTime(t)} <span className="dim">/ {fmtTime(dur)} · f{Math.round(t * project.fps)}</span></span>
       <BeatLamp />
       <span className="grow" />
       {mode === 'story' ? (
@@ -190,15 +238,20 @@ const TopBar: React.FC = () => {
   const useProxies = useStore((s) => s.useProxies);
   const previewScale = useStore((s) => s.previewScale);
   const mode = useStore((s) => s.mode);
+  const sideOff = useStore((s) => s.sideOff);
+  const pcache = useStore((s) => s.pcache);
+  const pcacheSecs = useStore((s) => s.pcacheSecs);
+  const pst = useStore((s) => s.pcacheStatus);
   return (
     <div className="topbar">
       <span className="logo">phantasma</span>
       <span className="pname" onClick={() => store.set({ sel: {} })} title="project settings">{name}</span>
       <span className={`save ${saveState}`}>{saveState}</span>
-      <button disabled={!canUndo} onClick={() => store.doUndo()} title="Ctrl+Z">↶</button>
-      <button disabled={!canRedo} onClick={() => store.doRedo()} title="Ctrl+Y">↷</button>
+      <button disabled={!canUndo} onClick={() => store.doUndo()} title="Ctrl+Z"><L.Undo2 /></button>
+      <button disabled={!canRedo} onClick={() => store.doRedo()} title="Ctrl+Y"><L.Redo2 /></button>
       <div className="modes" title="Tab switches stage">
         <button className={mode === 'lyrics' ? 'on' : ''} onClick={() => store.set({ mode: 'lyrics' })} title="write the lyrics: structure, layers, AI, versions">Lyrics</button>
+        <button className={mode === 'daw' ? 'on' : ''} onClick={() => store.set({ mode: 'daw' })} title="DAW: the song's stems as tracks — blocks, grid, mixer, effects">DAW</button>
         <button className={mode === 'story' ? 'on' : ''} onClick={() => store.set({ mode: 'story' })}>Storyboard</button>
         <button className={mode === 'edit' ? 'on' : ''} onClick={() => store.set({ mode: 'edit' })}>Edit</button>
         <button className={mode === 'find' ? 'on' : ''} onClick={() => openFind()} title="full-screen footage search (F)">Find footage</button>
@@ -206,11 +259,24 @@ const TopBar: React.FC = () => {
       </div>
       <span className="grow" />
       <label className="chk"><input type="checkbox" checked={useProxies} onChange={(e) => store.set({ useProxies: e.target.checked })} /> proxies</label>
+      <label className="chk" title="preview cache: while paused, the next seconds from the playhead render in the background (draft quality) and then play at full speed — the green bar on the ruler. For heavy timelines."><input type="checkbox" checked={pcache} onChange={(e) => setCacheEnabled(e.target.checked)} /> cache</label>
+      {pcache ? (
+        <>
+          <select value={pcacheSecs} onChange={(e) => setCacheSecs(Number(e.target.value))} title="how many seconds from the playhead to keep cached">
+            {[5, 10, 20, 30, 60].map((n) => <option key={n} value={n}>{n}s</option>)}
+          </select>
+          {pst?.phase === 'bundling' ? <span className="pc-st dim">bundling…</span>
+            : pst?.phase === 'rendering' ? <span className="pc-st dim">caching{pst.total ? ` ${Math.min(pst.done, pst.total)}/${pst.total}` : '…'}</span>
+              : pst?.phase === 'error' ? <span className="pc-st warn" title={pst.error}>cache error</span> : null}
+        </>
+      ) : null}
       <select value={previewScale} onChange={(e) => store.set({ previewScale: Number(e.target.value) })} title="generator resolution in preview">
         <option value={0.25}>¼ res</option>
         <option value={0.5}>½ res</option>
         <option value={1}>full res</option>
       </select>
+      <button className={`side-tog ${sideOff ? '' : 'on'}`} onClick={() => setSideOff(!sideOff)} title={sideOff ? 'dock the properties panel' : 'hide the properties panel (more room for the player)'}>{sideOff ? <><L.PanelRightOpen /> Properties</> : <><L.PanelRightClose /> Properties</>}</button>
+      <MixStatus />
       <RenderStatus />
     </div>
   );
@@ -225,10 +291,11 @@ function useShortcuts() {
         return;
       }
       const s = store.state;
-      if (s.mode === 'lyrics') return; // the lyrics stage owns its keys
+      if (s.mode === 'lyrics' || s.mode === 'daw') return; // the lyrics and DAW stages own their keys
       const fps = s.project.fps;
       const player = (window as any).__player as PlayerRef | undefined;
-      const tempo = new Tempo(s.project.tempo, s.audio?.meta.beats ?? [], s.project.duration);
+      const tempo = tempoNow();
+      const c = cur(s.project);
       const k = e.key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
       if (k === ' ') { e.preventDefault(); player?.toggle(); return; }
@@ -279,9 +346,9 @@ function useShortcuts() {
         return;
       }
       if (k === 'home') { store.seek(0); return; }
-      if (k === 'end') { store.seek(s.project.duration); return; }
+      if (k === 'end') { store.seek(c.duration); return; }
       if (k === '[' || k === ']') {
-        const bounds = [0, ...s.project.tempo.map((x) => x.start), ...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).map((c) => c.t)].sort((a, b) => a - b);
+        const bounds = [0, ...tempo.sections.map((x) => x.start), ...(s.comp ? [] : [...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).map((cu) => cu.t)])].sort((a, b) => a - b);
         const tgt = k === ']' ? bounds.find((b) => b > store.time + 0.01) : [...bounds].reverse().find((b) => b < store.time - 0.01);
         if (tgt !== undefined) store.seek(tgt);
         return;
@@ -316,6 +383,15 @@ function useShortcuts() {
         });
         return;
       }
+      // edit modes: V = normal (select / move), B = ripple
+      if (k === 'v' && !ctrl) { setEditMode('normal'); return; }
+      if (k === 'b' && !ctrl) { setEditMode('ripple'); return; }
+      if (k === 'n' && !ctrl) {
+        // nest the selected clips into a new composition (precompose)
+        const ids = selectedLayerIds();
+        if (ids.length) nestSelection(ids);
+        return;
+      }
       if (ctrl && k === 'g') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -329,47 +405,68 @@ function useShortcuts() {
         deleteKeys(s.keySel);
         return;
       }
+      if ((k === 'delete' || k === 'backspace') && s.sel.trans) {
+        // a selected cut: remove its transition (the clips stay)
+        removeTransition(s.sel.trans);
+        return;
+      }
       if (k === 'delete' || k === 'backspace') {
         const ids = new Set(selectedLayerIds());
-        if (ids.size) { store.edit((p) => { p.layers = p.layers.filter((l) => !ids.has(l.id)); pruneGroups(p); }); store.set({ sel: {} }); }
+        if (ids.size) deleteClips([...ids]); // ripple mode pulls what follows back
         return;
       }
       if (ctrl && k === 'd') {
         e.preventDefault();
-        const l = s.project.layers.find((x) => x.id === s.sel.layerId);
+        const l = findClip(s.sel.layerId);
         if (l) {
-          const c = cloneLayer(l);
-          store.edit((p) => { p.layers.splice(p.layers.findIndex((x) => x.id === l.id) + 1, 0, c); });
-          store.set({ sel: { layerId: c.id } });
+          // the copy goes right after the original on the same track when there's room, else right above it
+          const copy = cloneLayer(l);
+          const len = l.end - l.start;
+          const free = !c.layers.some((x) => x.track === l.track && x.start < l.end + len - 1e-6 && x.end > l.end + 1e-6);
+          if (free) { copy.start = l.end; copy.end = l.end + len; }
+          if (free) shiftClipKeys(copy, copy.start - l.start);
+          editCur((d) => {
+            if (!free) {
+              const i = d.tracks.findIndex((tr) => tr.id === l.track);
+              const nt = { id: `t${Math.random().toString(36).slice(2, 8)}`, name: `${d.tracks[i]?.name ?? 'V'} copy` };
+              d.tracks.splice(i + 1, 0, nt);
+              copy.track = nt.id;
+            }
+            d.layers.push(copy as any);
+          });
+          store.set({ sel: { layerId: copy.id } });
         }
         return;
       }
       if (k === 's' && !ctrl) {
         // split selected layer at playhead
-        const l = s.project.layers.find((x) => x.id === s.sel.layerId);
+        const l = findClip(s.sel.layerId);
         const t = store.time;
         if (l && t > l.start + 0.02 && t < l.end - 0.02) {
-          const c = cloneLayer(l);
-          c.name = l.name;
-          c.start = t;
-          // keep the footage continuous across the cut
-          if (l.kind === 'video') {
+          const right = cloneLayer(l);
+          right.name = l.name;
+          right.start = t;
+          delete right.trans; // the new cut starts as a plain cut
+          // keep the footage / composition continuous across the cut
+          if (l.kind === 'video' || l.kind === 'comp') {
             const off = typeof l.params.offset === 'number' ? l.params.offset : 0;
-            const sp = typeof l.params.speed === 'number' ? l.params.speed : 1;
-            c.params = { ...c.params, offset: off + (t - l.start) * sp };
+            const sp = l.kind === 'video' && typeof l.params.speed === 'number' ? l.params.speed : 1;
+            right.params = { ...right.params, offset: off + (t - l.start) * sp };
           }
-          store.edit((p) => {
-            const i = p.layers.findIndex((x) => x.id === l.id);
-            p.layers[i].end = t;
-            p.layers[i].fadeOut = 0;
-            c.fadeIn = 0;
-            p.layers.splice(i + 1, 0, c);
+          editCur((d) => {
+            const x = d.layers.find((y) => y.id === l.id)!;
+            x.end = t;
+            x.fadeOut = 0;
+            right.fadeIn = 0;
+            d.layers.push(right as any);
+            // the new half stays in the same groups
+            d.groups?.forEach((g) => { if (g.layerIds.includes(l.id)) g.layerIds.push(right.id); });
           });
-          store.set({ sel: { layerId: c.id } });
+          store.set({ sel: { layerId: right.id } });
         }
         return;
       }
-      if (k === 'm') { store.edit((p) => { p.markers.push({ t: +store.time.toFixed(3), label: `M${p.markers.length + 1}` }); p.markers.sort((a, b) => a.t - b.t); }); return; }
+      if (k === 'm' && !s.comp) { store.edit((p) => { p.markers.push({ t: +store.time.toFixed(3), label: `M${p.markers.length + 1}` }); p.markers.sort((a, b) => a.t - b.t); }); return; }
       if (k === 'i') { store.set({ inPoint: e.shiftKey ? null : store.time }); return; }
       if (k === 'o') { store.set({ outPoint: e.shiftKey ? null : store.time }); return; }
       if (k === 'l') { store.set({ loop: !s.loop }); return; }
@@ -385,6 +482,8 @@ function useShortcuts() {
         // first Esc clears the selection, the next one leaves a focused group
         if (s.keySel.length) { store.set({ keySel: [] }); return; }
         if (!Object.keys(s.sel).length && s.focusGroup) { store.set({ focusGroup: null }); return; }
+        // with nothing selected, Esc backs out of an open composition
+        if (!Object.keys(s.sel).length && s.comp) { exitComp(); return; }
         store.set({ sel: {} });
       }
     };
@@ -393,13 +492,37 @@ function useShortcuts() {
   }, []);
 }
 
+/** properties (right) panel docked or hidden — persisted per browser */
+function setSideOff(off: boolean) {
+  store.set({ sideOff: off });
+  try { localStorage.setItem('mv.side.off', off ? '1' : '0'); } catch { /* ignore */ }
+}
+
+const RAIL = 26;
+const GAP = 5;
+/** the player column never gets narrower than this */
+const STAGE_MIN = 240;
+
+function useWindowWidth() {
+  const [w, setW] = useState(window.innerWidth);
+  useEffect(() => {
+    const f = () => setW(window.innerWidth);
+    window.addEventListener('resize', f);
+    return () => window.removeEventListener('resize', f);
+  }, []);
+  return w;
+}
+
 // pane sizes persist per browser; the side pane remembers a width per stage
-const PANE_DEFAULTS = { tl: () => Math.round(window.innerHeight * 0.38), edit: () => 360, story: () => Math.max(420, Math.round(window.innerWidth * 0.34)) };
+const PANE_DEFAULTS = { tl: () => Math.round(window.innerHeight * 0.38), edit: () => 360, story: () => Math.max(420, Math.round(window.innerWidth * 0.34)), media: () => 300 };
 
 export const App: React.FC = () => {
   useShortcuts();
   // clips dropped into the project folder while the editor was in the background
   useEffect(() => {
+    resumeFlowWatch(); // optical flow jobs still running from before a reload
+    startMixWatch(); // the DAW mix feeding the video: re-bounced after DAW edits
+    startPreviewCache();
     const f = () => { if (document.visibilityState === 'visible') checkNewFootage(); };
     window.addEventListener('focus', f);
     document.addEventListener('visibilitychange', f);
@@ -409,25 +532,80 @@ export const App: React.FC = () => {
   const [tlH, setTlH] = usePersistedSize('tl', PANE_DEFAULTS.tl);
   const [sideEdit, setSideEdit] = usePersistedSize('edit', PANE_DEFAULTS.edit);
   const [sideStory, setSideStory] = usePersistedSize('story', PANE_DEFAULTS.story);
+  const [mediaW, setMediaW] = usePersistedSize('media', PANE_DEFAULTS.media);
+  const [mediaMode, setMediaModeState] = useState<MediaMode>(() => {
+    try { const m = localStorage.getItem('mv.media.mode'); return m === 'collapsed' || m === 'full' ? m : 'docked'; } catch { return 'docked'; }
+  });
+  // collapsed: the rail opens the panel as an overlay over the player (click outside / Esc closes it)
+  const [peekMedia, setPeekMedia] = useState(false);
+  const setMediaMode = (m: MediaMode) => { setMediaModeState(m); setPeekMedia(false); try { localStorage.setItem('mv.media.mode', m); } catch { /* ignore */ } };
+  const floatRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!peekMedia) return;
+    const down = (e: MouseEvent) => {
+      const el = e.target as HTMLElement;
+      if (floatRef.current?.contains(el) || el.closest('.media-rail, .popover')) return;
+      setPeekMedia(false);
+    };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setPeekMedia(false); };
+    window.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key);
+    return () => { window.removeEventListener('mousedown', down); window.removeEventListener('keydown', key); };
+  }, [peekMedia]);
+  const mediaOff = mediaMode !== 'docked';
   const side = mode === 'story' ? sideStory : sideEdit;
   const setSide = mode === 'story' ? setSideStory : setSideEdit;
+  const sideOff = useStore((s) => s.sideOff);
+  // the Media panel sits left of the player on the edit stage
+  const withMedia = mode !== 'story' && mode !== 'lyrics' && mode !== 'daw';
+  // Columns in plain pixels (the player takes the rest), so a splitter drag maps 1:1 to the pane. Each pane is
+  // clamped so the player keeps STAGE_MIN; the stored sizes stay as dragged and come back when there's room.
+  const winW = useWindowWidth();
+  const sideCol = sideOff ? RAIL : Math.max(200, Math.min(side, winW - (withMedia ? (mediaOff ? RAIL : 180) : 0) - 2 * GAP - STAGE_MIN));
+  const mediaCol = !withMedia ? 0 : mediaOff ? RAIL : Math.max(160, Math.min(mediaW, winW - sideCol - 2 * GAP - STAGE_MIN));
+  const cols = [
+    ...(withMedia ? [`${mediaCol}px`, `${mediaOff ? 0 : GAP}px`] : []),
+    `minmax(${STAGE_MIN}px, 1fr)`, `${sideOff ? 0 : GAP}px`, `${sideCol}px`,
+  ].join(' ');
+  const mediaMax = () => window.innerWidth - (store.state.sideOff ? RAIL : side) - 2 * GAP - STAGE_MIN;
+  const sideMax = () => window.innerWidth - (withMedia ? (mediaOff ? RAIL : mediaW) : 0) - 2 * GAP - STAGE_MIN;
+  const peekW = Math.max(220, Math.min(mediaW, winW - RAIL - 40));
   return (
-    <div className={`app mode-${mode}`} style={{ '--tl-h': `${tlH}px`, '--side-w': `${side}px` } as React.CSSProperties}>
+    <div className={`app mode-${mode}`} style={{ '--tl-h': `${tlH}px`, '--side-w': `${sideCol}px`, '--media-w': `${mediaCol}px` } as React.CSSProperties}>
       <TopBar />
-      <div className="mid">
+      <div className={`mid ${withMedia ? 'with-media' : ''}`} style={{ gridTemplateColumns: cols }}>
+        {withMedia ? (
+          mediaOff
+            ? <button className={`media-rail ${peekMedia ? 'on' : ''}`} onClick={() => (mediaMode === 'full' ? setMediaMode('docked') : setPeekMedia(!peekMedia))} title={mediaMode === 'full' ? 'dock the Media panel' : 'open the Media panel over the player'}>Media <L.ChevronRight /></button>
+            : <div className="media-pane"><MediaPanel mode={mediaMode} setMode={setMediaMode} /></div>
+        ) : null}
+        {withMedia ? (mediaOff ? <div /> : <Splitter dir="x" size={mediaCol} min={160} max={mediaMax} sign={1} onSize={setMediaW} />) : null}
+        {withMedia && (mediaMode === 'full' || (mediaMode === 'collapsed' && peekMedia)) ? (
+          <div ref={floatRef} className={`media-pane media-float ${mediaMode === 'full' ? 'full' : 'peek'}`} style={mediaMode === 'full' ? undefined : { width: peekW }}>
+            <MediaPanel mode={mediaMode} setMode={setMediaMode} overlay />
+            {mediaMode !== 'full' ? (
+              <div className="float-grip" title="drag to resize · double-click to reset" onDoubleClick={() => setMediaW(null)}
+                onMouseDown={(e) => { const w0 = peekW; startDrag(e, 'x', (d) => setMediaW(Math.round(Math.max(220, Math.min(window.innerWidth - RAIL - 40, w0 + d)))), () => {}); }} />
+            ) : null}
+          </div>
+        ) : null}
         <div className="stage">
           <Preview />
           <Transport />
         </div>
-        <Splitter dir="x" size={side} min={260} max={() => window.innerWidth - 360} sign={-1} onSize={setSide} />
-        <div className={`side ${mode === 'story' ? 'wide' : ''}`}>{mode === 'story' ? <StoryPanel /> : <Inspector />}</div>
+        {sideOff ? <div /> : <Splitter dir="x" size={sideCol} min={200} max={sideMax} sign={-1} onSize={setSide} />}
+        {sideOff
+          ? <button className="side-rail" onClick={() => setSideOff(false)} title="dock the properties panel"><L.ChevronLeft /> Properties</button>
+          : <div className={`side ${mode === 'story' ? 'wide' : ''}`}>{mode === 'story' ? <StoryPanel /> : <Inspector />}</div>}
       </div>
       <Splitter dir="y" size={tlH} min={120} max={() => window.innerHeight - 38 - 200} sign={-1} onSize={setTlH} />
       <Timeline />
       {mode === 'find' ? <FindScreen /> : null}
       {mode === 'render' ? <RenderScreen /> : null}
       {mode === 'lyrics' ? <LyricsScreen /> : null}
+      {mode === 'daw' ? <DawScreen /> : null}
       <HoverPeek />
+      <TooltipHost />
       <FootageMenu />
     </div>
   );

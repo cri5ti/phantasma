@@ -1,4 +1,5 @@
 // Render stage: presets (preview / draft / final / still), range, threads, CPU priority, live progress with ETA, outputs.
+import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { downloadPicks, streamedInTimeline } from './storyActions';
 import { usePersist } from './StoryPanel';
@@ -183,7 +184,7 @@ export const RenderScreen: React.FC = () => {
   return (
     <div className="renderscreen">
       <div className="find-head">
-        <button onClick={closeRender} title="back (Esc)">← Back</button>
+        <button onClick={closeRender} title="back (Esc)"><L.ArrowLeft /> Back</button>
         <b>Render</b>
         <span className="dim">{project.name} · {project.width}×{project.height} @ {project.fps} fps · {fmtTime(dur)}</span>
       </div>
@@ -244,8 +245,8 @@ export const RenderScreen: React.FC = () => {
 
           <div className="render-go">
             {running
-              ? <button className="accent" onClick={cancelRender}>✕ Cancel render</button>
-              : <button className="accent" disabled={invalid || !frames} onClick={go}>▶ Render {preset}{rangeMode === 'all' ? '' : ' (range)'}</button>}
+              ? <button className="accent" onClick={cancelRender}><L.X /> Cancel render</button>
+              : <button className="accent" disabled={invalid || !frames} onClick={go}><L.Play /> Render {preset}{rangeMode === 'all' ? '' : ' (range)'}</button>}
             <button disabled={running} onClick={() => startRender({ still: true, at: store.time, priority })} title="PNG of the frame under the playhead">Still at playhead</button>
           </div>
         </div>
@@ -268,7 +269,7 @@ export const RenderScreen: React.FC = () => {
             ) : null}
             {j.phase === 'done' && j.summary ? <div className="hint">{j.summary}</div> : null}
             {j.error ? <div className="err">{j.error}</div> : null}
-            {j.out && !j.running ? <div className="hint">→ <code>{j.out}</code></div> : null}
+            {j.out && !j.running ? <div className="hint"><L.CornerDownRight /> <code>{j.out}</code></div> : null}
           </div>
 
           <div className="isec-h static">Outputs <span className="dim">{files.dir}</span></div>
@@ -277,7 +278,7 @@ export const RenderScreen: React.FC = () => {
               <div className="rfile" key={f.name}>
                 <a href={`/out/${encodeURIComponent(f.name)}`} target="_blank" rel="noreferrer" title="open in a new tab">{f.name}</a>
                 <span className="dim">{(f.size / 1048576).toFixed(1)} MB · {new Date(f.mtime).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                <button onClick={() => navigator.clipboard?.writeText(f.path)} title="copy full path">⧉</button>
+                <button onClick={() => navigator.clipboard?.writeText(f.path)} title="copy full path"><L.Copy /></button>
               </div>
             ))}
             {!files.files.length ? <div className="hint">No renders in out/ yet.</div> : null}

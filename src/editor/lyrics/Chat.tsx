@@ -1,16 +1,19 @@
 // AI chat beside the lyrics: Claude reads the sheet through tools and answers with proposals you accept / reject.
+import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { barOf, sorted } from '../../core/sheet';
+import { atMentions, cardLabel, KIND_COLORS, TEXT_KINDS } from '../../core/lyricBoard';
+import type { BoardItem } from '../../core/types';
 import { useLLM } from '../StoryPanel';
-import { applyAlternative, applyProposal, snapshot, type Proposal } from './actions';
+import { addAiCards, applyAlternative, applyProposal, snapshot, type Proposal } from './actions';
 import { lx, sheet, toast, useLx, useSheet } from './state';
-import { store } from '../store';
+import { store, useStore } from '../store';
 
 type Provider = 'claude' | 'openai';
 interface PState { p: Proposal; status: 'pending' | 'accepted' | 'rejected' | 'partial' | 'superseded'; pick?: boolean[]; option?: number }
 type DMsg =
   | { role: 'user'; text: string; ctx?: string }
-  | { role: 'assistant'; text: string; thinking: string; tools: { name: string; ok: boolean; summary?: string }[]; proposals: PState[]; error?: string; pending?: boolean; runId?: string };
+  | { role: 'assistant'; text: string; thinking: string; tools: { name: string; ok: boolean; summary?: string }[]; proposals: PState[]; error?: string; pending?: boolean; stopped?: boolean; runId?: string };
 
 let msgs: DMsg[] = [];
 const subs = new Set<() => void>();
@@ -93,14 +96,22 @@ export async function newThread() {
 }
 
 let running = false;
-export async function send(text: string, provider: 'claude' | 'openai' = 'claude') {
+let ctl: AbortController | null = null;
+/** stop the running turn: the server aborts the model call and the unfinished turn is dropped from the thread */
+export function stopChat() {
+  ctl?.abort();
+  void fetch('/api/sheet/chat/stop', { method: 'POST' }).catch(() => {});
+}
+export async function send(text: string, provider: 'claude' | 'openai' = 'claude', model?: string) {
   if (!text.trim() || running) return;
   running = true;
+  const abort = (ctl = new AbortController());
   const st = lx.get();
   const s = sheet();
+  const multi = st.selBlocks.length > 1 && !st.editing ? sorted(s).filter((b) => st.selBlocks.includes(b.id)) : [];
   const focusBlock = st.editing?.block ?? st.focus?.block ?? st.selBlock ?? blockAtCenter();
-  const fb = s.blocks.find((b) => b.id === focusBlock);
-  const ctx = [fb ? `${fb.name} (bars ${barOf(s, fb.at)}–${barOf(s, fb.at + fb.len)})` : '', st.wsel ? `“${st.wsel.text}”` : ''].filter(Boolean).join(' · ');
+  const fb = multi[0] ?? s.blocks.find((b) => b.id === focusBlock);
+  const ctx = [multi.length ? multi.map((b) => b.name).join(' + ') : fb ? `${fb.name} (bars ${barOf(s, fb.at)}–${barOf(s, fb.at + fb.len)})` : '', st.wsel ? `“${st.wsel.text}”` : ''].filter(Boolean).join(' · ');
   const am: DMsg = { role: 'assistant', text: '', thinking: '', tools: [], proposals: [], pending: true };
   setMsgs([...msgs, { role: 'user', text, ctx }, am]);
   const patch = (fn: (m: Extract<DMsg, { role: 'assistant' }>) => void) => {
@@ -110,10 +121,13 @@ export async function send(text: string, provider: 'claude' | 'openai' = 'claude
     subs.forEach((f) => f());
   };
   const sung = store.state.project.lyrics?.lines.filter((l) => l.sheet);
-  const body = { message: text, sheet: s, focus: fb ? { block: fb.id } : null, selection: st.wsel ? { lines: st.wsel.lines, text: st.wsel.text } : null, review, provider, sung: sung?.length ? sung : undefined };
+  // the idea board: every text card as a digest; in play (given in full) = attached to the focus block, pinned, @-mentioned
+  const cards = (store.state.project.storyboard?.board ?? []).filter((b) => TEXT_KINDS.includes(b.kind) && (b.text ?? b.title ?? '').trim());
+  const inPlay = [...new Set([...(multi.length ? multi : fb ? [fb] : []).flatMap((b) => b.refs ?? []), ...cards.filter((c) => c.pinned).map((c) => c.id), ...atMentions(text, cards).map((c) => c.id)])].filter((id) => cards.some((c) => c.id === id));
+  const body = { message: text, cards: cards.slice(0, 120).map((c) => ({ id: c.id, kind: c.kind, title: c.title, text: c.text, tags: c.tags, links: c.links, pinned: c.pinned })), inPlay, sheet: s, focus: fb ? { block: fb.id, blocks: multi.length ? multi.map((b) => b.id) : undefined } : null, selection: st.wsel ? { lines: st.wsel.lines, text: st.wsel.text } : null, review, provider, model, sung: sung?.length ? sung : undefined };
   review = [];
   try {
-    const r = await fetch('/api/sheet/chat', { method: 'POST', body: JSON.stringify(body) });
+    const r = await fetch('/api/sheet/chat', { method: 'POST', body: JSON.stringify(body), signal: abort.signal });
     if (!r.ok || !r.body) throw new Error((await r.json().catch(() => ({}))).error ?? r.statusText);
     const reader = r.body.getReader();
     const dec = new TextDecoder();
@@ -136,14 +150,18 @@ export async function send(text: string, provider: 'claude' | 'openai' = 'claude
           const prev = m.proposals.map((x) => (x.p.id === ev.proposal.supersedes && x.status === 'pending' ? { ...x, status: 'superseded' as const } : x));
           m.proposals = [...prev, { p: ev.proposal, status: 'pending', pick: ev.proposal.tool === 'propose_lines' ? ev.proposal.input.edits.map(() => true) : undefined }];
         });
+        else if (ev.t === 'card') addAiCards([ev.card], 'chat');
+        else if (ev.t === 'stopped') patch((m) => { m.stopped = true; });
         else if (ev.t === 'error') patch((m) => { m.error = ev.msg; });
         else if (ev.t === 'done') patch((m) => { m.runId = ev.runId; });
       }
     }
     snapPending = text.slice(0, 48);
   } catch (e: any) {
-    patch((m) => { m.error = String(e?.message ?? e); });
+    if (abort.signal.aborted) patch((m) => { m.stopped = true; });
+    else patch((m) => { m.error = String(e?.message ?? e); });
   } finally {
+    ctl = null;
     patch((m) => { m.pending = false; });
     saveDisplay();
     running = false;
@@ -156,18 +174,20 @@ function blockAtCenter() {
   return sorted(s).find((b) => c >= b.at && c < b.at + b.len)?.id ?? null;
 }
 
+const NO_CARDS: BoardItem[] = [];
 const QUICK = ['Tighten these lines', 'Give me 3 alternatives', 'Less literal, more imagery', 'Fix the meter to match verse 1', 'Suggest layers for this block', 'Draft a chorus hook'];
 
 export const Chat: React.FC = () => {
   const list = useMsgs();
   const [text, setText] = useState('');
   const [llm, setLLM] = useLLM();
-  const [svc, setSvc] = useState<Record<Provider, { available: boolean; model: string; why?: string }> | null>(null);
+  const [svc, setSvc] = useState<Record<Provider, { available: boolean; model: string; models?: string[]; why?: string }> | null>(null);
   // the saved choice (shared with the Storyboard), or whichever provider has a key
   const provider: Provider = svc && !svc[llm.provider]?.available && svc[llm.provider === 'claude' ? 'openai' : 'claude']?.available ? (llm.provider === 'claude' ? 'openai' : 'claude') : llm.provider;
   const status = svc ? { ok: svc[provider].available, model: svc[provider].model, why: svc[provider].why } : null;
   const wsel = useLx((x) => x.wsel);
   const focus = useLx((x) => x.focus?.block ?? x.selBlock);
+  const selBlocks = useLx((x) => x.selBlocks);
   const s = useSheet();
   const endRef = useRef<HTMLDivElement>(null);
   const inRef = useRef<HTMLTextAreaElement>(null);
@@ -181,8 +201,24 @@ export const Chat: React.FC = () => {
     return () => window.removeEventListener('mv-chat-focus', f);
   }, []);
 
+  const cards = useStore((x) => x.project.storyboard?.board) ?? NO_CARDS;
+  const [caret, setCaret] = useState(0);
+  const [pick, setPick] = useState(0);
+  // `@` + letters at the caret opens a picker of board cards
+  const at = /(^|\s)@([^\s@\[\]]*)$/.exec(text.slice(0, caret));
+  const hits: BoardItem[] = at ? cards.filter((c) => TEXT_KINDS.includes(c.kind) && (c.text ?? c.title ?? '').trim() && `${cardLabel(c)} ${c.tags.join(' ')}`.toLowerCase().includes(at[2].toLowerCase())).slice(0, 6) : [];
+  const insert = (c: BoardItem) => {
+    if (!at) return;
+    const start = caret - at[2].length - 1;
+    const ins = `@[${cardLabel(c)}] `;
+    setText(text.slice(0, start) + ins + text.slice(caret));
+    requestAnimationFrame(() => { inRef.current?.focus(); inRef.current?.setSelectionRange(start + ins.length, start + ins.length); setCaret(start + ins.length); });
+  };
   const fb = s.blocks.find((b) => b.id === focus);
-  const go = () => { const t = text; setText(''); void send(t, provider); };
+  const multiBlocks = selBlocks.length > 1 ? sorted(s).filter((b) => selBlocks.includes(b.id)) : [];
+  const refs = (multiBlocks.length ? multiBlocks : fb ? [fb] : []).flatMap((b) => b.refs ?? []).map((id) => cards.find((c) => c.id === id)).filter((c): c is BoardItem => !!c);
+  const pinned = cards.filter((c) => c.pinned);
+  const go = () => { const t = text; setText(''); void send(t, provider, llm.model && svc?.[provider]?.models?.includes(llm.model) ? llm.model : undefined); };
 
   return (
     <div className="lx-chat">
@@ -191,9 +227,14 @@ export const Chat: React.FC = () => {
         <select value={provider} onChange={(e) => setLLM({ ...llm, provider: e.target.value as Provider })} title="the AI reads the sheet through tools and answers with proposals — each provider keeps its own context, the thread display is shared">
           {(['claude', 'openai'] as Provider[]).map((p) => <option key={p} value={p} disabled={!!svc && !svc[p]?.available}>{p === 'claude' ? 'Claude' : 'OpenAI'}{svc ? ` · ${svc[p]?.available ? svc[p].model : 'no key'}` : ''}</option>)}
         </select>
+        {svc?.[provider]?.models && svc[provider].models!.length > 1 ? (
+          <select value={llm.model && svc[provider].models!.includes(llm.model) ? llm.model : svc[provider].model} onChange={(e) => setLLM({ ...llm, provider, model: e.target.value })} title="model (OPENAI_MODELS in .env)">
+            {svc[provider].models!.map((m) => <option key={m}>{m}</option>)}
+          </select>
+        ) : null}
         <span className="grow" />
         <button onClick={() => newThread()} disabled={busy} title="start a new conversation">New thread</button>
-        <button onClick={() => lx.set({ chat: false })} title="hide the chat">✕</button>
+        <button onClick={() => lx.set({ chat: false })} title="hide the chat"><L.X /></button>
       </div>
       {status && !status.ok ? <div className="hint pad err">No AI provider is configured: {status.why} — add it to phantasma/.env and restart the editor.</div> : null}
       <div className="lx-msgs">
@@ -207,20 +248,31 @@ export const Chat: React.FC = () => {
             {m.proposals.map((ps) => <ProposalCard key={ps.p.id} ps={ps} />)}
             {m.text ? <div className="txt">{m.text}</div> : null}
             {m.pending && !m.text && !m.thinking ? <div className="dim">…</div> : null}
-            {m.error ? <div className="err">⚠ {m.error}</div> : null}
+            {m.stopped ? <div className="dim"><L.Square size={11} /> stopped</div> : null}
+            {m.error ? <div className="err"><L.TriangleAlert /> {m.error}</div> : null}
           </div>
         ))}
         <div ref={endRef} />
       </div>
       <div className="lx-chat-in">
         <div className="ctxs">
-          {fb ? <span className="cchip" title="the block in focus goes along with its layers and tags">▌{fb.name}</span> : null}
-          {wsel ? <span className="cchip sel" title="selected words">“{wsel.text.length > 40 ? wsel.text.slice(0, 40) + '…' : wsel.text}” <button onClick={() => lx.set({ wsel: null })}>✕</button></span> : null}
+          {multiBlocks.length ? <span className="cchip" title="all selected blocks go along with their layers and tags — the AI can edit across them">▌{multiBlocks.map((b) => b.name).join(' + ')} <button onClick={() => lx.set({ selBlock: null })}><L.X /></button></span>
+            : fb ? <span className="cchip" title="the block in focus goes along with its layers and tags">▌{fb.name}</span> : null}
+          {refs.map((c) => <span key={c.id} className="cchip" style={{ borderColor: KIND_COLORS[c.kind] }} title={`attached to ${fb!.name}: ${c.text ?? ''}`}>▸ {cardLabel(c)}</span>)}
+          {pinned.length ? <span className="cchip" title={`pinned cards always go along: ${pinned.map(cardLabel).join(', ')}`}>★ {pinned.length}</span> : null}
+          {wsel ? <span className="cchip sel" title="selected words">“{wsel.text.length > 40 ? wsel.text.slice(0, 40) + '…' : wsel.text}” <button onClick={() => lx.set({ wsel: null })}><L.X /></button></span> : null}
         </div>
         <div className="quick">{QUICK.map((q) => <button key={q} onClick={() => { setText(q); inRef.current?.focus(); }}>{q}</button>)}</div>
-        <textarea ref={inRef} value={text} placeholder={busy ? 'working…' : 'Ask for a change  (Enter sends · Shift+Enter new line)'} onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } if (e.key === 'Escape') (e.target as HTMLElement).blur(); }} />
-        <button className="accent" disabled={busy || !text.trim() || (status !== null && !status.ok)} onClick={go}>Send</button>
+        {hits.length ? <div className="at-pop">{hits.map((c, i) => <div key={c.id} className={i === pick % hits.length ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); insert(c); }}><span className="sw" style={{ background: KIND_COLORS[c.kind] }} />{cardLabel(c)} <span className="dim">{c.kind}</span></div>)}</div> : null}
+        <textarea ref={inRef} value={text} placeholder={busy ? 'working…' : 'Ask for a change · @ refers to an idea card  (Enter sends · Shift+Enter new line)'} onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
+          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+          onKeyDown={(e) => { e.stopPropagation();
+            if (hits.length) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setPick(pick + (e.key === 'ArrowDown' ? 1 : hits.length - 1)); return; }
+              if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); insert(hits[pick % hits.length]); return; }
+            }
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } if (e.key === 'Escape') { if (busy) stopChat(); else (e.target as HTMLElement).blur(); } }} />
+        {busy ? <button className="accent stop" onClick={stopChat} title="stop the AI (Esc in the box)"><L.Square size={12} /> Stop</button> : <button className="accent" disabled={!text.trim() || (status !== null && !status.ok)} onClick={go}>Send</button>}
       </div>
     </div>
   );

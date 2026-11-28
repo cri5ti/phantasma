@@ -36,6 +36,8 @@ export interface GenDef {
   draw(ctx: CanvasRenderingContext2D, p: Values, f: FrameCtx): void;
   /** named parameter sets (Inspector preset menu, Add menu entries) */
   presets?: Record<string, Partial<Values>>;
+  /** a picture for the timeline clip (project path or media id), from the clip's raw params; undefined = none (yet) */
+  thumb?(p: Record<string, unknown>): string | undefined;
 }
 
 export function mulberry32(a: number) {
