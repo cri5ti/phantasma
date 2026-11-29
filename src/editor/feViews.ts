@@ -1,4 +1,4 @@
-// Shared by the morph point editors (FaceEditor = landmarks, MeshEditor = manual mesh): the A / B / preview views
+// Shared by the morph editor (MorphEditor): the A / B / preview views
 // (pan / zoom, lock, remembered per pair) and the draggable splitters.
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';

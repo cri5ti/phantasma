@@ -196,6 +196,28 @@ DAW session, or the timeline:
   playhead. Selecting footage shows its path in the project folder. Hover a clip for a big preview: move across the
   thumbnail to scrub, hold still to play from there. Modes: ◧ collapsed (a rail that opens as an
   overlay), ▥ docked, ▭ full width. The Inspector shows each clip's linked source at the top (relink there).
+  Right-click a picture → **Split into tiles…** cuts a sheet / grid into cols × rows new pictures next to it
+  (`<folder>/<name>/<name>-01.png …`; optional edge trim, green-screen keying, covering a corner tag).
+- **Morph transitions** (between two picture clips; Inspector → the cut → *Edit morph…*): place points where the same
+  feature sits in both pictures; the pixels warp along that mesh and cross-dissolve (no points = a plain dissolve).
+  Layers, outlines, seams (plain, or **straight** / **vertical** / **horizontal**: kept straight by the warp, the latter
+  two also aligned in both pictures), per-triangle texture (A only / B only) and painting per layer. A mesh lives in
+  `morph/<name>.json` with its layer files in `morph/<name>/` (the transition's *Mesh* setting, `main` by default):
+  morphs naming the same mesh share their points per picture.
+  **Layered morphing** (design/morph.md): paint a layer's mask roughly — **Keep** (K) over the object, **Drop** (D)
+  over what isn't it — and **refine** it into a soft matte (AI cut = SAM 2.1 + ViTMatte, or GrabCut / paint + edge;
+  needs `.venv-seg`, see `analyze/segworker.py`). A matted layer is cut by its matte, not its outline: **A→B** carries
+  the matte into the other picture through the current warp, **mesh from matte** builds its points, **layer flow** gives
+  it its own optical flow. Flows are **guided by your placed points** (white in both pictures): big motions come from
+  them, the detail from RAFT — **flow ↻** = the points changed since, compute again. **motion** (layers bar) shows the
+  flow or the morph's actual warp over A / B as a colour field (hue = direction) or arrows. **Hidden** (H) paint marks where a layer goes on but a picture can't see it (or **find** it
+  from the layers in front); **fill** takes those pixels from the other picture, **inpaint** (LaMa) the rest — the
+  blend then trusts the picture that saw them. Layers can have a **parent** (children follow its warp) and a **depth**
+  per picture (the order changes through the morph; **by depth** estimates it). With **faces** on, **face layers**
+  builds head › eyes › lids, lips, brows, hair from face parsing in one go. **Compute flow** (needs `.venv-flow`) adds RAFT optical flow between the two pictures, so
+  the pixels inside each triangle follow it. Tick **faces** for the face tools (needs `.venv-face`, see
+  `analyze/faces.py`): face tracking per picture, cached in `_phantasma/analysis/` (a picture used by several morphs is
+  tracked once), suggested points on the features, snapping back to them, texture by visibility for turning heads.
 - **Optical flow** (video clips, Inspector → Media): tick **Optical flow** under Speed and press **≈ Compute flow**.
   RAFT flow between every pair of frames bakes an interpolated copy — ×2 / ×4 / ×8 the frames, same timing — in
   `_phantasma/flow/`, so slowed-down clips play smooth instead of stepping. Only the source seconds the timeline uses

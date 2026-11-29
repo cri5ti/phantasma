@@ -1,13 +1,12 @@
 // Transition editing: add (last used type + settings), change, remove, roll the cut; converting self-sequencing layers
-// (face morph, background fade) into clips with transitions.
+// (background fade) into clips with transitions.
 import type { Draft } from 'immer';
-import type { Container } from '../core/timeline';
-import { bgFadeToClips, faceMorphToClips, JOIN, nextClip, prevClip, transDefaults, transParams, TRANSITIONS } from '../core/transitions';
+import { rippleClamp, rippleSet, type Container } from '../core/timeline';
+import { bgFadeToClips, JOIN, knownTrans, nextClip, prevClip, transDefaults, transParams } from '../core/transitions';
 import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
-import { faceSetFiles } from '../gen/facemorph';
 import { store } from './store';
-import { cur, editCur } from './tracks';
+import { cur, editCur, shiftClips } from './tracks';
 
 // ---- the last used transition (new ones start from it) ------------------------------------------------------------
 
@@ -19,7 +18,7 @@ const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.st
 /** what a new transition looks like: the last one used, or a 1 s cross fade */
 export function lastTransition(type?: TransitionType): Transition {
   const last = read<Transition>(LAST);
-  const t: TransitionType = type ?? (last && TRANSITIONS[last.type] ? last.type : 'crossfade');
+  const t: TransitionType = type && knownTrans(type) ? type : last && knownTrans(last.type) ? last.type : 'crossfade';
   if (last && last.type === t) return { type: t, a: last.a, b: last.b, params: { ...transDefaults(t), ...(last.params ?? {}) } };
   // another type than the last one: that type's own last settings, the last duration
   const own = read<Transition>(PER_TYPE(t));
@@ -122,6 +121,29 @@ export function rollCut(id: string, cut: number, merge?: string) {
   }, merge);
 }
 
+/**
+ * Ripple the cut into `id`: the clip before it gets longer / shorter and the clip after (and everything starting after
+ * it, on every track) shifts along by the same amount — nothing is trimmed on the right side.
+ */
+export function rippleCut(id: string, cut: number, merge?: string) {
+  const layers = cur().layers;
+  const to = layers.find((l) => l.id === id);
+  const from = to && prevClip(layers, to);
+  if (!to || !from) return;
+  const fromIn = from.trans && prevClip(layers, from) ? from.trans.b : 0;
+  const lo = from.start + fromIn + (to.trans?.a ?? 0) + 0.05;
+  let d0 = r3(Math.max(lo, cut)) - to.start;
+  const after = rippleSet(cur(), to.start, new Set([from.id]), true);
+  d0 = rippleClamp(cur(), after, d0, new Set([from.id])) || Math.max(0, d0);
+  if (Math.abs(d0) < 1e-4) return;
+  editCur((d) => {
+    const A = findIn(d, from.id);
+    if (!A) return;
+    A.end = r3(A.end + d0);
+    shiftClips(d, after, d0);
+  }, merge);
+}
+
 /** the clip right after an edge (the incoming one) for a click at time t on a track, when there is an edge near t */
 export function edgeAt(layers: Layer[], track: string, t: number, tol: number): Layer | undefined {
   let best: Layer | undefined, bd = tol;
@@ -138,27 +160,15 @@ export const touches = (a: Layer, b: Layer) => a.end >= b.start - JOIN;
 // ---- sequence layers → clips --------------------------------------------------------------------------------------
 
 /** can this layer be turned into clips with transitions? */
-export const canExplode = (l: Layer) => l.kind === 'gen' && (l.gen === 'facemorph' || l.gen === 'bgfade');
+export const canExplode = (l: Layer) => l.kind === 'gen' && l.gen === 'bgfade';
 
-/**
- * Replace a face-morph layer by face clips with morphs in between, or a background-fade layer by image clips with
- * cross fades (same track, same timing as the auto sequence played).
- */
+/** Replace a background-fade layer by image clips with cross fades (same track, same timing as the sequence played). */
 export async function explodeSequence(id: string): Promise<number> {
   const l = cur().layers.find((x) => x.id === id);
   if (!l || !canExplode(l)) return 0;
-  let clips: Layer[];
   const media = store.state.media;
   const mediaFor = (r: string) => media.find((m) => m.src === r || m.id === r)?.id;
-  if (l.gen === 'facemorph') {
-    const set = await faceSetFiles(String(l.params.folder ?? ''));
-    if (!set?.files.length) throw new Error(`no face set in ${l.params.folder}`);
-    const paths = set.files.map((f) => `${set.dir}/${f}`);
-    if (!paths.some(mediaFor)) throw new Error(`the pictures of ${set.dir} aren't footage yet: move the set into a media folder (analyze/faces.py writes footage/faces/<name>/) and rescan the media`);
-    clips = faceMorphToClips(l, paths, mediaFor).filter((c) => c.media);
-  } else {
-    clips = bgFadeToClips(l, bgRefs(l.params), mediaFor);
-  }
+  const clips = bgFadeToClips(l, bgRefs(l.params), mediaFor);
   if (!clips.length) return 0;
   editCur((d) => {
     const i = d.layers.findIndex((x) => x.id === id);

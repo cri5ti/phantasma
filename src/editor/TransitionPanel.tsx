@@ -2,15 +2,12 @@
 // share of each clip it takes — alignment around the cut, the type's settings, and applying it to every cut on the track.
 import * as L from 'lucide-react';
 import React, { useState, useSyncExternalStore } from 'react';
-import { FaceAnalyze } from './FaceAnalyze';
-import { FaceEditor } from './FaceEditor';
-import { MeshEditor } from './MeshEditor';
+import { MorphEditor } from './MorphEditor';
 import { assetsVersion, onAssets } from '../gen/assets';
+import { morphPair, rigIdOf } from '../gen/morph';
 import { containerOf } from '../core/timeline';
-import { nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
-import type { Layer, Prim, Transition } from '../core/types';
-import { facePair } from '../gen/facemorph';
-import type { MediaItem } from '../core/types';
+import { knownTrans, nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
+import type { Layer, MediaItem, Prim, Transition } from '../core/types';
 import { ParamField } from './ParamField';
 import { fmtTime, store, useStore } from './store';
 import { editCur } from './tracks';
@@ -28,36 +25,18 @@ const Num: React.FC<{ v: number; step?: number; min?: number; max?: number; onSe
   </span>
 );
 
-/** can these two clips morph: two pictures of one face set (null = no, undefined = still checking) */
-function morphable(a: Layer, b: Layer, media: MediaItem[]): boolean | undefined {
-  if (a.kind !== 'image' || b.kind !== 'image') return false;
+/** the pictures of two clips, when both are picture clips (a morph needs two pictures; anything else cross fades) */
+function pictures(a: Layer, b: Layer, media: MediaItem[]): [string, string] | null {
+  if (a.kind !== 'image' || b.kind !== 'image') return null;
   const ma = media.find((m) => m.id === a.media), mb = media.find((m) => m.id === b.media);
-  if (!ma || !mb) return false;
-  const p = facePair(ma.src, mb.src);
-  return p === undefined ? undefined : !!p;
+  return ma && mb ? [ma.src, mb.src] : null;
 }
-/** the face pair of two clips (for the point editor), when they morph */
-function pairOf(a: Layer, b: Layer, media: MediaItem[]) {
-  const ma = media.find((m) => m.id === a.media), mb = media.find((m) => m.id === b.media);
-  return a.kind === 'image' && b.kind === 'image' && ma && mb ? facePair(ma.src, mb.src) ?? null : null;
-}
-const NO_MORPH = 'Morph needs two pictures of one face set (analyze/faces.py output, in a media folder); these two cross fade.';
-/** the "can't morph" hint + a way to run the analysis from here */
-const NoMorph: React.FC = () => {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <div className="hint warn" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{NO_MORPH}</div>
-      <button onClick={() => setOpen(true)} title="cut a grid sheet of green-screen faces into a face set (runs analyze/faces.py)"><L.ScanFace /> Analyze faces…</button>
-      {open ? <FaceAnalyze onClose={() => setOpen(false)} /> : null}
-    </>
-  );
-};
+const NO_MORPH = 'Morph needs two picture clips; these two cross fade.';
 
 export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const layers = useStore((s) => containerOf(s.project, s.comp).layers);
   const media = useStore((s) => s.media);
-  useSyncExternalStore(onAssets, assetsVersion); // face sets load asynchronously
+  useSyncExternalStore(onAssets, assetsVersion); // pictures / meshes load asynchronously
   const [editing, setEditing] = useState(false);
   const to = layers.find((l) => l.id === id);
   const from = to ? prevClip(layers, to) : undefined;
@@ -81,7 +60,18 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
       </div>
     );
   }
-  const tr = to.trans;
+  const tr = to.trans && knownTrans(to.trans.type) ? to.trans : undefined;
+  if (to.trans && !tr) {
+    return (
+      <div className="inspector">
+        {head}
+        <div className="isec-b">
+          <div className="hint warn">This cut has a transition of a kind this version doesn't know (“{String(to.trans.type)}”); it plays as a plain cut.</div>
+          <button className="danger" onClick={() => removeTransition(id)}><L.Trash2 /> Remove it</button>
+        </div>
+      </div>
+    );
+  }
   const lenA = from.end - from.start, lenB = to.end - to.start;
   if (!tr) {
     return (
@@ -96,7 +86,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
               </button>
             ))}
           </div>
-          {lastType === 'morph' && morphable(from, to, media) === false ? <NoMorph /> : null}
+          {lastType === 'morph' && !pictures(from, to, media) ? <div className="hint warn">{NO_MORPH}</div> : null}
         </div>
       </div>
     );
@@ -124,9 +114,9 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
     else if (mode === 'before') { t.a = Math.min(T, room.a); t.b = 0; }
     else { t.a = 0; t.b = Math.min(T, room.b); }
   });
-  const pair = tr.type === 'morph' ? pairOf(from, to, media) : null;
+  const pics = tr.type === 'morph' ? pictures(from, to, media) : null;
+  const P = pics && editing ? morphPair(rigIdOf(tp), pics[0], pics[1]) : null;
   const setParam = (k: string) => (v: unknown) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v as Prim }; }, merge(k));
-  const clamped = w && (Math.abs(w.a - tr.a) > 1e-3 || Math.abs(w.b - tr.b) > 1e-3);
   const pct = (x: number, len: number) => (len > 0 ? (x / len) * 100 : 0);
   // every cut of this track (a transition into each clip that has a clip right before it)
   const trackCuts = layers.filter((l) => l.track === to.track && prevClip(layers, l));
@@ -151,20 +141,15 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
             ))}
           </div>
           <div className="hint">{def.hint}.</div>
-          {tr.type === 'morph' && morphable(from, to, media) === false ? <NoMorph /> : null}
-          {tr.type === 'morph' && pair ? (
-            <button onClick={() => setEditing(true)} title="move the face landmarks of both pictures (bulk tools), paint what's hidden behind the face, preview live">
-              <L.ScanFace /> {tp.mesh === 'manual' ? 'Edit morph mesh…' : 'Edit morph points…'}
+          {tr.type === 'morph' && !pics ? <div className="hint warn">{NO_MORPH}</div> : null}
+          {tr.type === 'morph' && pics ? (
+            <button onClick={() => setEditing(true)} title="place the morph's points in both pictures, layers, textures, painting — with a live preview">
+              <L.Spline /> Edit morph…{editing && !P ? ' (loading)' : ''}
             </button>
           ) : null}
-          {editing && pair && tr.type === 'morph' ? (
-            tp.mesh === 'manual' ? (
-              <MeshEditor pair={pair} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
-                onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
-            ) : (
-              <FaceEditor pair={pair} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
-                onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
-            )
+          {editing && P ? (
+            <MorphEditor key={`${P.D.id}|${pics![0]}|${pics![1]}`} P={P} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
+              onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
           ) : null}
         </div>
       </div>
@@ -194,7 +179,6 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
             <button onClick={() => align('center')} title="half before, half after the cut"><L.AlignHorizontalJustifyCenter /> centred</button>
             <button onClick={() => align('after')} title="the whole transition after the cut (starts on the cut)"><L.AlignHorizontalJustifyStart /> starts at cut</button>
           </div>
-          {clamped ? <div className="hint warn">The clips are too short for all of it with their other transitions: it plays as {w!.a.toFixed(2)}s + {w!.b.toFixed(2)}s.</div> : null}
           <div className="hint">On the timeline: drag the band to move the cut, drag its ends to change each side (Shift = both sides at once, Alt = no snapping).</div>
         </div>
       </div>
@@ -234,7 +218,7 @@ export const TransSummary: React.FC<{ layer: Layer }> = ({ layer }) => {
       <>
         <label>{label}</label>
         <button className="linkbtn" onClick={() => store.set({ sel: { trans: cutOf.id } })} title="select the cut">
-          {t ? `${TRANSITIONS[t.type].name} · ${r3(t.a + t.b)}s` : 'cut — add a transition…'}
+          {t ? `${TRANSITIONS[t.type]?.name ?? t.type} · ${r3(t.a + t.b)}s` : 'cut — add a transition…'}
         </button>
       </>
     );

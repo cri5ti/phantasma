@@ -35,21 +35,23 @@ export const TRANSITIONS: Record<TransitionType, TransDef> = {
   morph: {
     type: 'morph',
     name: 'Morph',
-    hint: 'pictures of one face set (analyze/faces.py) warp into each other along their landmarks + optical flow; other clips cross fade',
+    hint: 'two pictures warp into each other along a mesh of points you place in both (morph editor); without points they cross-dissolve. Other clips cross fade',
     params: [
       { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth'], static: true, hint: 'easeInOut / smooth start and end the morph at rest (smooth = quintic, softest)' },
       { key: 'dissolve', label: 'Dissolve shaping', type: 'number', default: 1, min: 0, max: 1, step: 0.01, static: true, hint: '1 = the cross-dissolve eases in the middle of the morph, 0 = linear with the warp' },
-      { key: 'mesh', type: 'select', default: 'landmarks', options: ['landmarks', 'manual'], static: true, hint: 'landmarks = the face tracker\'s mesh (+ optical flow outside the face) · manual = only the points you place (point editor): layers, per-triangle texture source, optical flow inside each triangle' },
-      { key: 'body', label: 'Outside the face', type: 'select', default: 'flow', options: ['flow', 'pins', 'mesh'], static: true, hint: 'how hair, neck and background move: flow = optical flow · pins = optical flow corrected so the custom points (point editor) land where placed · mesh = only the custom mesh (no flow)' },
-      { key: 'layering', type: 'select', default: 'flat', options: ['flat', 'depth'], static: true, hint: 'flat = classic warp + dissolve · depth = the front of the face hides its far side and each spot comes from the picture that sees it (head turns; needs a face set with depth — rerun analyze/faces.py). Hidden / visible points can be painted in the point editor' },
+      { key: 'faces', label: 'Face tools', type: 'bool', default: false, static: true, hint: 'face tracking in the morph editor: suggested points on the features, snapping to them, textures by what each picture sees (tracked once per picture, cached)' },
+      { key: 'rig', label: 'Mesh', type: 'text', default: 'main', static: true, hint: 'the mesh this morph uses (morph/<name>.json): morphs naming the same mesh share their points per picture, so a picture keeps its points in every morph; another name = a separate mesh' },
     ],
   },
 };
 
 export const TRANSITION_TYPES = Object.keys(TRANSITIONS) as TransitionType[];
 
+/** a type this version knows (a project from elsewhere may name others: they play as cuts, never crash) */
+export const knownTrans = (t: unknown): t is TransitionType => typeof t === 'string' && Object.prototype.hasOwnProperty.call(TRANSITIONS, t);
+
 export function transDefaults(type: TransitionType): Record<string, Prim> {
-  return Object.fromEntries(TRANSITIONS[type].params.map((d) => [d.key, d.default]));
+  return Object.fromEntries((TRANSITIONS[type]?.params ?? []).map((d) => [d.key, d.default]));
 }
 
 /** a transition's settings with defaults filled in */
@@ -140,7 +142,7 @@ export function transWindows(layers: Layer[]): Map<string, TransWindow> {
   for (const to of layers) {
     const tr = to.trans;
     const from = links.get(to.id)?.prev;
-    if (!tr || !from) continue;
+    if (!tr || !from || !knownTrans(tr.type)) continue;
     const cut = to.start;
     const a = Math.max(0, tr.a) * fitScale(from, links);
     const b = Math.max(0, tr.b) * fitScale(to, links);
@@ -167,7 +169,7 @@ export function clipSpan(layers: Layer[], l: Layer): { start: number; end: numbe
 /** progress through a window at time t (0..1) */
 export const winProgress = (w: TransWindow, t: number) => (w.w1 > w.w0 ? Math.min(1, Math.max(0, (t - w.w0) / (w.w1 - w.w0))) : 1);
 
-// ---- converting a self-sequencing layer into clips + transitions --------------------------------------------------
+// ---- converting a self-sequencing layer (background fade) into clips + transitions --------------------------------------------------
 
 const rid = (p: string) => `${p}${Math.random().toString(36).slice(2, 8)}`;
 const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -207,33 +209,6 @@ export function sequenceClips(base: Pick<Layer, 'track' | 'blend' | 'color'> & {
     k++;
   }
   return out;
-}
-
-/** numbers of the face order param ("1,3,2"), 0-based; empty = all */
-export function faceOrder(order: unknown, n: number): number[] {
-  const o = String(order ?? '').split(/[\s,]+/).map((s) => parseInt(s, 10) - 1).filter((i) => i >= 0 && i < n);
-  return o.length ? o : Array.from({ length: n }, (_, i) => i);
-}
-
-/** face-morph params that only drive its own sequencing / face set (everything else carries over to the clips) */
-const SEQ_KEYS = new Set(['order', 'auto', 'hold', 'morph', 'pos', 'easing', 'dissolve', 'folder']);
-
-/**
- * A face-morph layer (auto sequence) → one image clip per hold (the set's pictures, as footage), Morph transitions in
- * between. `files` = the set's pictures (project paths) in set order; `mediaFor` finds their media ids.
- */
-export function faceMorphToClips(l: Layer, files: string[], mediaFor: (path: string) => string | undefined): Layer[] {
-  const p = l.params;
-  const order = faceOrder(p.order, files.length);
-  const items: SeqItem[] = order.map((i) => {
-    const params: ParamMap = { fit: 'cover' };
-    for (const [k, v] of Object.entries(p)) if (!SEQ_KEYS.has(k)) params[k] = v;
-    const media = mediaFor(files[i]);
-    return { params, media, name: media ?? files[i].split('/').pop()!.replace(/\.[^.]+$/, '') };
-  });
-  const easing = typeof p.easing === 'string' ? p.easing : 'easeInOut';
-  return sequenceClips({ kind: 'image', track: l.track, blend: l.blend, color: l.color }, items, l.start, l.end, num(p.hold, 1.5), num(p.morph, 3),
-    { type: 'morph', params: { easing, dissolve: num(p.dissolve, 1) } });
 }
 
 /**

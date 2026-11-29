@@ -20,7 +20,7 @@ function defaultSpan(): [number, number] {
 /** on the targeted / selected clip's track when it has room there, else on a new track above it */
 const insert = (l: Layer) => placeClip(l);
 
-function useClickOutside(open: boolean, close: () => void) {
+export function useClickOutside(open: boolean, close: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;

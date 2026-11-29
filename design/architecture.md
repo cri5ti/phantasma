@@ -6,7 +6,7 @@ composition renders it. Everything the app knows about a project is plain JSON o
 This document is the map: what the parts are, how they talk, and the rules to follow when changing them.
 Feature specs live next to it (`lyrics.md`); user-facing usage is in the root `README.md`.
 
-## 1. The four stages
+## 1. The stages
 
 The editor has a top-bar **mode** (`Mode` in `src/editor/store.ts`). Each stage is a screen over the same project.
 
@@ -14,7 +14,8 @@ The editor has a top-bar **mode** (`Mode` in `src/editor/store.ts`). Each stage 
 |---|---|---|
 | `lyrics` | Write and measure lyrics before (or after) the song exists; block out structure; AI chat | `src/editor/lyrics/*`, `src/core/{sheet,lyricMetrics,phonetics}.ts`, `server/sheetApi.ts` |
 | `daw` | The song as stems: tracks cut into blocks at silences, tempo grid, block editing, mixer, per-track effects (Web Audio) | `src/editor/daw/*`, `src/core/daw.ts`, `/api/daw/files` (`vite.config.ts`) |
-| `story` | Storyboard: brief, AI shot list, stock footage search, idea board | `src/editor/{StoryPanel,Board,StoryOverlay,storyActions}.ts*`, `src/core/storyboard.ts`, `server/{ai,storyApi,stock}.ts` |
+| `plan` | Idea boards (multiple), image paste into `ideas/`, inline `#tags`, references → shot prompts, blocking timeline | `src/editor/plan/*`, `src/core/plan.ts`, `server/planApi.ts`, `design/plan.md` |
+| `story` | Storyboard: brief, AI shot list, stock footage search, idea board (the Plan stage's default board) | `src/editor/{StoryPanel,Board,StoryOverlay,storyActions}.ts*`, `src/core/storyboard.ts`, `server/{ai,storyApi,stock}.ts` |
 | `edit` | Track timeline + Media panel: clips (footage, generators, compositions), masks, keyframes, audio modulation | `src/editor/{App,Timeline,MediaPanel,Inspector,tracks,dopesheet}.ts*`, `src/core/{timeline,params,tempo}.ts`, `src/comp/*`, `src/gen/*` |
 | `find` / `render` | Footage browser, render queue | `FindScreen.tsx`, `RenderScreen.tsx`, `scripts/render.mjs` |
 
@@ -31,6 +32,7 @@ npm run edit -- <projectDir>          scripts/edit.mjs
        └─ "phantasma-api" middleware (/api/*)
             ├─ project file read/write, backups, scenes, media, render jobs     (vite.config.ts)
             └─ server/storyApi.ts  →  /api/story  /api/stock  /api/ai  /api/media
+                 ├─ server/planApi.ts    /api/plan/*    image upload into <project>/ideas/
                  ├─ server/lyrics.ts     /api/lyrics/*  transcribe · separate · refine (jobs)
                  └─ server/sheetApi.ts   /api/sheet/*   versions (parent-linked graph) · idea-board card generation · chat tool loop · meaning analysis · cmudict
 
@@ -39,8 +41,9 @@ npm run analyze / media               scripts/analyze.mjs, scripts/media.mjs (+ 
 ```
 
 There is **no separate backend process**: the API is Vite middleware, so editing `server/*.ts` needs the editor
-restarted; editing `src/**` hot-reloads. Python is used only for audio analysis, forced alignment and optical-flow
-tools (`analyze/`). Node 22, ffmpeg on PATH.
+restarted; editing `src/**` hot-reloads. Python is used only for audio analysis, forced alignment, optical-flow and
+morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/segworker.py` is a long-running child of the editor). Node
+22, ffmpeg on PATH.
 
 ## 3. Project folder (the source of truth)
 
@@ -50,6 +53,9 @@ tools (`analyze/`). Node 22, ffmpeg on PATH.
   stems/                       one audio file per instrument (DAW stage tracks; read-only, blocks only reference them)
   footage/                     media (default media folder; more in project.mediaFolders). Stock downloads land in
                                footage/stock/ (or an existing stock/) with credits.json
+  ideas/                       raw images pasted/dropped on Plan boards (user content, commit-worthy)
+  morph/<mesh>.json            morph meshes + morph/<mesh>/<layer>/ their layer files: own pixels, painted masks,
+                               refined cuts (user content; design/morph.md)
   scenes/*.frag                per-project GLSL scene layers
   mv.project.json             the Project (see §4). Written by the editor, atomic rename, rolling backups
   lyrics/versions/<id>.json    saved sheet versions (user content: commit-worthy, NOT regenerable)
@@ -151,4 +157,5 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 | History (actions, snapshots, scopes) | `design/history.md` — `src/core/history.ts`, `src/editor/history/*`, `store.edit` (the action log), `server/historyApi.ts` |
 | Tooltips | `src/editor/Tooltip.tsx`: `TooltipHost` upgrades every `title` (convention: `short text (Key) — detail`); `tip(text, detail, keys)` for explicit ones |
 | DAW stage (stems, blocks, mixer, fx) | `src/core/daw.ts` (pure: silence → blocks, tempo estimate, split/carve, grid + snap, fx defaults), `src/editor/daw/engine.ts` (decode, peaks, strips, scheduling), `effects.ts` (Web Audio graphs, any `BaseAudioContext`), `state.ts` (UI state + session edits), `Arrange.tsx` (canvas + hit-testing), `Fx.tsx` |
+| Morph transitions (layers, mattes, occlusion) | `design/morph.md` — `src/gen/morph.ts` (model + WebGL render), `morphMask.ts` (masks → baked layer textures), `morphOps.ts` (editor ops), `src/editor/MorphEditor.tsx`, `server/morphApi.ts`, `analyze/{pairflow,segworker,maps,faces}.py` |
 | Media panel / media folders | `src/editor/MediaPanel.tsx`, `scripts/lib.mjs` (`mediaFolders`, mirrored in `server/mediaFolders.ts`) |

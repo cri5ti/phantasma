@@ -8,7 +8,7 @@ import { changedKeys, entityDiff, type DiffLine } from '../../core/history';
 import { feedsVideo } from '../../core/daw';
 import { sheetDuration, sheetToText } from '../../core/sheet';
 import { emptyStoryboard } from '../../core/storyboard';
-import type { DawSession, DawTrack, Layer, LyricSheet, Project } from '../../core/types';
+import type { BoardItem, DawSession, DawTrack, Layer, LyricSheet, Project } from '../../core/types';
 
 export interface SnapRef { id: string; name: string }
 
@@ -231,7 +231,42 @@ const dawScope: Scope<DawSession> = {
 
 // ---- the rest (labels only) -----------------------------------------------------------------------------
 
-const storyScope: Scope = { id: 'story', label: 'Storyboard', keys: ['storyboard'], describe: () => 'Storyboard' };
+/** what changed between two versions of a board's cards, as an action label */
+function cardsVerb(a: BoardItem[], b: BoardItem[]): string | null {
+  if (a === b) return null;
+  const A = new Map(a.map((c) => [c.id, c])), B = new Map(b.map((c) => [c.id, c]));
+  const added = b.filter((c) => !A.has(c.id)), gone = a.filter((c) => !B.has(c.id));
+  const n = (k: number, w = 'card') => `${k} ${w}${k === 1 ? '' : 's'}`;
+  if (added.length && !gone.length) return `Add ${n(added.length)}`;
+  if (gone.length && !added.length) return `Delete ${n(gone.length)}`;
+  if (added.length || gone.length) return `Rework ${n(added.length + gone.length)}`;
+  const ch = b.filter((c) => A.get(c.id) !== c);
+  if (!ch.length) return 'Reorder cards';
+  const keys = new Set(ch.flatMap((c) => changedKeys(A.get(c.id)!, c)));
+  if ([...keys].every((k) => k === 'x' || k === 'y')) return `Move ${n(ch.length)}`;
+  if (keys.size === 1 && keys.has('slot')) return ch.every((c) => !c.slot) ? 'Unplace from the timeline' : 'Block on the timeline';
+  if (keys.size === 1 && keys.has('w')) return 'Resize card';
+  if (keys.size === 1 && keys.has('tags')) return `Tag ${n(ch.length)}`;
+  if (keys.size === 1 && keys.has('text')) return 'Edit card';
+  return `Edit ${n(ch.length)}`;
+}
+
+const planScope: Scope = {
+  id: 'plan', label: 'Plan', keys: ['plan'],
+  describe(a, b) {
+    const A = a.plan?.boards ?? [], B = b.plan?.boards ?? [];
+    const ad = B.filter((x) => !A.some((y) => y.id === x.id)), rm = A.filter((x) => !B.some((y) => y.id === x.id));
+    if (ad.length) return `New board ${q(ad[0].name)}`;
+    if (rm.length) return `Delete board ${q(rm[0].name)}`;
+    for (const x of B) { const y = A.find((z) => z.id === x.id); if (y && y.name !== x.name) return `Rename board ${q(x.name)}`; if (y && y.board !== x.board) return cardsVerb(y.board, x.board); }
+    if (a.plan?.mainName !== b.plan?.mainName) return 'Rename board';
+    return 'Reorder boards';
+  },
+};
+const storyScope: Scope = {
+  id: 'story', label: 'Storyboard', keys: ['storyboard'],
+  describe: (a, b) => (a.storyboard && b.storyboard && a.storyboard.shots === b.storyboard.shots && a.storyboard.brief === b.storyboard.brief ? cardsVerb(a.storyboard.board, b.storyboard.board) : null) ?? 'Storyboard',
+};
 const projectScope: Scope = {
   id: 'project', label: 'Project', keys: ['name', 'width', 'height', 'fps', 'duration', 'background', 'audio', 'mediaFolders', 'bases'],
   describe: (a, b) => {
@@ -243,7 +278,7 @@ const projectScope: Scope = {
 };
 
 /** in priority order: an edit touching several is labelled by the first */
-export const SCOPES: Scope[] = [sheetScope, dawScope, timelineScope, storyScope, projectScope];
+export const SCOPES: Scope[] = [sheetScope, dawScope, timelineScope, planScope, storyScope, projectScope];
 export const scopeById = (id: string) => SCOPES.find((s) => s.id === id);
 
 /** which scopes an edit touched and what to call it */

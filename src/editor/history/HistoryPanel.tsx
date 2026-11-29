@@ -28,7 +28,7 @@ export interface ScopeUi {
 const UIS = new Map<string, ScopeUi>();
 export const registerScopeUi = (scope: string, ui: ScopeUi) => void UIS.set(scope, ui);
 
-export const SCOPE_COLORS: Record<string, string> = { sheet: '#ff6b9a', daw: '#ffb547', timeline: '#5b8cff', story: '#3ddc97', project: '#8a90a0' };
+export const SCOPE_COLORS: Record<string, string> = { sheet: '#ff6b9a', daw: '#ffb547', timeline: '#5b8cff', story: '#3ddc97', plan: '#c9a3ff', project: '#8a90a0' };
 const LANE_COLORS = ['#5b8cff', '#ff6b9a', '#3ddc97', '#ffc14d', '#b48cff', '#4dd4ff', '#ff8a4d', '#9be15d'];
 const WC = 'wc';
 const ROW = 54, LW = 16, PAD = 12, R = 5;

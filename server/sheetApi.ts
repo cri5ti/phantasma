@@ -669,8 +669,9 @@ async function generateCards(input: GenIn, ai: AiLog): Promise<GenCard[]> {
 const BOARD_SYSTEM = `You fill the idea board of a songwriter / music-video maker. Cards are short, specific and usable while working — not essays.
 Kinds: idea (a visual motif, shot, hook, image or twist), theme (what it is about, emotional arc, motif), style (genre, voice,
 instruments, production — written so it can be pasted as a music generator's style prompt), reference (songs, films, books to borrow
-a specific thing from), lyric (candidate lines), question (an open choice with its tradeoff). Use the kind of the type you are
-asked for. Titles are short and unique; other cards cross-reference them with [[title]] in the text. "links" lists titles of
+a specific thing from), lyric (candidate lines), question (an open choice with its tradeoff), character / location (a fixed,
+repeatable visual description for AI image/video models), shot (one clip: the action in concrete sentences, camera in "Camera: …").
+Use the kind of the type you are asked for. Titles are short and unique; other cards cross-reference them with [[title]] in the text. "links" lists titles of
 existing cards (or of other cards you write now) that this builds on or contrasts with. Tags are lowercase single words. Offer
 genuinely different directions, safe and bold; when the user gives a direction, go deep on it. Do not write full lyrics unless the
 type is lyric lines.`;

@@ -11,6 +11,7 @@ import { loadEnv } from './env';
 import { lyricsApi } from './lyrics';
 import { sheetApi } from './sheetApi';
 import { historyApi } from './historyApi';
+import { planApi } from './planApi';
 import { Downloader, initSearchCache, providerStatus, RateLimitError, search } from './stock';
 import type { StockProvider } from '../src/core/types';
 
@@ -52,6 +53,7 @@ export function storyApi(root: string, project: string) {
   initSearchCache(path.join(project, '_phantasma', 'stock-cache.json'));
   const lyrics = lyricsApi(root, project, ai);
   const hist = historyApi(project);
+  const plan = planApi(project);
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
   const pcache = previewCacheApi(root, project);
@@ -61,6 +63,7 @@ export function storyApi(root: string, project: string) {
     if (p.startsWith('/api/lyrics/')) return lyrics(req, res, url, body, send);
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
     if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
+    if (p.startsWith('/api/plan/')) return plan(req, res, url, body, send);
     if (p.startsWith('/api/sheet/')) return sheet(req, res, url, body, send);
     if (p.startsWith('/api/history/')) return hist.handler(req, res, url, body, send);
     if (p === '/api/media/stale') {

@@ -4,7 +4,7 @@ import {
   staticFile, useCurrentFrame, useVideoConfig,
 } from 'remotion';
 import { faceRefs } from '../gen/faces';
-import { drawFacePair, faceDirsOf, faceMorphDirs, facePair, faceSize, preloadFaceSets, type FacePair } from '../gen/facemorph';
+import { drawMorph, morphPair, preloadMorphs, rigIdOf, type MorphPair } from '../gen/morph';
 import { bgRefs } from '../gen/bgfade';
 import { assetsVersion, configureAssets, onAssets, preloadImages } from '../gen/assets';
 import { preloadScenes, watchScenes } from '../gen/scene';
@@ -134,19 +134,19 @@ function useGenAssets(project: Project, asset: (p: string) => string, media: Map
   const ver = useSyncExternalStore(onAssets, assetsVersion);
   const uses = useMemo(
     () => allLayers(project).flatMap((l) => [{ gen: l.gen, params: l.params as Record<string, unknown> }, ...l.masks.map((m) => ({ gen: m.gen, params: m.params as Record<string, unknown> }))])
-      .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen === 'facemorph' || u.gen === 'bgfade' || u.gen?.startsWith('scene:') || isRigId(u.gen)),
+      .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen === 'bgfade' || u.gen?.startsWith('scene:') || isRigId(u.gen)),
     [project.layers, project.comps],
   );
-  // pictures on either side of a Morph transition: their folders may hold a face set (loaded before the first frame)
-  const morphDirs = useMemo(() => faceDirsOf([project, ...(project.comps ?? [])].flatMap((c) => [...transWindows(c.layers).values()]
-    .filter((w) => w.tr.type === 'morph').flatMap((w) => [w.from, w.to]).flatMap((l) => (l.kind === 'image' && l.media && media.get(l.media) ? [media.get(l.media)!.src] : [])))),
+  // Morph transitions between two pictures: their mesh, pictures, flow and layer pixels (loaded before the first frame)
+  const morphs = useMemo(() => [project, ...(project.comps ?? [])].flatMap((c) => [...transWindows(c.layers).values()]
+    .filter((w) => w.tr.type === 'morph').flatMap((w) => { const s = picturesOf(w.from, w.to, media); return s ? [{ rig: rigIdOf(transParams(w.tr)), a: s[0], b: s[1] }] : []; })),
   [project.layers, project.comps, media]);
-  const key = JSON.stringify(morphDirs) + JSON.stringify(uses.map((u) => [u.gen, u.gen === 'image' || u.gen === 'mesh' ? u.params.src : u.gen === 'faces' || u.gen === 'facemorph' ? [u.params.folder, u.params.count] : u.gen === 'bgfade' ? u.params.images : Object.entries(u.params).filter(([k]) => k.startsWith('tex_'))]));
+  const key = JSON.stringify(morphs) + JSON.stringify(uses.map((u) => [u.gen, u.gen === 'image' || u.gen === 'mesh' ? u.params.src : u.gen === 'faces' ? [u.params.folder, u.params.count] : u.gen === 'bgfade' ? u.params.images : Object.entries(u.params).filter(([k]) => k.startsWith('tex_'))]));
   const rendering = getRemotionEnvironment().isRendering;
   useLayoutEffect(() => {
-    if (!uses.length && !morphDirs.length) return;
+    if (!uses.length && !morphs.length) return;
     const h = delayRender(`Loading scenes / images`);
-    Promise.all([preloadScenes(uses), preloadRigs(uses), preloadFaceSets(faceMorphDirs(uses as { gen: string; params: Record<string, unknown> }[])).then(() => preloadFaceSets(morphDirs, true)).then(() => []), preloadImages([...uses.filter((u) => u.gen === 'image' || u.gen === 'mesh').map((u) => String(u.params.src ?? '')).filter((r) => !r.startsWith('layer:')), ...uses.filter((u) => u.gen === 'faces').flatMap((u) => faceRefs(u.params)), ...uses.filter((u) => u.gen === 'bgfade').flatMap((u) => bgRefs(u.params))])])
+    Promise.all([preloadScenes(uses), preloadRigs(uses), preloadMorphs(morphs).then(() => []), preloadImages([...uses.filter((u) => u.gen === 'image' || u.gen === 'mesh').map((u) => String(u.params.src ?? '')).filter((r) => !r.startsWith('layer:')), ...uses.filter((u) => u.gen === 'faces').flatMap((u) => faceRefs(u.params)), ...uses.filter((u) => u.gen === 'bgfade').flatMap((u) => bgRefs(u.params))])])
       .then(([sceneProblems, rigProblems]) => {
         const problems = [...sceneProblems, ...rigProblems];
         // the editor shows scene errors on the layer; a final render must not silently drop a layer
@@ -214,11 +214,16 @@ interface StackOpts {
   fontVer: number;
 }
 
-/** two image clips whose pictures sit in one face set can morph; anything else cross fades */
-function morphPair(a: Layer, b: Layer, media: Map<string, MediaItem>): FacePair | null | undefined {
+/** the pictures of two image clips (a morph needs two pictures; anything else cross fades) */
+function picturesOf(a: Layer, b: Layer, media: Map<string, MediaItem>): [string, string] | null {
   if (a.kind !== 'image' || b.kind !== 'image' || !a.media || !b.media) return null;
   const ma = media.get(a.media), mb = media.get(b.media);
-  return ma && mb ? facePair(ma.src, mb.src) : null;
+  return ma && mb ? [ma.src, mb.src] : null;
+}
+/** the morph between two clips, once its mesh and pictures are loaded (until then they cross fade) */
+function clipMorph(a: Layer, b: Layer, tp: Record<string, unknown>, media: Map<string, MediaItem>): MorphPair | null {
+  const s = picturesOf(a, b, media);
+  return s ? morphPair(rigIdOf(tp), s[0], s[1]) : null;
 }
 
 /**
@@ -241,7 +246,7 @@ const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: 
         const tin = wins.get(l.id);
         if (tin && t >= tin.w0 && t < tin.w1) {
           const x = winProgress(tin, t), tp = transParams(tin.tr);
-          const pair = tin.tr.type === 'morph' && shown.has(tin.from.id) ? morphPair(tin.from, l, env.media) : null;
+          const pair = tin.tr.type === 'morph' && shown.has(tin.from.id) ? clipMorph(tin.from, l, tp, env.media) : null;
           // the incoming clip draws the in-between of both; its own picture waits underneath, invisible
           if (pair) { morph = { from: tin.from, pair, x, tp }; tmul = 0; }
           else tmul *= shape(tp.curve ?? tp.easing, x);
@@ -249,7 +254,7 @@ const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: 
         const tout = transOut(c.layers, l);
         if (tout && t >= tout.w0 && t < tout.w1) {
           const x = winProgress(tout, t), tp = transParams(tout.tr);
-          if (tout.tr.type === 'morph' && shown.has(tout.to.id) && morphPair(l, tout.to, env.media)) tmul = 0; // drawn by the incoming clip
+          if (tout.tr.type === 'morph' && shown.has(tout.to.id) && clipMorph(l, tout.to, tp, env.media)) tmul = 0; // drawn by the incoming clip
           else if (tp.fadeOut === true) tmul *= 1 - shape(tp.curve ?? tp.easing, x);
         }
         // generators and compositions draw from env.t; footage plays in a Sequence placed on the enclosing timeline
@@ -491,10 +496,10 @@ const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, usePr
 };
 
 
-interface MorphInfo { from: Layer; pair: FacePair; x: number; tp: Record<string, unknown> }
+interface MorphInfo { from: Layer; pair: MorphPair; x: number; tp: Record<string, unknown> }
 
 /**
- * A Morph transition between two face-set pictures, drawn in the incoming clip's slot with its look (opacity, blend,
+ * A Morph transition between two pictures, drawn in the incoming clip's slot with its look (opacity, blend,
  * colour, masks, 3D turn). Each picture is placed exactly like its image clip shows it (fit, focus, flip, offset /
  * rotation / scale) and the warp glides from the outgoing clip's placement to the incoming one's, so the hand-off at
  * both ends of the window is seamless.
@@ -515,10 +520,9 @@ const MorphLayer: React.FC<LayerProps & { m: MorphInfo }> = ({ layer, below, env
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, cw, ch);
-    const { w, h } = faceSize(m.pair.S);
     const W = env.W, H = env.H;
     // source px → canvas px, as the image clip's CSS places the picture: 2D transform about the centre, flip, object-fit
-    const place = (l: Layer) => {
+    const place = (l: Layer, { w, h }: { w: number; h: number }) => {
       const e = evalCtx(env, l);
       const cc = evalParams(l.params, COMMON_PARAMS, e);
       const mm = evalParams(l.params, MEDIA_PARAMS, e);
@@ -527,7 +531,7 @@ const MorphLayer: React.FC<LayerProps & { m: MorphInfo }> = ({ layer, below, env
       if (mm.flipX) M = M.translate(W / 2, 0).scale(-1, 1).translate(-W / 2, 0);
       return M.translate(r.x, r.y).scale(r.w / w, r.h / h);
     };
-    drawFacePair(ctx, m.pair, m.x, m.tp, place(m.from), place(layer));
+    drawMorph(ctx, m.pair, m.x, m.tp, place(m.from, m.pair.pics[0]), place(layer, m.pair.pics[1]));
     const mask = buildMask(layer, below, env, maskScale);
     if (mask) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);

@@ -46,7 +46,7 @@ function parseHash(h: string): { p?: string; v: ViewState } {
   return {
     p: q.get('p') ?? undefined,
     v: {
-      mode: q.get('m') === 'story' || q.get('m') === 'edit' || q.get('m') === 'daw' ? (q.get('m') as Mode) : undefined,
+      mode: q.get('m') === 'story' || q.get('m') === 'edit' || q.get('m') === 'daw' || q.get('m') === 'plan' ? (q.get('m') as Mode) : undefined,
       tab: TABS.includes(q.get('tab') as SideTab) ? (q.get('tab') as SideTab) : undefined,
       t: num(q.get('t')),
       z: num(q.get('z')),

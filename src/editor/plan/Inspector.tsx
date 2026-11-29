@@ -1,0 +1,171 @@
+// Plan inspector: the selected card in full — a roomy text editor (paste images, #tags), links, and for shots the
+// prompt for the video model (composed from the shot + the characters, locations and styles it links to) with its
+// reference images, timing and a one-click copy.
+import * as L from 'lucide-react';
+import React, { useMemo } from 'react';
+import { cardLabel, outgoing } from '../../core/lyricBoard';
+import { refTarget, boardCards, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, defaultDur, fmt, imageUrl, inlineTags, promptPack, slotted } from '../../core/plan';
+import type { BoardItem } from '../../core/types';
+import { useStore } from '../store';
+import { Img, TextEditor } from './Card';
+import { editBoard } from './actions';
+import { pl, usePlan } from './state';
+
+const NO_ITEMS: BoardItem[] = [];
+
+export const PlanInspector: React.FC<{ boardId: string }> = ({ boardId }) => {
+  const cards = useStore((s) => boardCards(s.project, boardId) ?? NO_ITEMS);
+  const sel = usePlan((s) => s.sel);
+  const picked = cards.filter((c) => sel.includes(c.id));
+  if (picked.length === 1 && picked[0].kind === 'ref') return <RefPanel b={picked[0]} boardId={boardId} />;
+  if (picked.length === 1 && picked[0].kind === 'group') return <GroupPanel b={picked[0]} cards={cards} boardId={boardId} />;
+  if (picked.length === 1) return <CardPanel b={picked[0]} cards={cards} boardId={boardId} />;
+  return <Overview cards={cards} picked={picked} />;
+};
+
+const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[] }> = ({ cards, picked }) => {
+  const real = cards.filter((c) => c.kind !== 'group' && c.kind !== 'ref');
+  const blocked = slotted(real);
+  const tags = useMemo(() => {
+    const m = new Map<string, number>();
+    real.forEach((c) => cardTags(c).forEach((t) => m.set(t, (m.get(t) ?? 0) + 1)));
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24);
+  }, [cards]);
+  return (
+    <div className="plan-insp">
+      <div className="pi-h"><b>{picked.length > 1 ? `${picked.length} cards selected` : 'Board'}</b></div>
+      <div className="pi-body">
+        <div>{real.length} card{real.length === 1 ? '' : 's'} · {blocked.length} on the timeline</div>
+        {tags.length ? <div className="pi-counts">{tags.map(([t, n]) => <span key={t} className={`chip ${pl.get().tags.includes(t) ? 'on' : ''}`} onClick={() => { const f = pl.get().tags; pl.set({ tags: f.includes(t) ? f.filter((x) => x !== t) : [...f, t] }); }}>#{t} <i>{n}</i></span>)}</div> : null}
+        {blocked.length ? (
+          <div className="pi-prep">
+            <b>Prompts</b>
+            <div>every blocked card's prompt, timing and reference images, in time order</div>
+            <button onClick={() => void navigator.clipboard.writeText(promptPack(blocked, cards)).then(() => pl.toast('copied the prompt pack'))}><L.ClipboardCopy /> Copy prompt pack</button>
+          </div>
+        ) : null}
+        <div className="pi-tips dim">
+          <p><b>Cards and tags:</b> double-click the canvas for a card, paste text or images, type <code>#tags</code> in the text and filter by them on the left.</p>
+          <p><b>Links:</b> link a card to the cards it builds on (right-click → Link, or type <code>[[Name]]</code>) — their text and pictures are folded into its prompt, so a described character or place stays the same in every shot.</p>
+          <p><b>Plan ahead:</b> select cards, hover the timeline below and click where they go (or press its + button), then send them to the Storyboard.</p>
+          <p><b>Copy / paste:</b> pasting cards asks: a copy, a reference (a numbered dot; right-click → show as card to edit the original from there) or a link (to the selected cards).</p>
+          <p><b>Tidy up:</b> right-click cards to group, combine, link, tag or send them to another board.</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const RefPanel: React.FC<{ b: BoardItem; boardId: string }> = ({ b, boardId }) => {
+  const t = useStore((s) => refTarget(s.project, b.ref));
+  const view = b.refView ?? 'index';
+  return (
+    <div className="plan-insp">
+      <div className="pi-h"><b className="grow">Reference</b></div>
+      <div className="pi-body">
+        <div>{t ? <>stands for “{cardLabel(t.card)}”</> : <span className="warn">the card it pointed to is gone</span>}</div>
+        <div className="pi-row"><label>show as</label>
+          {(['index', 'card'] as const).map((v) => <button key={v} className={view === v ? 'on' : ''} onClick={() => editBoard(boardId, (d) => { const x = d.board.find((y) => y.id === b.id); if (x) x.refView = v; })}>{v === 'index' ? 'Index' : 'Card'}</button>)}
+          {b.ref ? <button onClick={() => { if (b.ref!.board !== boardId) pl.open(b.ref!.board); pl.set({ focus: { id: b.ref!.id, n: Date.now() } }); }}>go to the source</button> : null}
+        </div>
+        <div className="dim">A reference shows another card here. As a card it is still editable — what you type goes to the source, so every reference updates.</div>
+      </div>
+    </div>
+  );
+};
+
+const GroupPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }> = ({ b, boardId }) => {
+  const edit = (fn: (x: BoardItem) => void) => editBoard(boardId, (d) => { const x = d.board.find((y) => y.id === b.id); if (x) fn(x); });
+  return (
+    <div className="plan-insp">
+      <div className="pi-h"><span className="kind">Group</span><b className="grow">{b.title || 'unlabelled'}</b></div>
+      <div className="pi-body" key={b.id}>
+        <input className="pi-title" placeholder="label (optional)" defaultValue={b.title ?? ''} onBlur={(e) => edit((x) => { x.title = e.target.value.trim() || undefined; })} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+        <div className="pi-row"><label>layout</label>
+          {GROUP_LAYOUTS.map((l) => <button key={l.id} className={(b.layout ?? 'v') === l.id ? 'on' : ''} onClick={() => edit((x) => { x.layout = l.id; if (l.id === 'wrap' && !x.w) x.w = GROUP_W; })}>{l.label}</button>)}
+        </div>
+        {(b.layout ?? 'v') === 'wrap' ? <div className="pi-row"><label>width</label><input type="number" min={240} step={20} value={b.w ?? GROUP_W} onChange={(e) => edit((x) => { x.w = Math.max(240, Number(e.target.value) || GROUP_W); })} onKeyDown={(e) => e.stopPropagation()} /></div> : null}
+        <div className="dim">{b.members?.length ?? 0} card(s). Drag cards in or out; vertical and horizontal groups size themselves to their cards, wrap uses its width.</div>
+      </div>
+    </div>
+  );
+};
+
+const CardPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }> = ({ b, cards, boardId }) => {
+  const edit = (fn: (x: BoardItem) => void, merge?: string) => editBoard(boardId, (d) => { const x = d.board.find((y) => y.id === b.id); if (x) fn(x); }, merge);
+  const links = outgoing(b, cards).map((id) => cards.find((c) => c.id === id)!).filter(Boolean);
+  const usedBy = cards.filter((c) => c.id !== b.id && outgoing(c, cards).includes(b.id));
+  const comp = useMemo(() => composePrompt(b, cards), [b, cards]);
+  const allTags = useMemo(() => [...new Set(cards.flatMap(cardTags))], [cards]);
+  const explicit = b.links ?? [];
+  const prompt = b.prompt ?? comp.prompt;
+  const candidates = cards.filter((c) => c.id !== b.id && !explicit.includes(c.id) && c.kind !== 'group');
+  const reveal = (id: string) => pl.set({ sel: [id], focus: { id, n: Date.now() } });
+  return (
+    <div className="plan-insp">
+      <div className="pi-h"><b className="grow">{cardLabel(b)}</b></div>
+      <div className="pi-body" key={b.id}>
+        {b.image ? <Img className="pi-img" src={imageUrl(b.image)} title={b.image} /> : null}
+        <TextEditor value={b.text ?? ''} tags={allTags} rows={6} className="pi-text"
+          placeholder="Write. Paste images, type #tags, link cards with [[first words]]."
+          onCommit={(v) => edit((x) => { x.text = v; })} />
+        <div className="pi-row">
+          <label>tags</label>
+          <input defaultValue={b.tags.join(', ')} key={b.tags.join(',')} placeholder="comma separated" onBlur={(e) => edit((x) => { x.tags = e.target.value.split(',').map((t) => t.trim().replace(/^#/, '').toLowerCase()).filter(Boolean); })} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+        </div>
+        {inlineTags(b.text).length ? <div className="pi-row"><label /><div className="pi-chips">{inlineTags(b.text).map((t) => <span key={t} className="chip" title="written in the text">#{t}</span>)}</div></div> : null}
+
+        <div className="pi-sec">Links</div>
+        <div className="pi-chips">
+          {links.map((c) => (
+            <span key={c.id} className="chip link" onClick={() => reveal(c.id)} title="show on the board">
+              {cardLabel(c)}{explicit.includes(c.id) ? <L.X onClick={(e) => { e.stopPropagation(); edit((x) => { x.links = (x.links ?? []).filter((l) => l !== c.id); }); }} /> : null}
+            </span>
+          ))}
+          <select value="" onChange={(e) => { const id = e.target.value; if (id) edit((x) => { x.links = [...new Set([...(x.links ?? []), id])]; }); }}>
+            <option value="">+ link to…</option>
+            {candidates.slice(0, 200).map((c) => <option key={c.id} value={c.id}>{cardLabel(c)}</option>)}
+          </select>
+        </div>
+        {usedBy.length ? (
+          <>
+            <div className="pi-sec">Used by</div>
+            <div className="pi-chips">{usedBy.map((c) => <span key={c.id} className="chip link" onClick={() => reveal(c.id)}>{cardLabel(c)}</span>)}</div>
+          </>
+        ) : null}
+
+        {(
+          <>
+            <div className="pi-sec">Timing &amp; prompt</div>
+            <div className="pi-row"><label>camera</label><input defaultValue={b.camera ?? ''} key={b.camera ?? ''} placeholder="lens, movement, framing — e.g. slow dolly in, 35 mm" onBlur={(e) => edit((x) => { x.camera = e.target.value.trim() || undefined; })} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} /></div>
+            <div className="pi-row">
+              <label>timing</label>
+              {b.slot ? (
+                <>
+                  <input type="number" step={0.1} min={0} value={+b.slot.start.toFixed(2)} onChange={(e) => edit((x) => { if (x.slot) x.slot.start = Math.max(0, Number(e.target.value) || 0); }, `slot-${b.id}`)} onKeyDown={(e) => e.stopPropagation()} title="start (s)" />
+                  <span className="dim">→</span>
+                  <input type="number" step={0.1} min={0.2} value={+b.slot.dur.toFixed(2)} onChange={(e) => edit((x) => { if (x.slot) x.slot.dur = Math.max(0.2, Number(e.target.value) || 1); }, `slot-${b.id}`)} onKeyDown={(e) => e.stopPropagation()} title="length (s)" />
+                  <span className="dim">s · {fmt(b.slot.start)}–{fmt(b.slot.start + b.slot.dur)}</span>
+                  <button onClick={() => edit((x) => { delete x.slot; })}>unplace</button>
+                </>
+              ) : <button onClick={() => { pl.set({ timeline: true }); edit((x) => { const end = Math.max(0, ...cards.filter((c) => c.slot).map((c) => c.slot!.start + c.slot!.dur)); x.slot = { start: end, dur: defaultDur(x), lane: 0 }; }); }}><L.CalendarPlus /> place after the last block</button>}
+            </div>
+            <div className="pi-sec">Prompt <span className="dim">for the video model — the text, camera and linked cards</span></div>
+            <TextEditor key={`${b.id}:${b.prompt ?? ''}:${comp.prompt}`} value={prompt} tags={[]} rows={7} className="pi-text" placeholder="the prompt is composed from this shot and the cards it links to"
+              onCommit={(v) => edit((x) => { x.prompt = v.trim() === comp.prompt.trim() || !v.trim() ? undefined : v; })} />
+            <div className="pi-row">
+              <button onClick={() => void navigator.clipboard.writeText(prompt).then(() => pl.toast('prompt copied'))} disabled={!prompt.trim()}><L.Copy /> Copy prompt</button>
+              {b.prompt !== undefined ? <button onClick={() => edit((x) => { delete x.prompt; })} title="forget the edits; compose it again from the shot and its links"><L.RotateCcw /> recompose</button> : <span className="dim">composed · edit to keep your wording</span>}
+            </div>
+            {comp.used.length ? <div className="dim pi-from">built from: {comp.used.map((c) => cardLabel(c)).join(' · ')}</div> : <div className="dim pi-from">link the cards it builds on (a character, a place, a look) to add their descriptions here.</div>}
+            <div className="pi-sec">Reference images <span className="dim">{comp.refs.length}</span></div>
+            <div className="pi-refs">
+              {comp.refs.length ? comp.refs.map((r) => <a key={r.src} href={imageUrl(r.src)} target="_blank" rel="noreferrer" title={`${r.src} — from ${r.from}`}><Img src={imageUrl(r.src)} loading="lazy" /><span>{r.from}</span></a>) : <span className="dim">paste images into this card or the cards it links to — they gather here, ready to attach to the model.</span>}
+            </div>
+          </>
+        )}
+        {b.source ? <div className="dim pi-from">AI · {b.source.model} · {b.source.at.slice(0, 16).replace('T', ' ')}{b.source.prompt ? ` · ${b.source.prompt}` : ''}</div> : null}
+      </div>
+    </div>
+  );
+};

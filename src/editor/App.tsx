@@ -7,6 +7,7 @@ import { cloneLayer } from '../core/project';
 import { containerOf } from '../core/timeline';
 import { Inspector } from './Inspector';
 import { Splitter, startDrag, usePersistedSize } from './Resizer';
+import { PlanScreen } from './plan/PlanScreen';
 import { withStreamed } from '../core/storyboard';
 import { checkNewFootage } from './storyActions';
 import { resumeFlowWatch } from './flowActions';
@@ -18,13 +19,15 @@ import { MediaPanel, type MediaMode } from './MediaPanel';
 import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, pruneGroups, selectedLayerIds, ungroup } from './groups';
 import { clipboardKind, copyClips, hasClips, pasteClips } from './clipClipboard';
+import { isTyping } from './feViews';
+import { clipboardMedia, pasteMediaFiles } from './pasteMedia';
 import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
 import { StoryOverlay } from './StoryOverlay';
 import { MeshOverlay } from './MeshOverlay';
 import { StoryPanel } from './StoryPanel';
 import { fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
 import { cur, deleteClips, editCur, exitComp, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
-import { Timeline } from './Timeline';
+import { Timeline, visibleClipIds } from './Timeline';
 import { useZoomPan } from './useZoomPan';
 import { LyricsScreen } from './lyrics/LyricsScreen';
 import { DawScreen } from './daw/DawScreen';
@@ -256,6 +259,8 @@ const TopBar: React.FC = () => {
       <div className="modes" title="Tab switches stage">
         <button className={mode === 'lyrics' ? 'on' : ''} onClick={() => store.set({ mode: 'lyrics' })} title="write the lyrics: structure, layers, AI, versions">Lyrics</button>
         <button className={mode === 'daw' ? 'on' : ''} onClick={() => store.set({ mode: 'daw' })} title="DAW: the song's stems as tracks — blocks, grid, mixer, effects">DAW</button>
+        <button className={mode === 'plan' ? 'on' : ''} onClick={() => store.set({ mode: 'plan' })} title="Plan: idea boards — references, characters, shots, prompts — and a blocking timeline">Plan</button>
+        <button className={mode === 'media' ? 'on' : ''} onClick={() => store.set({ mode: 'media' })} title="Media: the whole media browser, full page">Media</button>
         <button className={mode === 'story' ? 'on' : ''} onClick={() => store.set({ mode: 'story' })}>Storyboard</button>
         <button className={mode === 'edit' ? 'on' : ''} onClick={() => store.set({ mode: 'edit' })}>Edit</button>
         <button className={mode === 'find' ? 'on' : ''} onClick={() => openFind()} title="full-screen footage search (F)">Find footage</button>
@@ -290,8 +295,11 @@ const TopBar: React.FC = () => {
 export function openStageHistory() {
   const m = store.state.mode;
   if (m === 'lyrics') return lx.set({ panel: lx.get().panel === 'library' ? null : 'library' });
-  toggleHistory(m === 'daw' ? 'daw' : m === 'story' ? 'story' : 'timeline');
+  toggleHistory(m === 'daw' ? 'daw' : m === 'plan' ? 'plan' : m === 'story' ? 'story' : 'timeline');
 }
+
+/** put a note on the OS clipboard for an in-app copy (clips / keyframes live in memory) */
+const osNote = (what: string) => { navigator.clipboard?.writeText(`mvgen: ${what}`).catch(() => {}); };
 
 function useShortcuts() {
   useEffect(() => {
@@ -303,7 +311,17 @@ function useShortcuts() {
         return;
       }
       const s = store.state;
-      if (s.mode === 'lyrics' || s.mode === 'daw') return; // the lyrics and DAW stages own their keys
+      if (s.placing && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ placing: null }); return; } // cancel "place footage"
+      if (s.mode === 'lyrics' || s.mode === 'daw' || s.mode === 'media') return; // the lyrics and DAW stages own their keys
+      if (s.mode === 'plan') {
+        // the Plan stage: its canvas and timeline handle their own keys; only history is global
+        const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+        if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); store.doUndo(); }
+        else if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); store.doRedo(); }
+        else if (k === 'h' && !ctrl) openStageHistory();
+        else if (k === 'tab' && !ctrl) { e.preventDefault(); store.set({ mode: 'story' }); }
+        return;
+      }
       const fps = s.project.fps;
       const player = (window as any).__player as PlayerRef | undefined;
       const tempo = tempoNow();
@@ -315,16 +333,20 @@ function useShortcuts() {
       if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); store.doUndo(); return; }
       if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); store.doRedo(); return; }
       if (ctrl && k === 's') { e.preventDefault(); store.save(); return; }
+      if (ctrl && k === 'a' && !e.shiftKey && !e.altKey) {
+        // select every clip the timeline is showing
+        e.preventDefault();
+        const ids = visibleClipIds();
+        store.set({ sel: ids.length ? { layerId: ids[ids.length - 1], layerIds: ids } : {}, keySel: [] });
+        return;
+      }
       // keyframes: copy the dopesheet selection, paste at the playhead (onto the selected layer)
+      // (the OS clipboard gets a note too, so an older picture on it doesn't win the next Ctrl+V — see onPaste)
       if (ctrl && k === 'c' && !e.shiftKey && !window.getSelection()?.toString()) {
-        if (s.keySel.length) { e.preventDefault(); copyKeys(s.keySel); clipboardKind.last = 'keys'; return; }
-        if (selectedLayerIds().length && copyClips()) { e.preventDefault(); return; }
+        if (s.keySel.length) { e.preventDefault(); const n = copyKeys(s.keySel); clipboardKind.last = 'keys'; osNote(`${n} keyframe(s)`); return; }
+        if (selectedLayerIds().length) { const n = copyClips(); if (n) { e.preventDefault(); osNote(`${n} clip(s)`); return; } }
       }
-      if (ctrl && k === 'v' && !e.shiftKey) {
-        const wantClips = hasClips() && (clipboardKind.last === 'clips' || !hasClipKeys());
-        if (wantClips) { e.preventDefault(); pasteClips(store.time); return; }
-        if (hasClipKeys()) { e.preventDefault(); pasteKeys(store.time); return; }
-      }
+      // Ctrl+V: handled in onPaste (a picture / video on the OS clipboard becomes footage; else clips / keyframes)
       const lw = s.sel.lyric;
       if (lw && lw.word !== undefined && e.altKey && (k === 'arrowleft' || k === 'arrowright')) {
         // nudge the selected word 10 ms (Shift: 50 ms), kept between its neighbours
@@ -508,8 +530,21 @@ function useShortcuts() {
         store.set({ sel: {} });
       }
     };
+    const onPaste = (e: ClipboardEvent) => {
+      if ((window as any).__mvModalKeys || e.defaultPrevented || isTyping(e.target) || (e.target as HTMLElement)?.isContentEditable) return;
+      const s = store.state;
+      if (s.mode === 'lyrics' || s.mode === 'daw' || s.mode === 'plan' || document.querySelector('.fe-modal, .hist-host')) return;
+      // a picture / video from outside → new footage in a media folder, then "place it on the timeline"
+      const files = clipboardMedia(e.clipboardData);
+      if (files.length) { e.preventDefault(); void pasteMediaFiles(files); return; }
+      if (s.mode === 'media') return;
+      const wantClips = hasClips() && (clipboardKind.last === 'clips' || !hasClipKeys());
+      if (wantClips) { e.preventDefault(); pasteClips(store.time); return; }
+      if (hasClipKeys()) { e.preventDefault(); pasteKeys(store.time); }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('paste', onPaste);
+    return () => { window.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); };
   }, []);
 }
 
@@ -578,7 +613,7 @@ export const App: React.FC = () => {
   const setSide = mode === 'story' ? setSideStory : setSideEdit;
   const sideOff = useStore((s) => s.sideOff);
   // the Media panel sits left of the player on the edit stage
-  const withMedia = mode !== 'story' && mode !== 'lyrics' && mode !== 'daw';
+  const withMedia = mode !== 'story' && mode !== 'lyrics' && mode !== 'daw' && mode !== 'media';
   // Columns in plain pixels (the player takes the rest), so a splitter drag maps 1:1 to the pane. Each pane is
   // clamped so the player keeps STAGE_MIN; the stored sizes stay as dragged and come back when there's room.
   const winW = useWindowWidth();
@@ -625,6 +660,8 @@ export const App: React.FC = () => {
       {mode === 'render' ? <RenderScreen /> : null}
       {mode === 'lyrics' ? <LyricsScreen /> : null}
       {mode === 'daw' ? <DawScreen /> : null}
+      {mode === 'plan' ? <PlanScreen /> : null}
+      {mode === 'media' ? <div className="media-pane media-screen"><MediaPanel mode="full" setMode={(m) => { setMediaMode(m); store.set({ mode: 'edit' }); }} overlay /></div> : null}
       <HoverPeek />
       <TooltipHost />
       <HistoryHost />

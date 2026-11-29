@@ -1,0 +1,47 @@
+// Plan stage UI state: which board is open, the selection (shared by canvas, timeline and inspector), filters, panels.
+// A tiny external store (like lyrics/state.ts); board / panel choices persist per browser.
+import { useSyncExternalStore } from 'react';
+import { MAIN } from '../../core/plan';
+
+export interface PlanUI {
+  board: string;
+  sel: string[];
+  /** tag filter: cards must have all / any of these */
+  tags: string[];
+  any: boolean;
+  text: string;
+  side: boolean;
+  inspector: boolean;
+  timeline: boolean;
+  /** a card the canvas should scroll to / start editing */
+  focus: { id: string; edit?: boolean; n: number } | null;
+  toast: string | null;
+}
+
+const PERSIST: (keyof PlanUI)[] = ['board', 'side', 'inspector', 'timeline', 'any'];
+const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(`mv.plan.${k}`); return v === null ? d : (JSON.parse(v) as T); } catch { return d; } };
+
+let st: PlanUI = {
+  board: load('board', MAIN), sel: [], tags: [], any: load('any', false), text: '',
+  side: load('side', true), inspector: load('inspector', true), timeline: load('timeline', true), focus: null, toast: null,
+};
+const subs = new Set<() => void>();
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export const pl = {
+  get: () => st,
+  set(p: Partial<PlanUI>) {
+    st = { ...st, ...p };
+    for (const k of PERSIST) if (k in p) try { localStorage.setItem(`mv.plan.${k}`, JSON.stringify(p[k])); } catch { /* ignore */ }
+    subs.forEach((f) => f());
+  },
+  /** open a board; the selection and filters belong to the board you leave */
+  open(id: string) { if (id !== st.board) pl.set({ board: id, sel: [], tags: [], text: '' }); },
+  select(ids: string[]) { if (st.sel.length !== ids.length || st.sel.some((x, i) => x !== ids[i])) pl.set({ sel: ids }); },
+  toast(m: string) { pl.set({ toast: m }); clearTimeout(toastTimer); toastTimer = setTimeout(() => pl.set({ toast: null }), 4000); },
+  subscribe: (f: () => void) => { subs.add(f); return () => void subs.delete(f); },
+};
+
+export function usePlan<T>(sel: (s: PlanUI) => T): T {
+  return useSyncExternalStore(pl.subscribe, () => sel(st));
+}

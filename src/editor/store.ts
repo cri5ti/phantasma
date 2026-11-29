@@ -7,6 +7,7 @@ import { emptyStoryboard } from '../core/storyboard';
 import { auditionOf, containerOf } from '../core/timeline';
 import type { MediaItem, Project, StockRef, Storyboard } from '../core/types';
 import type { ActionEntry } from '../core/history';
+import type { Src } from './tracks';
 import { attribute } from './history/scopes';
 import { syncDawLyrics } from '../core/dawLyrics';
 
@@ -37,7 +38,7 @@ export interface KeyRef {
   t: number;
 }
 
-export type Mode = 'lyrics' | 'daw' | 'edit' | 'story' | 'find' | 'render';
+export type Mode = 'lyrics' | 'daw' | 'plan' | 'media' | 'edit' | 'story' | 'find' | 'render';
 export type SideTab = 'brief' | 'shot' | 'board' | 'ai';
 
 export interface UIState {
@@ -90,6 +91,8 @@ export interface UIState {
   compTrail: { comp: string | null; t: number; zoom: number; scroll: number }[];
   /** media panel: highlighted item (footage id or `comp:<id>`) */
   mediaSel: string | null;
+  /** "place footage" mode (double-click in the Media panel): the source follows the pointer over the timeline until a click places it (Esc cancels) */
+  placing: Src | null;
   /** targeted track (click a track head): new clips go there when it has room */
   trackSel: string | null;
   /** media scan in progress (Media panel progress bar) */
@@ -176,6 +179,7 @@ class Store {
       comp: null,
       compTrail: [],
       mediaSel: null,
+      placing: null,
       trackSel: null,
       scan: null,
       flowJobs: [],

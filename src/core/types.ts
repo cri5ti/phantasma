@@ -184,6 +184,8 @@ export interface Project {
   mediaFolders?: string[];
   /** pre-production: brief, shot plan along the song, idea board */
   storyboard?: Storyboard;
+  /** the Plan stage: extra idea boards (+ the default one living in the storyboard) */
+  plan?: Plan;
   /** word-timed lyrics for timeline syncing */
   lyrics?: Lyrics;
   /** lyric sheet (writing stage): structure in bars, lyrics, arrangement layers, tags */
@@ -478,7 +480,7 @@ export interface Shot {
   notes?: string;
 }
 
-export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question';
+export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question' | 'image' | 'character' | 'location' | 'shot' | 'group' | 'ref';
 
 /** A card on the idea board (free canvas). */
 export interface BoardItem {
@@ -500,8 +502,41 @@ export interface BoardItem {
   /** local media id (kind === 'media') */
   media?: string;
   color?: string;
+  /** card width on the canvas (default 210) */
+  w?: number;
+  /** image kind: project-relative path inside ideas/ (pasted/dropped images are copied there) */
+  image?: string;
+  /** shot kind: camera / lens / movement, appended to the composed prompt */
+  camera?: string;
+  /** shot kind: the prompt for the video model (built from the text + linked cards; editable) */
+  prompt?: string;
+  /** blocking timeline: where this card sits (s on the song's clock; lane = row) */
+  slot?: { start: number; dur: number; lane: number };
+  /** ref kind: the card this stands for (on this or another board); edits made through it go to that card */
+  ref?: { board: string; id: string };
+  /** ref kind: a numbered dot, or the whole source card (outlined, still editable) */
+  refView?: 'index' | 'card';
+  /** group kind: how the member cards are laid out — vertical, horizontal, or wrapping inside the group's width (`w`) */
+  layout?: 'v' | 'h' | 'wrap';
+  /** group kind: the member cards, in order (their own x/y are ignored while they are in a group) */
+  members?: string[];
   /** provenance for AI-suggested items */
   source?: { model: string; at: string; prompt?: string };
+}
+
+/** an extra idea board of the Plan stage (the default "Ideas" board is `storyboard.board`). `board` mirrors Storyboard so one editor serves both. */
+export interface PlanBoard {
+  id: string;
+  name: string;
+  board: BoardItem[];
+}
+
+export interface Plan {
+  boards: PlanBoard[];
+  /** display name of the default board (storyboard.board) */
+  mainName?: string;
+  /** board order incl. 'main'; missing ids are appended */
+  order?: string[];
 }
 
 export interface StoryBrief {
