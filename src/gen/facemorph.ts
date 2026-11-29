@@ -9,6 +9,7 @@ import { ease } from '../core/params';
 import { assetUrl, bump, imageFor } from './assets';
 import { cdt } from '../core/cdt';
 import type { FrameCtx, GenDef } from './types';
+import { drawRigPair, rigPixRefs, type Rig } from './meshrig';
 
 export interface FaceSet {
   w: number;
@@ -50,6 +51,8 @@ const pending = new Map<string, Promise<FaceSet | null>>();
 
 const dirOf = (p: Values | Record<string, unknown>) => String(p.folder ?? '').replace(/\/+$/, '');
 
+/** forget which folders turned out not to be face sets (after analyzing new ones) */
+export function forgetMissingSets() { missing.clear(); bump(); }
 function loadSet(dir: string, probe = false): Promise<FaceSet | null> {
   let pr = pending.get(dir);
   if (!pr) {
@@ -108,7 +111,7 @@ export async function preloadFaceSets(dirs: string[], probe = false) {
   const { preloadImages } = await import('./assets');
   for (const d of new Set(dirs.filter(Boolean))) {
     const S = await loadSet(d, probe);
-    if (S) await preloadImages(S.files.map((f) => `${d}/${f}`));
+    if (S) await preloadImages([...S.files.map((f) => `${d}/${f}`), ...rigPixRefs(S)]);
   }
 }
 export const faceMorphDirs = (uses: { gen: string; params: Record<string, unknown> }[]) =>
@@ -617,6 +620,8 @@ export interface FaceEdits {
    * ('l<landmark>', 'c<custom id>', 'b<border anchor>')
    */
   custom?: { next: number; pts: CustomPt[]; seams: [string, string][] };
+  /** the manual mesh (meshrig.ts): layers, user points, per-triangle texture source */
+  rig?: Rig;
 }
 export interface CustomPt { id: number; at: Record<string, [number, number, number]> }
 
@@ -668,6 +673,8 @@ const editsOf = (S: FaceSet, f: number) => {
   return (S.edits.faces[S.files[f]] ??= {});
 };
 const changed = (S: FaceSet) => { S.cover = undefined; S.ver = (S.ver ?? 0) + 1; bump(); };
+/** an edit happened (meshes re-build, views redraw) */
+export const markChanged = changed;
 
 /** move landmark v of picture f (null = back to the detected spot) */
 export function editPoint(S: FaceSet, f: number, v: number, p: [number, number] | null) {
@@ -717,7 +724,8 @@ export async function saveEdits(S: FaceSet) {
     if (pts || vis) faces[f] = { ...(pts ? { pts } : {}), ...(vis ? { vis } : {}) };
   }
   const custom = S.edits?.custom && (S.edits.custom.pts.length || S.edits.custom.seams.length) ? S.edits.custom : undefined;
-  const r = await fetch('/api/faces/edit', { method: 'PUT', body: JSON.stringify({ dir: S.dir, edits: { faces, ...(custom ? { custom } : {}) } }) });
+  const rig = S.edits?.rig;
+  const r = await fetch('/api/faces/edit', { method: 'PUT', body: JSON.stringify({ dir: S.dir, edits: { faces, ...(custom ? { custom } : {}), ...(rig ? { rig } : {}) } }) });
   if (!r.ok) throw new Error(await r.text());
 }
 
@@ -993,6 +1001,10 @@ export function drawFacePair(ctx: CanvasRenderingContext2D, P: FacePair, x: numb
   if (!ima || !imb) return false;
   const e = pairEase(x, tp);
   const dissolve = typeof tp.dissolve === 'number' ? tp.dissolve : 1;
+  if (tp.mesh === 'manual') {
+    const d = e <= 0 ? 0 : e >= 1 ? 1 : e * e * (3 - 2 * e) * dissolve + e * (1 - dissolve);
+    try { return drawRigPair(ctx, S, ia, ib, e, d, lerpM(toPxA, toPxB, e)); } catch (err) { console.error('[mvgen] morph failed', err); return true; }
+  }
   try {
     drawMorph(ctx, S, ia, ib, e, [ima, imb], lerpM(toPxA, toPxB, e), dissolve, tp.layering === 'depth', (tp.body as BodyMode) ?? 'flow');
   } catch (err) {

@@ -33,6 +33,8 @@ interface RenderJob {
   cancelled?: boolean;
 }
 let job: RenderJob | null = null;
+/** the face analysis (analyze/faces.py) started from the editor */
+let faceJob: { running: boolean; log: string[]; code: number | null; name: string } | null = null;
 
 function api(): Plugin {
   const readBody = (req: any) =>
@@ -87,12 +89,71 @@ function api(): Plugin {
             fs.renameSync(PROJECT_FILE + '.tmp', PROJECT_FILE);
             return send(res, 200, { ok: true });
           }
+          if (u.pathname === '/api/faces/sheets' && req.method === 'GET') {
+            // pictures that could be a sheet of faces (any depth, not in the outputs)
+            const files: string[] = [];
+            const walk = (d: string, depth: number) => {
+              if (depth > 4) return;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === '_phantasma' || e.name === 'faces') continue;
+                if (e.isDirectory()) walk(path.join(d, e.name), depth + 1);
+                else if (/\.(png|jpe?g|webp)$/i.test(e.name)) files.push(path.relative(PROJECT, path.join(d, e.name)).split(path.sep).join('/'));
+              }
+            };
+            walk(PROJECT, 0);
+            const py = [path.join(ROOT, '.venv-face', 'bin', 'python'), path.join(ROOT, '.venv-face', 'Scripts', 'python.exe')].find((f) => fs.existsSync(f));
+            return send(res, 200, { files: files.sort().slice(0, 500), ready: !!py && fs.existsSync(path.join(process.env.HOME ?? process.env.USERPROFILE ?? '', '.cache', 'mvgen', 'face_landmarker.task')), venv: !!py });
+          }
+          if (url === '/api/faces/analyze' && req.method === 'GET') return send(res, 200, faceJob ?? { running: false, log: [], code: null, name: '' });
+          if (url === '/api/faces/analyze' && req.method === 'POST') {
+            if (faceJob?.running) return send(res, 409, { error: 'an analysis is already running' });
+            const o = await json();
+            const sheets: string[] = Array.isArray(o.sheets) ? o.sheets.map(String) : [];
+            const name = String(o.name ?? '').trim();
+            const int = (v: unknown, d: number) => { const n = Math.round(Number(v)); return n >= 1 && n <= 20 ? n : d; };
+            if (!sheets.length) return send(res, 400, { error: 'pick at least one sheet' });
+            for (const sh of sheets) {
+              const abs = path.resolve(PROJECT, sh);
+              if (!abs.startsWith(PROJECT + path.sep) || !fs.existsSync(abs)) return send(res, 400, { error: `no such picture: ${sh}` });
+            }
+            if (name && !/^[\w-]+$/.test(name)) return send(res, 400, { error: 'the name can have letters, digits, - and _' });
+            const py = [path.join(ROOT, '.venv-face', 'bin', 'python'), path.join(ROOT, '.venv-face', 'Scripts', 'python.exe')].find((f) => fs.existsSync(f));
+            if (!py) return send(res, 400, { error: 'no .venv-face yet: see the setup at the top of analyze/faces.py' });
+            const args = [path.join(ROOT, 'analyze', 'faces.py'), PROJECT, ...sheets];
+            if (o.grid) args.push('--cols', String(int(o.cols, 2)), '--rows', String(int(o.rows, 3)));
+            else args.push('--plain'); // single pictures: no grid / label handling
+            if (name) args.push('--name', name);
+            const proc = spawn(py, args, { cwd: ROOT });
+            const j = { running: true, log: [`$ faces.py ${sheets.join(' ')}`], code: null as number | null, name };
+            faceJob = j;
+            const onData = (d: Buffer) => { for (const line of d.toString().split(/\r?\n/)) if (line.trim()) j.log.push(line.trim()); if (j.log.length > 300) j.log.splice(0, 100); };
+            proc.stdout.on('data', onData);
+            proc.stderr.on('data', onData);
+            proc.on('error', (err) => { j.log.push(String(err)); j.running = false; j.code = -1; });
+            proc.on('exit', (code) => { j.running = false; j.code = code ?? -1; });
+            return send(res, 200, { ok: true });
+          }
           if (url === '/api/faces/edit' && req.method === 'PUT') {
             // point editor: a face set's manual edits, beside its faces.json (the set folder must be inside the project)
             const { dir, edits } = await json();
             const abs = path.resolve(PROJECT, String(dir ?? ''));
             if (!abs.startsWith(PROJECT + path.sep) || !fs.existsSync(path.join(abs, 'faces.json'))) return send(res, 400, { error: 'not a face set folder' });
             fs.writeFileSync(path.join(abs, 'faces.edit.json'), JSON.stringify(edits, null, 1));
+            return send(res, 200, { ok: true });
+          }
+          if (u.pathname === '/api/faces/layer' && (req.method === 'PUT' || req.method === 'DELETE')) {
+            // manual morph mesh: a layer's own pixels for one picture → <set>/_phantasma/layers/<layer>/<file>.png
+            const abs = path.resolve(PROJECT, u.searchParams.get('dir') ?? '');
+            const layer = u.searchParams.get('layer') ?? '', file = u.searchParams.get('file') ?? '';
+            if (!abs.startsWith(PROJECT + path.sep) || !fs.existsSync(path.join(abs, 'faces.json'))) return send(res, 400, { error: 'not a face set folder' });
+            if (!/^[\w-]+$/.test(layer) || !/^[\w.-]+\.png$/.test(file) || file.startsWith('.')) return send(res, 400, { error: 'bad layer / file name' });
+            const out = path.join(abs, '_phantasma', 'layers', layer, file);
+            if (req.method === 'DELETE') { if (fs.existsSync(out)) fs.unlinkSync(out); return send(res, 200, { ok: true }); }
+            const chunks: Buffer[] = [];
+            await new Promise<void>((ok, bad) => { req.on('data', (c: Buffer) => chunks.push(c)); req.on('end', () => ok()); req.on('error', bad); });
+            fs.mkdirSync(path.dirname(out), { recursive: true });
+            fs.writeFileSync(out + '.tmp', Buffer.concat(chunks));
+            fs.renameSync(out + '.tmp', out);
             return send(res, 200, { ok: true });
           }
           if (url === '/api/scenes' && req.method === 'GET') {

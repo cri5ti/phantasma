@@ -19,37 +19,12 @@ import {
   addCustom, customOf, deleteCustom, drawFacePair, editPoint, editVis, ensureCustom, faceMesh, facePoints, moveCustom, pairEase, pairMesh, pairPoints, toggleSeam, faceVis, isEdited, restoreEdits, saveEdits, snapshotEdits,
   type FaceEdits, type FacePair, type FaceSet,
 } from '../gen/facemorph';
+import { frame, panOp, useSplit, useViews, wheelOp, type View, type ViewFn } from './feViews';
 
 type Tool = 'select' | 'soft' | 'layer' | 'add' | 'seam';
 /** selection ids at or above this are custom points (id = CUST + custom point id) */
 const CUST = 100000;
 type Side = 0 | 1;
-/** a view: the source point at the canvas centre + css px per source px */
-interface View { cx: number; cy: number; s: number }
-/** a view change, in screen terms (pan by px / zoom about a point), applied to one view or — locked — to every view */
-type ViewOp = (v: View) => View;
-type ViewFn = (op: ViewOp, alt: boolean) => void;
-const panOp = (dx: number, dy: number): ViewOp => (v) => ({ ...v, cx: v.cx - dx / v.s, cy: v.cy - dy / v.s });
-/** zoom by k about the screen point (ox, oy) from the canvas centre: the source point there stays put */
-const zoomOp = (k: number, ox: number, oy: number): ViewOp => (v) => {
-  const s = Math.max(0.2, Math.min(60, v.s * k));
-  return { s, cx: v.cx + ox / v.s - ox / s, cy: v.cy + oy / v.s - oy / s };
-};
-
-/** view framing a source box in a w × h canvas */
-const frame = (b: { x0: number; y0: number; x1: number; y1: number }, w: number, h: number): View =>
-  ({ cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, s: Math.min(w / (b.x1 - b.x0), h / (b.y1 - b.y0)) });
-
-/** trackpad / wheel: scroll pans, Shift+scroll or pinch (ctrl) zooms about the pointer (ox, oy from the canvas centre) */
-function wheelOp(e: React.WheelEvent, ox: number, oy: number): ViewOp {
-  const unit = e.deltaMode === 1 ? 16 : 1;
-  if (e.shiftKey || e.ctrlKey) {
-    // Shift turns a vertical wheel into a horizontal one on some systems: either axis zooms then
-    const d = (Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX) * unit;
-    return zoomOp(Math.exp(-d * (e.ctrlKey ? 0.01 : 0.002)), ox, oy);
-  }
-  return panOp(-e.deltaX * unit, -e.deltaY * unit);
-}
 
 /** well-known MediaPipe landmarks (left / right = the person's own) */
 const NAMES: Record<number, string> = {
@@ -200,52 +175,8 @@ export const FaceEditor: React.FC<{
   const [msg, setMsg] = useState('');
   // views: A, B, preview
   // remembered per face pair (this browser): reopening the editor / reloading brings the same framing back
-  const viewKey = `mv.fe.views.${S.dir}.${S.files[pair.ia]}|${S.files[pair.ib]}`;
-  const [views, setViews] = useState<(View | null)[]>(() => {
-    try {
-      const v = JSON.parse(localStorage.getItem(viewKey) ?? 'null');
-      if (Array.isArray(v) && v.length === 3) return v.map((x) => (x && [x.cx, x.cy, x.s].every(Number.isFinite) ? x : null));
-    } catch { /* ignore */ }
-    return [null, null, null];
-  });
-  useEffect(() => {
-    const t = setTimeout(() => {
-      try {
-        if (views.every((v) => !v)) localStorage.removeItem(viewKey);
-        else localStorage.setItem(viewKey, JSON.stringify(views.map((v) => (v ? { cx: +v.cx.toFixed(2), cy: +v.cy.toFixed(2), s: +v.s.toFixed(4) } : null))));
-      } catch { /* ignore */ }
-    }, 300);
-    return () => clearTimeout(t);
-  }, [views, viewKey]);
-  const [locked, setLocked] = useState(() => { try { return localStorage.getItem('mv.fe.lock') === '1'; } catch { return false; } });
-  const lockRef = useRef(locked);
-  lockRef.current = locked;
-  // locked: the same relative move on every view (offsets set while unlocked are kept)
-  const viewFn = (i: number): ViewFn => (op, alt) =>
-    setViews((vs) => vs.map((v, k) => (v && (k === i || lockRef.current !== alt) ? op(v) : v)));
-  const initView = (i: number, v: View, force = false) => setViews((vs) => (vs[i] && !force ? vs : vs.map((x, k) => (k === i ? v : x))));
-  // splitters: A | B (h = share of the width for A), pictures / preview (v = share of the height for the pictures)
-  const [split, setSplit] = useState<{ h: number; v: number }>(() => {
-    try { return { h: 0.5, v: 0.6, ...JSON.parse(localStorage.getItem('mv.fe.split') ?? '{}') }; } catch { return { h: 0.5, v: 0.6 }; }
-  });
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const panesRef = useRef<HTMLDivElement>(null);
-  const dragSplit = (e: React.MouseEvent, k: 'h' | 'v') => {
-    e.preventDefault();
-    const box = (k === 'h' ? panesRef.current : bodyRef.current)!.getBoundingClientRect();
-    let last = split;
-    const mv = (ev: MouseEvent) => {
-      const f = k === 'h' ? (ev.clientX - box.left) / box.width : (ev.clientY - box.top) / box.height;
-      last = { ...last, [k]: Math.min(0.9, Math.max(0.1, f)) };
-      setSplit(last);
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
-      try { localStorage.setItem('mv.fe.split', JSON.stringify(last)); } catch { /* ignore */ }
-    };
-    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
-  };
-  const toggleLock = () => setLocked((l) => { try { localStorage.setItem('mv.fe.lock', l ? '0' : '1'); } catch { /* ignore */ } return !l; });
+  const { views, setViews, viewFn, initView, locked, toggleLock } = useViews(`mv.fe.views.${S.dir}.${S.files[pair.ia]}|${S.files[pair.ib]}`);
+  const { split, bodyRef, panesRef, dragSplit } = useSplit();
   const [dirty, setDirty] = useState(false);
   const undo = useRef<FaceEdits[]>([]);
   const redo = useRef<FaceEdits[]>([]);
@@ -355,6 +286,10 @@ export const FaceEditor: React.FC<{
       <div className="fe-bar">
         <b>Morph points</b>
         <span className="dim">{names[0]} → {names[1]}</span>
+        <span className="fe-group" title="which mesh this morph uses">
+          <button className="on" title="the face tracker's landmark mesh (+ optical flow outside the face)">landmarks</button>
+          <button onClick={() => onParam('mesh', 'manual')} title="alternative: start blank and place your own points — layers, per-triangle texture, optical flow inside each triangle">manual</button>
+        </span>
         <span className="fe-sep" />
         <span className="fe-group">
           {([['select', 'Select', L.MousePointer2, 'V'], ['soft', 'Soft move', L.Hand, 'F'], ['layer', 'Layer paint', L.Layers, 'L'], ['add', 'Point', L.CirclePlus, 'P'], ['seam', 'Seam', L.Spline, 'E']] as const).map(([t, label, Icon, key]) => (

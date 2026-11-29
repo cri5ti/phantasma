@@ -39,6 +39,7 @@ export const TRANSITIONS: Record<TransitionType, TransDef> = {
     params: [
       { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth'], static: true, hint: 'easeInOut / smooth start and end the morph at rest (smooth = quintic, softest)' },
       { key: 'dissolve', label: 'Dissolve shaping', type: 'number', default: 1, min: 0, max: 1, step: 0.01, static: true, hint: '1 = the cross-dissolve eases in the middle of the morph, 0 = linear with the warp' },
+      { key: 'mesh', type: 'select', default: 'landmarks', options: ['landmarks', 'manual'], static: true, hint: 'landmarks = the face tracker\'s mesh (+ optical flow outside the face) · manual = only the points you place (point editor): layers, per-triangle texture source, optical flow inside each triangle' },
       { key: 'body', label: 'Outside the face', type: 'select', default: 'flow', options: ['flow', 'pins', 'mesh'], static: true, hint: 'how hair, neck and background move: flow = optical flow · pins = optical flow corrected so the custom points (point editor) land where placed · mesh = only the custom mesh (no flow)' },
       { key: 'layering', type: 'select', default: 'flat', options: ['flat', 'depth'], static: true, hint: 'flat = classic warp + dissolve · depth = the front of the face hides its far side and each spot comes from the picture that sees it (head turns; needs a face set with depth — rerun analyze/faces.py). Hidden / visible points can be painted in the point editor' },
     ],

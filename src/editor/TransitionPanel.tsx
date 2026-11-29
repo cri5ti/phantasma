@@ -2,7 +2,9 @@
 // share of each clip it takes — alignment around the cut, the type's settings, and applying it to every cut on the track.
 import * as L from 'lucide-react';
 import React, { useState, useSyncExternalStore } from 'react';
+import { FaceAnalyze } from './FaceAnalyze';
 import { FaceEditor } from './FaceEditor';
+import { MeshEditor } from './MeshEditor';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { containerOf } from '../core/timeline';
 import { nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
@@ -40,6 +42,17 @@ function pairOf(a: Layer, b: Layer, media: MediaItem[]) {
   return a.kind === 'image' && b.kind === 'image' && ma && mb ? facePair(ma.src, mb.src) ?? null : null;
 }
 const NO_MORPH = 'Morph needs two pictures of one face set (analyze/faces.py output, in a media folder); these two cross fade.';
+/** the "can't morph" hint + a way to run the analysis from here */
+const NoMorph: React.FC = () => {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className="hint warn" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{NO_MORPH}</div>
+      <button onClick={() => setOpen(true)} title="cut a grid sheet of green-screen faces into a face set (runs analyze/faces.py)"><L.ScanFace /> Analyze faces…</button>
+      {open ? <FaceAnalyze onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+};
 
 export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const layers = useStore((s) => containerOf(s.project, s.comp).layers);
@@ -83,7 +96,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
               </button>
             ))}
           </div>
-          {lastType === 'morph' && morphable(from, to, media) === false ? <div className="hint warn">{NO_MORPH}</div> : null}
+          {lastType === 'morph' && morphable(from, to, media) === false ? <NoMorph /> : null}
         </div>
       </div>
     );
@@ -138,15 +151,20 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
             ))}
           </div>
           <div className="hint">{def.hint}.</div>
-          {tr.type === 'morph' && morphable(from, to, media) === false ? <div className="hint warn">{NO_MORPH}</div> : null}
+          {tr.type === 'morph' && morphable(from, to, media) === false ? <NoMorph /> : null}
           {tr.type === 'morph' && pair ? (
             <button onClick={() => setEditing(true)} title="move the face landmarks of both pictures (bulk tools), paint what's hidden behind the face, preview live">
-              <L.ScanFace /> Edit morph points…
+              <L.ScanFace /> {tp.mesh === 'manual' ? 'Edit morph mesh…' : 'Edit morph points…'}
             </button>
           ) : null}
           {editing && pair && tr.type === 'morph' ? (
-            <FaceEditor pair={pair} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
-              onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
+            tp.mesh === 'manual' ? (
+              <MeshEditor pair={pair} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
+                onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
+            ) : (
+              <FaceEditor pair={pair} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
+                onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
+            )
           ) : null}
         </div>
       </div>

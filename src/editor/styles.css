@@ -824,3 +824,17 @@ span.mixstat.ok { color: var(--mod); cursor: pointer; }
 .fe-pctl button.on { background: var(--accent); color: #000; }
 .fe-preview .hint { padding: 0 10px 8px; }
 .fe-tip { position: absolute; z-index: 2; pointer-events: none; font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #000c; color: #fff; white-space: nowrap; }
+
+/* manual morph mesh editor */
+.me-layers { display: inline-flex; gap: 3px; flex-wrap: wrap; }
+.me-layer { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.me-layer > button { border: 0; border-radius: 0; background: transparent; padding: 2px 6px; }
+.me-layer.on { border-color: var(--accent); }
+.me-layer.on > button:last-child { background: var(--accent); color: #000; }
+.me-layer.off > button:last-child { opacity: 0.45; }
+.me-layer .me-eye { padding: 2px 4px; }
+.me-pix { width: 11px !important; height: 11px !important; margin-left: 3px; opacity: 0.8; }
+.me-pane-h { display: flex; align-items: center; gap: 4px; }
+.me-pane-h .grow { flex: 1; }
+.me-pane-h button { padding: 0 4px; height: 18px; display: inline-flex; align-items: center; }
+.me-pane-h button svg { width: 12px; height: 12px; }

@@ -117,6 +117,8 @@ def main():
     ap.add_argument("--rows", type=int, default=3)
     ap.add_argument("--name", default=None)
     ap.add_argument("--inset", type=int, default=5, help="px trimmed from every cell edge (grid lines)")
+    ap.add_argument("--plain", action="store_true", help="the pictures are single faces, not label-tagged sheets: no grid, no inset, no label painting; "
+                    "a picture with its own transparency keeps it, others are keyed as green screen; sizes are fitted to the first picture")
     ap.add_argument("--out", default=None, help="folder for the set, relative to the project (default footage/faces/<name>)")
     a = ap.parse_args()
     name = a.name or (os.path.splitext(os.path.basename(a.sheet[0]))[0] if len(a.sheet) == 1 else "faces")
@@ -124,16 +126,41 @@ def main():
     os.makedirs(out, exist_ok=True)
     os.makedirs(os.path.join(a.project, "_phantasma", "faces"), exist_ok=True)
 
-    ins = a.inset
+    ins = 0 if a.plain else a.inset
     cells = []
+    own_alpha = []  # per cell: the picture's own transparency (plain mode), else None
     for sp in a.sheet:
-        sheet = cv2.cvtColor(cv2.imread(os.path.join(a.project, sp)), cv2.COLOR_BGR2RGB)
+        raw = cv2.imread(os.path.join(a.project, sp), cv2.IMREAD_UNCHANGED if a.plain else cv2.IMREAD_COLOR)
+        if raw is None:
+            raise SystemExit(f"can't read {sp}")
+        if raw.ndim == 2:
+            raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
+        al = raw[..., 3].copy() if raw.shape[2] == 4 else None
+        sheet = cv2.cvtColor(raw[..., :3], cv2.COLOR_BGR2RGB)
+        if al is not None and al.min() > 250:
+            al = None
         H, W = sheet.shape[:2]
         cw, ch = W // a.cols, H // a.rows
         for r in range(a.rows):
             for c in range(a.cols):
-                cells.append(sheet[r * ch + ins:(r + 1) * ch - ins, c * cw + ins:(c + 1) * cw - ins].copy())
+                box = (slice(r * ch + ins, (r + 1) * ch - ins), slice(c * cw + ins, (c + 1) * cw - ins))
+                cells.append(sheet[box].copy())
+                own_alpha.append(None if al is None else al[box].copy())
     h, w = cells[0].shape[:2]
+    # every face lives in one frame (the first picture's size): fit the others into it, edge-padded, aspect kept
+    for i, cell in enumerate(cells):
+        if cell.shape[:2] == (h, w):
+            continue
+        ch_, cw_ = cell.shape[:2]
+        k = min(w / cw_, h / ch_)
+        nw, nh = max(1, round(cw_ * k)), max(1, round(ch_ * k))
+        rs = lambda im, mode: cv2.resize(im, (nw, nh), interpolation=mode)
+        px, py = (w - nw) // 2, (h - nh) // 2
+        pad = dict(top=py, bottom=h - nh - py, left=px, right=w - nw - px)
+        cells[i] = cv2.copyMakeBorder(rs(cell, cv2.INTER_AREA), borderType=cv2.BORDER_REPLICATE, **pad)
+        if own_alpha[i] is not None:
+            own_alpha[i] = cv2.copyMakeBorder(rs(own_alpha[i], cv2.INTER_AREA), borderType=cv2.BORDER_CONSTANT, value=0, **pad)
+        print(f"picture {i + 1} resized {cw_}x{ch_} -> {nw}x{nh} to fit {w}x{h}")
 
     det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=MODEL), num_faces=1, min_face_detection_confidence=0.3))
@@ -142,7 +169,8 @@ def main():
     zs = []
     for i, cell in enumerate(cells):
         # the label tag (top-left): paint it with the screen colour so it doesn't key as a subject
-        cell[8:50, 8:80] = np.median(cell[100:140, 4:40].reshape(-1, 3), axis=0).astype(np.uint8)
+        if not a.plain:
+          cell[8:50, 8:80] = np.median(cell[100:140, 4:40].reshape(-1, 3), axis=0).astype(np.uint8)
         res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=cell))
         if not res.face_landmarks:
             raise SystemExit(f"no face found in cell {i + 1}")
@@ -158,6 +186,9 @@ def main():
     # Silhouette anchors: rays from the face centre, in each face's own frame (rotation + scale of its landmarks), out to the
     # hair / shoulder edge of the cut-out. Matching them by ray makes the outline morph instead of cross-dissolving.
     rgba = [key_green(c) for c in cells]
+    for i, al in enumerate(own_alpha):
+        if al is not None:
+            rgba[i] = np.dstack([cells[i], al])
     Ts = [procrustes(mean, p) for p in lm]
     angs = [2 * np.pi * k / RAYS for k in range(RAYS)]
     per_face = []
