@@ -95,7 +95,7 @@ input[type='range'] { accent-color: var(--accent-2); min-width: 0; }
 .keys-body h4 { margin: 10px 0 4px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-dim); break-after: avoid; }
 .keys-row { display: flex; gap: 10px; padding: 2px 0; break-inside: avoid; }
 .keys-row kbd { flex: none; width: 140px; overflow-wrap: anywhere; font: 11px ui-monospace, monospace; color: var(--key); }
-.logo { font-weight: 800; letter-spacing: 0.08em; color: var(--accent); }
+.logo { flex: none; margin-right: 6px; }
 .pname { font-weight: 600; cursor: pointer; }
 .save { font-size: 10px; text-transform: uppercase; color: var(--fg-dim); width: 50px; }
 .save.dirty, .save.saving { color: var(--key); }

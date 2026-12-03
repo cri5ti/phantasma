@@ -129,7 +129,7 @@ export const TopBar: React.FC = () => {
   return (
     <div className="topbar">
       <div className="tb-left">
-        <span className="logo">phantasma</span>
+        <img className="logo" src="./phantasma-logo.svg#svgView(viewBox(16,20,492,180))" width={93} height={34} alt="phantasma" />
         <span className="pname" onClick={() => store.set({ sel: {}, mode: 'edit' })} title="project settings">{name}</span>
         <span className={`save ${saveState}`}>{saveState}</span>
         <LoadBar />
