@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-phantasma is a music video editor that runs locally in your browser. It helps with the whole process of making a video
+*Phantasma* is a music video editor that runs locally in your browser. It helps with the whole process of making a video
 for a song: writing the lyrics, arranging the audio, planning shots, collecting footage, editing and rendering.
 
 ![The phantasma editor, with media on the left, the preview in the middle, properties on the right and the timeline below](docs/screenshots/editor.webp)
