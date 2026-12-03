@@ -1,4 +1,5 @@
 // Context menus and a small inline text prompt for the lyrics stage (one host, positioned at the pointer).
+import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { unlinkBlock } from '../../core/sheet';
 import type { BlockKind, LyricSheet } from '../../core/types';
@@ -37,7 +38,7 @@ export const MenuHost: React.FC = () => {
         it === '-' ? <div key={i} className="sep" /> :
         'head' in it ? <div key={i} className="mhead">{it.head}</div> :
         <button key={i} disabled={it.disabled} onClick={() => { closeMenu(); it.on?.(); }}>
-          {it.color ? <span className="sw" style={{ background: it.color }} /> : it.checked !== undefined ? <span className="ck">{it.checked ? '✓' : ''}</span> : null}
+          {it.color ? <span className="sw" style={{ background: it.color }} /> : it.checked !== undefined ? <span className="ck">{it.checked ? <L.Check /> : null}</span> : null}
           <span className="lbl">{it.label}</span>{it.hint ? <span className="hint">{it.hint}</span> : null}
         </button>,
       )}

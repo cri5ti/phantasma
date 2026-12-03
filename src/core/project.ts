@@ -1,9 +1,9 @@
 // Project factories and helpers shared by the editor and the render scripts.
-import { COMMON_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/common';
+import { COMMON_PARAMS, COMP_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/common';
 import { getGen } from '../gen/registry';
 import type { AnalysisMeta } from './audio';
 import { defaults } from './params';
-import type { Layer, Mask, MediaItem, Project, TempoSection } from './types';
+import type { Comp, Layer, Mask, MediaItem, Project, TempoSection } from './types';
 
 export const uid = (p = 'l') => `${p}${Math.random().toString(36).slice(2, 8)}`;
 
@@ -21,6 +21,7 @@ export function emptyProject(name: string, audio: string, duration = 60): Projec
     background: '#000000',
     tempo: [],
     markers: [],
+    tracks: [{ id: uid('t'), name: 'V1' }],
     layers: [],
   };
 }
@@ -74,6 +75,24 @@ export function newMediaLayer(item: MediaItem, start: number, end: number): Laye
     fadeOut: 0,
     blend: 'normal',
     params: { ...defaults(COMMON_PARAMS), ...defaults(item.kind === 'video' ? VIDEO_PARAMS : MEDIA_PARAMS) },
+    masks: [],
+  };
+}
+
+/** a composition placed as a clip (its length by default) */
+export function newCompLayer(comp: Comp, start: number, end = start + comp.duration): Layer {
+  return {
+    id: uid(),
+    name: comp.name,
+    kind: 'comp',
+    comp: comp.id,
+    enabled: true,
+    start,
+    end,
+    fadeIn: 0,
+    fadeOut: 0,
+    blend: 'normal',
+    params: { ...defaults(COMMON_PARAMS), ...defaults(COMP_PARAMS) },
     masks: [],
   };
 }

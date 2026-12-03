@@ -6,6 +6,7 @@ import type { FrameCtx, GenDef } from './types';
 
 export const imageGen: GenDef = {
   id: 'image',
+  thumb: (p) => (typeof p.src === 'string' && p.src && !p.src.startsWith('layer:') ? p.src : undefined),
   name: 'Image (fit / tile / scroll)',
   category: 'fill',
   params: [

@@ -1,11 +1,16 @@
 // Project schema. Everything is serialisable JSON; times are in seconds.
 
-export type Easing = 'linear' | 'hold' | 'easeIn' | 'easeOut' | 'easeInOut' | 'expoOut' | 'backOut';
+export type Easing = 'linear' | 'bezier' | 'hold' | 'holdNext' | 'easeIn' | 'easeOut' | 'easeInOut' | 'expoIn' | 'expoOut' | 'backIn' | 'backOut';
 
 export interface Keyframe {
   t: number; // absolute song time (s)
   v: Prim;
   e?: Easing; // easing from this key to the next
+  /** bezier handles of a number key (curve.ts), in (seconds, value) from the key; absent = automatic (smooth) */
+  hi?: [number, number];
+  ho?: [number, number];
+  /** the two handles move on their own (else dragging one keeps the other in line) */
+  br?: boolean;
 }
 
 export type ModSource =
@@ -60,12 +65,46 @@ export interface Mask {
   feather: number; // px blur
 }
 
-export type LayerKind = 'video' | 'image' | 'gen';
+export type LayerKind = 'video' | 'image' | 'gen' | 'comp';
+
+/** A timeline row. Clips (layers) sit on a track by `layer.track`; tracks stack bottom → top. */
+export interface Track {
+  id: string;
+  name: string;
+  /** eye off: nothing on the track renders */
+  hidden?: boolean;
+  solo?: boolean;
+  /** clips can't be moved / trimmed */
+  locked?: boolean;
+  color?: string;
+}
+
+/**
+ * A composition used as media: its own tracks + clips on a local timeline (0..duration), placed in another
+ * composition as a `kind: 'comp'` layer. Same size / fps as the project. Audio and beat sources inside follow the song
+ * at the place the comp plays (see core/timeline.ts).
+ */
+export interface Comp {
+  id: string;
+  name: string;
+  duration: number;
+  /** bottom → top */
+  tracks: Track[];
+  layers: Layer[];
+  groups?: Group[];
+  /** fill behind the comp's clips; none = transparent */
+  background?: string;
+  /** song time the comp's 0 lines up with while it's edited on its own (audio, beat grid); default: its first use */
+  audition?: number;
+  color?: string;
+}
 
 export interface Layer {
   id: string;
   name: string;
   kind: LayerKind;
+  /** track id in the layer's composition */
+  track?: string;
   enabled: boolean;
   solo?: boolean;
   locked?: boolean;
@@ -79,6 +118,8 @@ export interface Layer {
   clipBelow?: boolean;
   /** media id from media.json (video/image) */
   media?: string;
+  /** composition id (kind === 'comp') */
+  comp?: string;
   /** generator id (kind === 'gen') */
   gen?: string;
   /** common transform/filter params + media/generator specific params */
@@ -87,6 +128,25 @@ export interface Layer {
   color?: string; // timeline tint
   /** storyboard shot this layer was built from (rebuilt by "Build timeline") */
   shot?: string;
+  /** transition INTO this clip from the clip right before it on its track (see core/transitions.ts) */
+  trans?: Transition;
+}
+
+export type TransitionType = 'crossfade' | 'morph';
+
+/**
+ * A transition at the cut between two clips on one track (stored on the incoming clip). It runs from `a` seconds
+ * before the cut (the outgoing clip plays on past its end) to `b` seconds after it (the incoming clip starts showing
+ * that much before its start), so clips keep butting against each other on the timeline.
+ */
+export interface Transition {
+  type: TransitionType;
+  /** seconds before the cut (taken from the outgoing clip) */
+  a: number;
+  /** seconds after the cut (taken from the incoming clip) */
+  b: number;
+  /** type-specific settings (TRANSITIONS[type].params) */
+  params?: Record<string, Prim>;
 }
 
 export interface TempoSection {
@@ -116,18 +176,107 @@ export interface Project {
   background: string;
   tempo: TempoSection[];
   markers: Marker[];
-  /** bottom → top */
+  /** timeline rows of the main composition, bottom → top (compositing order) */
+  tracks: Track[];
+  /** clips of the main composition; each sits on a track (`layer.track`) */
   layers: Layer[];
+  /** compositions usable as media (nested timelines) */
+  comps?: Comp[];
+  /**
+   * folders (or files) under the project folder that footage is picked from; unset = footage/ (older projects: the
+   * folders their media already came from). The storyboard's stock download folder is always included.
+   */
+  mediaFolders?: string[];
   /** pre-production: brief, shot plan along the song, idea board */
   storyboard?: Storyboard;
+  /** the Plan stage: extra idea boards (+ the default one living in the storyboard) */
+  plan?: Plan;
   /** word-timed lyrics for timeline syncing */
   lyrics?: Lyrics;
   /** lyric sheet (writing stage): structure in bars, lyrics, arrangement layers, tags */
   sheet?: LyricSheet;
+  /** the sheet version tagged as the main lyrics (unset: the working sheet). Only the main one drives the timed lyrics */
+  mainSheet?: { id: string; name: string };
   /** precise sync points (right-click the timeline) */
   cues?: Cue[];
+  /** project camera: pan / zoom / roll + slow drift + beat bounce; layers follow by their Parallax depth */
+  camera?: ParamMap;
   /** timeline organisation: layer groups on group rows (focus = timeline filter, compositing unchanged) */
   groups?: Group[];
+  /** DAW stage: stem tracks cut into blocks, mixer, effects (see src/core/daw.ts) */
+  daw?: DawSession;
+  /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
+  bases?: Record<string, { id: string; name: string }>;
+}
+
+// ---- DAW stage -----------------------------------------------------------------------------------------
+// Times in seconds on the song clock. Volumes in dB. Sources are project-relative audio paths (stems/…).
+
+export interface DawSession {
+  /** own grid (used when the project has no tempo map, or songTempo is off) */
+  bpm: number;
+  beatsPerBar: number;
+  /** time of a downbeat (bar 1) */
+  offset: number;
+  /** follow project.tempo when it has sections */
+  songTempo?: boolean;
+  /** master fader (dB) */
+  master: number;
+  tracks: DawTrack[];
+  /** the video stages (Edit, render, audio-reactive layers) use this mix instead of the song file */
+  toVideo?: boolean;
+  /** word-timed lyrics carried by a vocal stem (stem time); project.lyrics is their projection (core/dawLyrics.ts) */
+  lyrics?: DawLyrics;
+}
+
+export interface DawLyrics {
+  /** the stem the words are timed on (project-relative) */
+  src: string;
+  lines: LyricLine[];
+  source?: Lyrics['source'];
+}
+
+export interface DawTrack {
+  id: string;
+  name: string;
+  color: string;
+  /** the stem this track was made from (new blocks / re-detect read it) */
+  src: string;
+  volume: number;
+  /** -1 (left) … 1 (right) */
+  pan: number;
+  mute?: boolean;
+  solo?: boolean;
+  fx: DawEffect[];
+  blocks: DawBlock[];
+}
+
+export interface DawBlock {
+  id: string;
+  src: string;
+  /** timeline position (s) */
+  start: number;
+  /** where in the source it starts (s) */
+  offset: number;
+  dur: number;
+  /** dB */
+  gain?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  mute?: boolean;
+}
+
+export type DawFxType = 'eq' | 'comp' | 'filter' | 'drive' | 'delay' | 'reverb';
+export type EqBandType = 'highpass' | 'lowshelf' | 'peaking' | 'highshelf' | 'lowpass';
+export interface EqBand { type: EqBandType; freq: number; gain: number; q: number; on: boolean }
+
+export interface DawEffect {
+  id: string;
+  type: DawFxType;
+  on: boolean;
+  params: Record<string, number>;
+  /** eq only */
+  bands?: EqBand[];
 }
 
 export interface Group {
@@ -188,6 +337,8 @@ export interface SheetBlock {
   at: number;
   len: number;
   lines: SheetLine[];
+  /** idea-board cards attached to this block (ids): the AI reads them when working on it */
+  refs?: string[];
   /** linked repeats: blocks with the same link id share their lines (kept in sync) */
   link?: string;
   color?: string;
@@ -336,7 +487,7 @@ export interface Shot {
   notes?: string;
 }
 
-export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section';
+export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question' | 'image' | 'character' | 'location' | 'shot' | 'group' | 'ref';
 
 /** A card on the idea board (free canvas). */
 export interface BoardItem {
@@ -344,14 +495,57 @@ export interface BoardItem {
   kind: BoardKind;
   x: number;
   y: number;
+  /** short name other cards and chats refer to it by (falls back to the start of the text) */
+  title?: string;
   text?: string;
   tags: string[];
+  /** explicit links to other cards (ids); `[[title]]` in the text links too */
+  links?: string[];
+  /** always given to the lyrics AI as context */
+  pinned?: boolean;
+  /** library versions of the lyrics this card is about */
+  versions?: string[];
   stock?: StockRef;
   /** local media id (kind === 'media') */
   media?: string;
   color?: string;
+  /** card width on the canvas (default 210) */
+  w?: number;
+  /** image kind: project-relative path inside ideas/ (pasted/dropped images are copied there) */
+  image?: string;
+  /** video clips on this card: the frame (fraction 0–1 of the clip) shown when not hovered, by clip path */
+  frames?: Record<string, number>;
+  /** shot kind: camera / lens / movement, appended to the composed prompt */
+  camera?: string;
+  /** shot kind: the prompt for the video model (built from the text + linked cards; editable) */
+  prompt?: string;
+  /** blocking timeline: where this card sits (s on the song's clock; lane = row) */
+  slot?: { start: number; dur: number; lane: number };
+  /** ref kind: the card this stands for (on this or another board); edits made through it go to that card */
+  ref?: { board: string; id: string };
+  /** ref kind: a numbered dot, or the whole source card (outlined, still editable) */
+  refView?: 'index' | 'card';
+  /** group kind: how the member cards are laid out — vertical, horizontal, or wrapping inside the group's width (`w`) */
+  layout?: 'v' | 'h' | 'wrap';
+  /** group kind: the member cards, in order (their own x/y are ignored while they are in a group) */
+  members?: string[];
   /** provenance for AI-suggested items */
   source?: { model: string; at: string; prompt?: string };
+}
+
+/** an extra idea board of the Plan stage (the default "Ideas" board is `storyboard.board`). `board` mirrors Storyboard so one editor serves both. */
+export interface PlanBoard {
+  id: string;
+  name: string;
+  board: BoardItem[];
+}
+
+export interface Plan {
+  boards: PlanBoard[];
+  /** display name of the default board (storyboard.board) */
+  mainName?: string;
+  /** board order incl. 'main'; missing ids are appended */
+  order?: string[];
 }
 
 export interface StoryBrief {
@@ -381,4 +575,11 @@ export interface MediaItem {
   fps: number;
   /** streamed from a stock CDN (not downloaded yet) — preview only, never used by the final render */
   remote?: boolean;
+  /** still used by the project but no longer inside a media folder (kept so clips keep their source) */
+  outside?: boolean;
+  /**
+   * optical-flow interpolated copy (analyze/flow.py) of source seconds [from, to): `factor`× the frames, same timing;
+   * clips with `flow` on play it while what they show lies inside that range
+   */
+  flow?: { factor: number; src: string; proxy?: string; from?: number; to?: number; /** the settings it was made with (analyze/flow.py --help) */ params?: Record<string, string | number> };
 }

@@ -1,4 +1,5 @@
 // AI log: every LLM request this song folder has made (_phantasma/ai-log/), with live progress for running ones.
+import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { store, useStore } from './store';
 
@@ -31,7 +32,7 @@ const Block: React.FC<{ title: string; text: string; open?: boolean; mono?: bool
   <details className="ai-block" open={open}>
     <summary>
       {title} <span className="dim">{text.length.toLocaleString()} chars</span>
-      <button onClick={(e) => { e.preventDefault(); navigator.clipboard?.writeText(text).catch(() => {}); }} title="copy">⧉</button>
+      <button onClick={(e) => { e.preventDefault(); navigator.clipboard?.writeText(text).catch(() => {}); }} title="copy"><L.Copy /></button>
     </summary>
     <pre className={mono ? 'mono' : ''}>{text || '—'}</pre>
   </details>
@@ -56,14 +57,14 @@ export const AiLogTab: React.FC = () => {
       <div className="ai-list">
         {runs.map((r) => (
           <div key={r.id} className={`ai-row ${r.id === id ? 'sel' : ''} ${r.status}`} onClick={() => store.set({ aiRun: r.id })}>
-            <span className="st">{r.status === 'running' ? <span className="spin" /> : r.status === 'error' ? '✖' : '✔'}</span>
+            <span className="st">{r.status === 'running' ? <span className="spin" /> : r.status === 'error' ? <L.CircleX /> : <L.CircleCheck />}</span>
             <span className="kind">{r.kind}</span>
             <span className="dim">{new Date(r.startedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
             <span className="grow" />
             <span className="dim">{dur(r)}</span>
           </div>
         ))}
-        {!runs.length ? <div className="hint pad">No AI runs yet. Every request (Suggest ideas, Plan storyboard, re-plans) shows up here with its prompt, the model's thinking summary and the raw response. Files: <code>_phantasma/ai-log/</code>.</div> : null}
+        {!runs.length ? <div className="hint pad">No AI runs yet. Every request (card generation, lyrics chat, transcription) shows up here with its prompt, the model's thinking summary and the raw response. Files: <code>_phantasma/ai-log/</code>.</div> : null}
       </div>
       {run && run.id === id ? (
         <div className="ai-detail">

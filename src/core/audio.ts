@@ -1,4 +1,5 @@
 // Precomputed audio features (see analyze/analyze.py), sampled at meta.rate Hz.
+import { tracked } from './loading';
 
 export interface AnalysisSection {
   start: number;
@@ -29,33 +30,70 @@ export interface AnalysisMeta {
 export type ScalarName = 'rms' | 'bass' | 'mid' | 'high' | 'onset' | 'centroid';
 export const SCALARS: ScalarName[] = ['rms', 'bass', 'mid', 'high', 'onset', 'centroid'];
 
+/** an AudioData's sample buffers and scratch space */
+interface Samples {
+  bands: Uint8Array;
+  scalars: Uint8Array;
+  wave: Int8Array;
+  scalarIndex: Record<string, number>;
+  prefix: Record<string, Float64Array>;
+  bandBuf: Float32Array;
+  waveBuf: Float32Array;
+  shifted: Map<number, AudioData>;
+}
+
 export class AudioData {
   readonly rate: number;
   readonly frames: number;
   readonly nBands: number;
   readonly waveN: number;
-  private scalarIndex: Record<string, number> = {};
-  private prefix: Record<string, Float64Array> = {};
-  private bandBuf: Float32Array;
-  private waveBuf: Float32Array;
+  /**
+   * Non-enumerable on purpose: React's development build diffs changed props for its performance track, walking every
+   * key of an object — typed arrays element by element. With these visible, a new `audio` prop froze the editor for
+   * 4–10 s (millions of samples). Keep large buffers in here.
+   */
+  declare private readonly s: Samples;
 
-  constructor(
-    readonly meta: AnalysisMeta,
-    private bandsU8: Uint8Array,
-    private scalarsU8: Uint8Array,
-    private waveI8: Int8Array,
-  ) {
+  constructor(readonly meta: AnalysisMeta, bands: Uint8Array, scalars: Uint8Array, wave: Int8Array) {
     this.rate = meta.rate;
     this.frames = meta.frames;
     this.nBands = meta.nBands;
     this.waveN = meta.waveN;
-    meta.scalars.forEach((n, i) => (this.scalarIndex[n] = i));
-    this.bandBuf = new Float32Array(this.nBands);
-    this.waveBuf = new Float32Array(this.waveN);
+    const s: Samples = { bands, scalars, wave, scalarIndex: {}, prefix: {}, bandBuf: new Float32Array(meta.nBands), waveBuf: new Float32Array(meta.waveN), shifted: new Map() };
+    meta.scalars.forEach((n, i) => (s.scalarIndex[n] = i));
+    Object.defineProperty(this, 's', { value: s });
   }
 
   get duration() {
     return this.meta.duration;
+  }
+
+  /**
+   * The same features on a local clock where song time = local + dt (nested compositions): every time-based lookup
+   * is offset. Cached per dt; shares the buffers.
+   */
+  shifted(dt: number): AudioData {
+    if (!dt) return this;
+    const k = Math.round(dt * 1000);
+    const m = this.s.shifted;
+    let s = m.get(k);
+    if (!s) {
+      const base = this;
+      const df = Math.round(dt * this.rate);
+      s = Object.create(base) as AudioData;
+      Object.assign(s, {
+        scalarAtFrame: (n: ScalarName, f: number) => base.scalarAtFrame(n, f + df),
+        scalar: (n: ScalarName, t: number, r?: number) => base.scalar(n, t + dt, r),
+        integral: (n: ScalarName, t: number) => base.integral(n, t + dt),
+        bands: (t: number, r?: number) => base.bands(t + dt, r),
+        bars: (t: number, c: number, r?: number, lo?: number, hi?: number, out?: Float32Array) => base.bars(t + dt, c, r, lo, hi, out),
+        wave: (t: number) => base.wave(t + dt),
+        shifted: (d2: number) => base.shifted(dt + d2),
+      });
+      if (m.size >= 500) m.clear(); // a time-remapped comp asks for a new shift every frame
+      m.set(k, s);
+    }
+    return s;
   }
 
   private fi(t: number) {
@@ -66,7 +104,7 @@ export class AudioData {
   scalarAtFrame(name: ScalarName, f: number) {
     const ns = this.meta.scalars.length;
     const i = Math.max(0, Math.min(this.frames - 1, f | 0));
-    return this.scalarsU8[i * ns + this.scalarIndex[name]] / 255;
+    return this.s.scalars[i * ns + this.s.scalarIndex[name]] / 255;
   }
 
   /** Scalar feature 0..1, linearly interpolated; `release` (s) adds peak-hold with exponential decay. */
@@ -90,11 +128,11 @@ export class AudioData {
 
   /** Cumulative integral of a scalar from 0..t (seconds·level) — for audio-driven motion ("travel further when loud"). */
   integral(name: ScalarName, t: number): number {
-    let p = this.prefix[name];
+    let p = this.s.prefix[name];
     if (!p) {
       p = new Float64Array(this.frames + 1);
       for (let i = 0; i < this.frames; i++) p[i + 1] = p[i] + this.scalarAtFrame(name, i) / this.rate;
-      this.prefix[name] = p;
+      this.s.prefix[name] = p;
     }
     const x = this.fi(t);
     const f0 = Math.floor(x);
@@ -106,13 +144,13 @@ export class AudioData {
    * `release` adds per-band peak-hold decay like classic analyser "falloff".
    */
   bands(t: number, release = 0): Float32Array {
-    const out = this.bandBuf;
+    const { bandBuf: out, bands: src } = this.s;
     const n = this.nBands;
     const x = this.fi(t);
     const f0 = Math.floor(x);
     const fr = x - f0;
     const f1 = Math.min(f0 + 1, this.frames - 1);
-    for (let b = 0; b < n; b++) out[b] = (this.bandsU8[f0 * n + b] * (1 - fr) + this.bandsU8[f1 * n + b] * fr) / 255;
+    for (let b = 0; b < n; b++) out[b] = (src[f0 * n + b] * (1 - fr) + src[f1 * n + b] * fr) / 255;
     if (release > 0) {
       const tau = release * this.rate;
       const K = Math.min(Math.ceil(tau * 4), 300);
@@ -122,7 +160,7 @@ export class AudioData {
         const fk = f0 - k;
         if (fk < 0) break;
         for (let b = 0; b < n; b++) {
-          const pv = (this.bandsU8[fk * n + b] / 255) * w;
+          const pv = (src[fk * n + b] / 255) * w;
           if (pv > out[b]) out[b] = pv;
         }
       }
@@ -149,8 +187,9 @@ export class AudioData {
   wave(t: number): Float32Array {
     const f = Math.round(this.fi(t));
     const n = this.waveN;
-    for (let i = 0; i < n; i++) this.waveBuf[i] = this.waveI8[f * n + i] / 127;
-    return this.waveBuf;
+    const { waveBuf, wave } = this.s;
+    for (let i = 0; i < n; i++) waveBuf[i] = wave[f * n + i] / 127;
+    return waveBuf;
   }
 }
 
@@ -161,12 +200,12 @@ export function loadAnalysis(resolve: (file: string) => string): Promise<AudioDa
   const key = resolve('analysis.json');
   let p = cache.get(key);
   if (!p) {
-    p = (async () => {
+    p = tracked('audio analysis', (async () => {
       const meta: AnalysisMeta = await (await fetch(key)).json();
       const get = async (f: string) => (await fetch(resolve(f))).arrayBuffer();
       const [b, s, w] = await Promise.all([get(meta.files.bands), get(meta.files.scalars), get(meta.files.wave)]);
       return new AudioData(meta, new Uint8Array(b), new Uint8Array(s), new Int8Array(w));
-    })();
+    })());
     p.catch(() => cache.delete(key));
     cache.set(key, p);
   }

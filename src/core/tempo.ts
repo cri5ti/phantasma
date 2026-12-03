@@ -22,6 +22,25 @@ export interface BeatInfo {
 export class Tempo {
   constructor(readonly sections: TempoSection[], private fallbackBeats: number[] = [], private duration = 0) {}
 
+  private shiftCache?: Map<number, Tempo>;
+  /** The same grid on a local clock where song time = local + dt (nested compositions). Cached per dt. */
+  shifted(dt: number): Tempo {
+    if (!dt) return this;
+    const k = Math.round(dt * 1000);
+    const m = (this.shiftCache ??= new Map());
+    let s = m.get(k);
+    if (!s) {
+      s = new Tempo(
+        this.sections.map((x) => ({ ...x, start: x.start - dt, end: x.end - dt, beatOffset: x.beatOffset - dt })),
+        this.fallbackBeats.map((b) => b - dt),
+        this.duration - dt,
+      );
+      if (m.size >= 500) m.clear(); // a time-remapped comp asks for a new shift every frame
+      m.set(k, s);
+    }
+    return s;
+  }
+
   sectionIndexAt(t: number): number {
     const s = this.sections;
     for (let i = 0; i < s.length; i++) if (t >= s[i].start && t < s[i].end) return i;

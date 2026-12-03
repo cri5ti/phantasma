@@ -2,7 +2,7 @@
 import type { AudioData } from '../core/audio';
 import { evalParams, type EvalCtx } from '../core/params';
 import type { Tempo } from '../core/tempo';
-import type { Layer, Lyrics, MediaItem } from '../core/types';
+import type { Layer, Lyrics, MediaItem, Project } from '../core/types';
 import { getGen } from '../gen/registry';
 import { hashString, type FrameCtx } from '../gen/types';
 import { applyTransform, COMMON_PARAMS, fitRect, MEDIA_PARAMS } from './common';
@@ -16,6 +16,22 @@ export interface Env {
   tempo: Tempo;
   media: Map<string, MediaItem>;
   lyrics?: Lyrics;
+  /** clips of the composition being drawn (precomposed sources look them up by id) */
+  layers?: Layer[];
+  /** the whole project (nested compositions) */
+  project?: Project;
+  /** composition nesting depth (0 = the one being rendered) */
+  depth?: number;
+  /**
+   * Remotion frame (of the enclosing timeline) at this composition's local 0 — media clips of nested compositions
+   * are placed with it, so no Sequence nesting is needed
+   */
+  f0?: number;
+  /**
+   * inside a time-remapped composition: how fast `t` runs against the video's clock (negative = backwards). Footage
+   * then takes its source second from `t` itself instead of playing along in a Sequence
+   */
+  warp?: number;
 }
 
 export const evalCtx = (env: Env, layer: Layer): EvalCtx => ({
@@ -38,7 +54,22 @@ export function frameCtx(env: Env, layer: Layer): FrameCtx {
     beat: env.tempo.at(env.t),
     seed: hashString(layer.id),
     lyrics: env.lyrics,
+    drawLayer: (id, ctx) => drawLayerInto(env, id, ctx),
   };
+}
+
+const drawing = new Set<string>();
+/** Draw a generator layer (content + its 2D transform) into ctx, guarding against precomp cycles. */
+export function drawLayerInto(env: Env, id: string, ctx: CanvasRenderingContext2D): boolean {
+  const l = env.layers?.find((x) => x.id === id);
+  if (!l || l.kind !== 'gen' || drawing.has(id) || drawing.size > 8) return false;
+  drawing.add(id);
+  try {
+    drawGen(ctx, l.gen, l.params, env, l, true);
+  } finally {
+    drawing.delete(id);
+  }
+  return true;
 }
 
 const pool = new Map<string, HTMLCanvasElement>();
@@ -101,7 +132,7 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, layer: Layer, env:
   ctx.save();
   applyTransform(ctx, c, env.W, env.H);
   ctx.fillStyle = '#fff';
-  ctx.fillRect(Math.max(0, r.x), Math.max(0, r.y), Math.min(env.W, r.w), Math.min(env.H, r.h));
+  ctx.fillRect(m.flipX ? env.W - r.x - r.w : r.x, r.y, r.w, r.h);
   ctx.restore();
 }
 
@@ -173,3 +204,4 @@ export function buildMask(layer: Layer, below: Layer | undefined, env: Env, scal
   }
   return acc.canvas;
 }
+

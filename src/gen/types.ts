@@ -19,9 +19,14 @@ export interface FrameCtx {
   seed: number;
   /** word-timed lyrics of the project (lyrics generator) */
   lyrics?: Lyrics;
+  /**
+   * Draw another (generator) layer of the project — its content and its own 2D transform, in stage units — into ctx.
+   * Used by precomposed sources (mesh deform of a layer). Returns false when it can't (missing, media layer, cycle).
+   */
+  drawLayer?: (id: string, ctx: CanvasRenderingContext2D) => boolean;
 }
 
-export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'scene';
+export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'scene' | 'skeleton' | 'deform';
 
 export interface GenDef {
   id: string;
@@ -31,6 +36,8 @@ export interface GenDef {
   draw(ctx: CanvasRenderingContext2D, p: Values, f: FrameCtx): void;
   /** named parameter sets (Inspector preset menu, Add menu entries) */
   presets?: Record<string, Partial<Values>>;
+  /** a picture for the timeline clip (project path or media id), from the clip's raw params; undefined = none (yet) */
+  thumb?(p: Record<string, unknown>): string | undefined;
 }
 
 export function mulberry32(a: number) {

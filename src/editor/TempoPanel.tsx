@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Draft } from 'immer';
 import type { TempoSection } from '../core/types';
+import { EditName, NumProp, PlainProp, Section } from './Props';
 import { fmtTime, store, useStore, useTime } from './store';
 
 /** Least-squares fit of tap times → (bpm, phase anchor). */
@@ -39,26 +40,21 @@ export const TempoPanel: React.FC<{ index: number }> = ({ index }) => {
 
   return (
     <div className="inspector">
-      <div className="ih">
-        <input className="name" value={s.label} onChange={(e) => editSection(index, (x) => { x.label = e.target.value; }, `sec${index}.label`)} />
+      <div className="ititle">
+        <EditName key={index} value={s.label} onChange={(v) => editSection(index, (x) => { x.label = v; }, `sec${index}.label`)} />
         <span className="tag">tempo section {index + 1}/{count}</span>
       </div>
-      <div className="isec open"><div className="isec-b">
+      <Section id="Tempo section" title="Tempo">
+        <NumProp id="sec.start" label="Start" value={s.start} step={0.01} disabled={index === 0} onChange={(v) => store.edit((p) => {
+          p.tempo[index].start = v;
+          if (index > 0) p.tempo[index - 1].end = v;
+        }, `sec${index}.start`)} />
+        <NumProp id="sec.end" label="End" value={s.end} step={0.01} disabled={index === count - 1} onChange={(v) => store.edit((p) => {
+          p.tempo[index].end = v;
+          if (index < p.tempo.length - 1) p.tempo[index + 1].start = v;
+        }, `sec${index}.end`)} />
+        <NumProp id="sec.bpm" label="BPM" value={s.bpm} step={0.01} min={1} onChange={(v) => editSection(index, (x) => { x.bpm = Math.max(1, v); }, `sec${index}.bpm`)} />
         <div className="grid2">
-          <label>Start</label>
-          <input type="number" step={0.01} value={+s.start.toFixed(3)} disabled={index === 0} onChange={(e) => store.edit((p) => {
-            const v = Number(e.target.value);
-            p.tempo[index].start = v;
-            if (index > 0) p.tempo[index - 1].end = v;
-          }, `sec${index}.start`)} />
-          <label>End</label>
-          <input type="number" step={0.01} value={+s.end.toFixed(3)} disabled={index === count - 1} onChange={(e) => store.edit((p) => {
-            const v = Number(e.target.value);
-            p.tempo[index].end = v;
-            if (index < p.tempo.length - 1) p.tempo[index + 1].start = v;
-          }, `sec${index}.end`)} />
-          <label>BPM</label>
-          <input type="number" step={0.01} value={s.bpm} onChange={(e) => editSection(index, (x) => { x.bpm = Math.max(1, Number(e.target.value)); }, `sec${index}.bpm`)} />
           <label />
           <div className="btns">
             <button onClick={() => setBpm(s.bpm * 2)}>×2</button>
@@ -75,8 +71,10 @@ export const TempoPanel: React.FC<{ index: number }> = ({ index }) => {
               </div>
             </>
           ) : null}
-          <label title="time of a downbeat — the bar grid is anchored here">Downbeat at</label>
-          <input type="number" step={0.001} value={+s.beatOffset.toFixed(4)} onChange={(e) => editSection(index, (x) => { x.beatOffset = Number(e.target.value); }, `sec${index}.off`)} />
+        </div>
+        <NumProp id="sec.off" label="Downbeat at" hint="time of a downbeat — the bar grid is anchored here" value={s.beatOffset} text={String(+s.beatOffset.toFixed(4))} step={0.001}
+          onChange={(v) => editSection(index, (x) => { x.beatOffset = v; }, `sec${index}.off`)} />
+        <div className="grid2">
           <label />
           <div className="btns">
             <button title="the playhead is on a downbeat" onClick={() => editSection(index, (x) => { x.beatOffset = +t.toFixed(4); })}>= playhead</button>
@@ -85,14 +83,12 @@ export const TempoPanel: React.FC<{ index: number }> = ({ index }) => {
             <button onClick={() => editSection(index, (x) => { x.beatOffset -= 0.01; }, `sec${index}.nudge`)}>−10ms</button>
             <button onClick={() => editSection(index, (x) => { x.beatOffset += 0.01; }, `sec${index}.nudge`)}>+10ms</button>
           </div>
-          <label>Beats / bar</label>
-          <input type="number" min={1} max={16} value={s.beatsPerBar} onChange={(e) => editSection(index, (x) => { x.beatsPerBar = Math.max(1, Math.round(Number(e.target.value))); })} />
-          <label>Color</label>
-          <input type="color" value={s.color ?? '#5b8cff'} onChange={(e) => editSection(index, (x) => { x.color = e.target.value; }, `sec${index}.color`)} />
         </div>
-      </div></div>
+        <NumProp id="sec.bpb" label="Beats / bar" value={s.beatsPerBar} step={1} min={1} max={16} perPx={0.1} onChange={(v) => editSection(index, (x) => { x.beatsPerBar = Math.max(1, Math.round(v)); }, `sec${index}.bpb`)} />
+        <PlainProp id="sec.color" label="Color"><input type="color" value={s.color ?? '#5b8cff'} onChange={(e) => editSection(index, (x) => { x.color = e.target.value; }, `sec${index}.color`)} /></PlainProp>
+      </Section>
 
-      <div className="isec open"><div className="isec-h"><span>Tap tempo</span></div><div className="isec-b">
+      <Section title="Tap tempo">
         <div className="hint">Play, then press <b>T</b> on every beat (first tap on a downbeat). {taps.length} taps.</div>
         {fit ? (
           <div className="tapfit">
@@ -101,9 +97,10 @@ export const TempoPanel: React.FC<{ index: number }> = ({ index }) => {
           </div>
         ) : null}
         <button onClick={() => store.set({ taps: [] })}>Clear taps</button>
-      </div></div>
+      </Section>
 
-      <div className="isec open"><div className="isec-h"><span>Structure</span></div><div className="isec-b btns">
+      <Section title="Structure">
+      <div className="btns">
         <button onClick={() => store.seek(s.start)}>Go to start</button>
         <button disabled={t <= s.start + 0.05 || t >= s.end - 0.05} onClick={() => store.edit((p) => {
           const cur = p.tempo[index];
@@ -123,7 +120,8 @@ export const TempoPanel: React.FC<{ index: number }> = ({ index }) => {
           });
           store.set({ sel: {} });
         }}>Delete (merge into neighbour)</button>
-      </div></div>
+      </div>
+      </Section>
     </div>
   );
 };

@@ -4,9 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>phantasma</title>
+    <style>
+      /* shown until the app has rendered; inline so it's up before any script loads. The spin is a transform
+         animation, so it keeps turning while the main thread is busy */
+      .boot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: 100vh; background: #0d0e12; color: #8a90a0; font: 12px system-ui, sans-serif; }
+      .boot i { width: 30px; height: 30px; border-radius: 50%; border: 3px solid #2a2e3a; border-top-color: #ff8a3d; animation: boot-spin 0.8s linear infinite; }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      body { margin: 0; background: #0d0e12; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="boot" role="status"><i></i><span id="boot-step">loading the editor…</span></div></div>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

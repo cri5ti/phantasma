@@ -1,4 +1,5 @@
-import type { ParamDef, Values } from '../core/params';
+import type React from 'react';
+import { parseColor, type ParamDef, type Values } from '../core/params';
 
 /** Params every layer has (transform + look). */
 export const COMMON_PARAMS: ParamDef[] = [
@@ -13,7 +14,99 @@ export const COMMON_PARAMS: ParamDef[] = [
   { key: 'saturate', type: 'number', default: 1, min: 0, max: 4, step: 0.01, group: 'Look' },
   { key: 'hue', label: 'Hue shift', type: 'number', default: 0, min: -180, max: 180, step: 1, group: 'Look' },
   { key: 'invert', type: 'number', default: 0, min: 0, max: 1, step: 0.01, group: 'Look' },
+  // 3D: the layer is a flat card turned in perspective (no bending). Layers never intersect each other in depth —
+  // each one is flattened in stack order, like cut-paper layers of a pop-up book.
+  { key: 'rotX', label: 'Tilt X°', type: 'number', default: 0, min: -180, max: 180, step: 0.1, group: '3D', hint: 'rotation around the horizontal axis through the pivot (pop-up: hinge at the bottom, pivot Y = 1)' },
+  { key: 'rotY', label: 'Turn Y°', type: 'number', default: 0, min: -180, max: 180, step: 0.1, group: '3D', hint: 'rotation around the vertical axis through the pivot (book page: pivot X = 0 or 1)' },
+  { key: 'z', label: 'Depth Z', type: 'number', default: 0, min: -4000, max: 1500, step: 1, group: '3D', hint: 'move toward (+) / away from (−) the camera, px' },
+  { key: 'pivotX', label: 'Pivot X', type: 'number', default: 0.5, min: -0.5, max: 1.5, step: 0.005, group: '3D', hint: '0 = left edge, 1 = right edge (follows Offset X/Y)' },
+  { key: 'pivotY', label: 'Pivot Y', type: 'number', default: 0.5, min: -0.5, max: 1.5, step: 0.005, group: '3D', hint: '0 = top edge, 1 = bottom edge' },
+  { key: 'persp', label: 'Perspective', type: 'number', default: 1800, min: 200, max: 12000, step: 10, group: '3D', hint: 'camera distance in px: smaller = stronger perspective' },
+  { key: 'depth', label: 'Parallax depth', type: 'number', default: 1, min: 0, max: 3, step: 0.01, group: '3D',
+    hint: 'distance for the camera parallax: equal to the camera Focus depth = stays put, smaller = behind (slides with the camera), bigger = in front (slides against it)' },
+  // tint: a colour matrix (SVG filter) applied before the CSS look filters
+  { key: 'tint', label: 'Tint colour', type: 'color', default: '#20304f', group: 'Tint' },
+  { key: 'tintAmt', label: 'Tint amount', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Tint' },
+  { key: 'tintMode', label: 'Tint mode', type: 'select', default: 'multiply', options: ['multiply', 'colorize', 'fill', 'add'], group: 'Tint', static: true,
+    hint: 'multiply = coloured light · colorize = luminance × colour · fill = flat colour (depth haze, silhouettes) · add = glow' },
 ];
+
+/**
+ * Project camera (Inspector → project → Camera): keyframe Pan X to truck left ↔ right around the subject.
+ * Layers at the Focus depth stay put; farther layers (smaller depth) slide with the camera, nearer ones (bigger depth)
+ * slide against it — fake 3D parallax with the subject held in place.
+ */
+export const CAMERA_PARAMS: ParamDef[] = [
+  { key: 'camX', label: 'Pan X', type: 'number', default: 0, min: -1000, max: 1000, step: 0.5, group: 'Camera', hint: 'camera position, px per unit of depth away from the focus — keyframe it for a slow truck' },
+  { key: 'camY', label: 'Pan Y', type: 'number', default: 0, min: -1000, max: 1000, step: 0.5, group: 'Camera' },
+  { key: 'focus', label: 'Focus depth', type: 'number', default: 1, min: 0, max: 3, step: 0.01, group: 'Camera', hint: 'the depth that stays still (put the character here): layers in front move against the camera, layers behind move with it' },
+  { key: 'camZoom', label: 'Zoom', type: 'number', default: 1, min: 0.2, max: 4, step: 0.001, group: 'Camera', hint: 'scaled by each layer\'s depth (far layers zoom less)' },
+  { key: 'camRot', label: 'Roll°', type: 'number', default: 0, min: -45, max: 45, step: 0.05, group: 'Camera' },
+];
+
+export interface CamState { x: number; y: number; zoom: number; rot: number; focus: number }
+export const CAM_IDENTITY: CamState = { x: 0, y: 0, zoom: 1, rot: 0, focus: 1 };
+
+export function cameraState(c: Values): CamState {
+  return { x: c.camX, y: c.camY, zoom: c.camZoom, rot: c.camRot, focus: c.focus };
+}
+
+/** The camera as a matrix in stage px for a layer at depth d (same as cameraCss with its centre origin). */
+export function cameraMatrix(cam: CamState, d: number, W: number, H: number): DOMMatrix {
+  const p = d - cam.focus;
+  return new DOMMatrix().translate(W / 2 - cam.x * p, H / 2 - cam.y * p).rotate(-cam.rot * d).scale(1 + (cam.zoom - 1) * d).translate(-W / 2, -H / 2);
+}
+
+/** The layer's 2D transform (applyTransform) as a matrix in stage px. */
+export function layerMatrix(c: Values, W: number, H: number): DOMMatrix {
+  return new DOMMatrix().translate(W / 2 + c.x, H / 2 + c.y).rotate(c.rotation).scale(c.scale).translate(-W / 2, -H / 2);
+}
+
+/** CSS transform of the camera for a layer at parallax depth d (about the stage centre). */
+export function cameraCss(cam: CamState, d: number): string | undefined {
+  const p = d - cam.focus; // offset from the focus plane: < 0 behind (moves with the camera), > 0 in front (against it)
+  const z = 1 + (cam.zoom - 1) * d;
+  const tx = -cam.x * p, ty = -cam.y * p, r = -cam.rot * d;
+  if (!tx && !ty && z === 1 && !r) return undefined;
+  return `translate(${tx}px, ${ty}px) rotate(${r}deg) scale(${z})`;
+}
+
+const has3d = (c: Values) => !!(c.rotX || c.rotY || c.z);
+
+/** CSS for the layer's 3D card turn: `perspective` goes on the wrapper, `transform` on the content (stage px). */
+export function css3d(c: Values, W: number, H: number, include2d: boolean): { wrap: React.CSSProperties; transform: string } {
+  const t2 = `rotate(${c.rotation}deg) scale(${c.scale})`;
+  if (!has3d(c)) return { wrap: {}, transform: include2d ? `translate(${c.x}px, ${c.y}px) ${t2}` : 'none' };
+  const dx = (c.pivotX - 0.5) * W, dy = (c.pivotY - 0.5) * H;
+  // origin stays at the centre; move to the pivot, turn, move back (so 2D rotate/scale keep their centre pivot)
+  const turn = `translate3d(${dx}px, ${dy}px, ${c.z}px) rotateX(${c.rotX}deg) rotateY(${c.rotY}deg) translate(${-dx}px, ${-dy}px)`;
+  const transform = include2d
+    ? `translate(${c.x}px, ${c.y}px) ${turn} ${t2}`
+    // generator canvases draw x/y/rotate/scale themselves: only the turn, with the pivot following the offset
+    : `translate(${c.x}px, ${c.y}px) ${turn} translate(${-c.x}px, ${-c.y}px)`;
+  return { wrap: { perspective: `${Math.max(1, c.persp)}px`, perspectiveOrigin: '50% 50%' }, transform };
+}
+
+/** feColorMatrix values for the tint, or null when the tint is off. */
+export function tintMatrix(c: Values): string | null {
+  const a = Math.max(0, Math.min(1, Number(c.tintAmt) || 0));
+  if (a <= 0.0005) return null;
+  const [r8, g8, b8] = parseColor(String(c.tint));
+  const col = [r8 / 255, g8 / 255, b8 / 255];
+  const L = [0.2126, 0.7152, 0.0722];
+  const rows = col.map((k, i) => {
+    const id = [0, 0, 0].map((_, j) => (i === j ? 1 : 0));
+    let m: number[], off = 0;
+    switch (c.tintMode) {
+      case 'colorize': m = id.map((v, j) => (1 - a) * v + a * k * L[j]); break;
+      case 'fill': m = id.map((v) => (1 - a) * v); off = a * k; break;
+      case 'add': m = id; off = a * k; break;
+      default: m = id.map((v) => v * (1 - a + a * k)); // multiply
+    }
+    return [...m, 0, off].map((v) => +v.toFixed(4)).join(' ');
+  });
+  return [...rows, '0 0 0 1 0'].join('  ');
+}
 
 /** Generator layers only: echoes of the layer's own recent past, faded + blurred (deterministic, scrub-safe). */
 export const TRAIL_PARAMS: ParamDef[] = [
@@ -46,13 +139,24 @@ export const MEDIA_PARAMS: ParamDef[] = [
 
 export const VIDEO_PARAMS: ParamDef[] = [
   ...MEDIA_PARAMS,
+  // time remap on: the keyframed `time` param (core/remap.ts timeDef) takes the place of in-point + speed
+  { key: 'remap', label: 'Time remap', type: 'bool', default: false, group: 'Media', static: true, hint: 'keyframe which source second shows when (speed ramps, holds, reverse): adds a Time property keyed to play what the clip plays now' },
   { key: 'offset', label: 'Clip in (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.01, group: 'Media', static: true },
-  { key: 'speed', type: 'number', default: 1, min: 0.1, max: 4, step: 0.01, group: 'Media', static: true },
+  { key: 'speed', type: 'number', default: 1, min: 0, max: 4, step: 0.01, group: 'Media', static: true, hint: '0 = freeze: shows the single frame at Clip in' },
+  { key: 'flow', label: 'Optical flow', type: 'bool', default: false, group: 'Media', static: true, hint: 'play an optical-flow interpolated copy of the clip (smooth slow motion) — compute it below; off or not computed = the original frames' },
   { key: 'loop', type: 'bool', default: true, group: 'Media', static: true },
 ];
 
-export function cssFilter(c: Values): string {
+/** a composition placed as a clip */
+export const COMP_PARAMS: ParamDef[] = [
+  { key: 'remap', label: 'Time remap', type: 'bool', default: false, group: 'Composition', static: true, hint: 'keyframe which second of the composition shows when (speed ramps, holds, reverse): adds a Time property keyed to play what the clip plays now' },
+  { key: 'offset', label: 'Comp in (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.01, group: 'Composition', static: true },
+  { key: 'loop', type: 'bool', default: false, group: 'Composition', static: true },
+];
+
+export function cssFilter(c: Values, tintId?: string | null): string {
   const f: string[] = [];
+  if (tintId) f.push(`url(#${tintId})`);
   if (c.blur > 0) f.push(`blur(${c.blur}px)`);
   if (c.brightness !== 1) f.push(`brightness(${c.brightness})`);
   if (c.contrast !== 1) f.push(`contrast(${c.contrast})`);
@@ -80,4 +184,146 @@ export function fitRect(fit: string, mw: number, mh: number, W: number, H: numbe
   const s = fit === 'cover' ? Math.max(W / mw, H / mh) : Math.min(W / mw, H / mh);
   const w = mw * s, h = mh * s;
   return { x: (W - w) * fx, y: (H - h) * fy, w, h };
+}
+
+// ---- colour grading ---------------------------------------------------------------------------------------------
+// Every layer can be graded (Inspector → Color / Color · Tones / Color · Channels). The grade is one SVG filter, applied
+// before the CSS look filters, identical in the editor and the final render:
+//   1. a transfer curve per channel (feComponentTransfer, 64 steps) built from exposure, white balance, channel
+//      gain / lift / gamma, tonal levels + colour balance (shadows / midtones / highlights), blacks / whites, contrast
+//   2. hue + saturation (one colour matrix)
+//   3. vibrance: saturation that leaves already-saturated colours alone (chroma-weighted blend)
+// Params live outside COMMON_PARAMS so new layers don't carry them; a neutral grade adds no filter at all.
+
+const NEUTRAL = '#808080';
+export const GRADE_PARAMS: ParamDef[] = [
+  { key: 'gBypass', label: 'Bypass grade', type: 'bool', default: false, group: 'Color', hint: 'compare with the ungraded picture' },
+  { key: 'gExposure', label: 'Exposure', type: 'number', default: 0, min: -4, max: 4, step: 0.01, group: 'Color', hint: 'stops (+1 = twice as bright)' },
+  { key: 'gTemp', label: 'Temperature', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Color', hint: 'cool (−) ↔ warm (+)' },
+  { key: 'gTintGM', label: 'Tint', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Color', hint: 'green (−) ↔ magenta (+)' },
+  { key: 'gContrast', label: 'Contrast', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color', hint: 'S-curve around the pivot (black and white points stay put)' },
+  { key: 'gPivot', label: 'Contrast pivot', type: 'number', default: 0.45, min: 0.1, max: 0.9, step: 0.005, group: 'Color', hint: 'the grey level contrast turns around' },
+  { key: 'gSat', label: 'Saturation', type: 'number', default: 1, min: 0, max: 3, step: 0.005, group: 'Color' },
+  { key: 'gVibrance', label: 'Vibrance', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color', hint: 'saturation for the muted colours only (skin and already-vivid colours are spared)' },
+  { key: 'gHue', label: 'Hue', type: 'number', default: 0, min: -180, max: 180, step: 0.5, group: 'Color', hint: 'rotate all hues (degrees)' },
+
+  { key: 'gBlacks', label: 'Blacks', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Tones', hint: 'lift (+) or crush (−) the black point' },
+  { key: 'gShadows', label: 'Shadows', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones' },
+  { key: 'gMids', label: 'Midtones', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones' },
+  { key: 'gHighlights', label: 'Highlights', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones' },
+  { key: 'gWhites', label: 'Whites', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Tones', hint: 'raise (+) or pull down (−) the white point' },
+  { key: 'gShadowCol', label: 'Shadow colour', type: 'color', default: NEUTRAL, group: 'Color · Tones', hint: 'colour pushed into the shadows (grey = none)' },
+  { key: 'gShadowAmt', label: 'Shadow tint', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Color · Tones' },
+  { key: 'gMidCol', label: 'Midtone colour', type: 'color', default: NEUTRAL, group: 'Color · Tones' },
+  { key: 'gMidAmt', label: 'Midtone tint', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Color · Tones' },
+  { key: 'gHighCol', label: 'Highlight colour', type: 'color', default: NEUTRAL, group: 'Color · Tones' },
+  { key: 'gHighAmt', label: 'Highlight tint', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Color · Tones' },
+  { key: 'gBalance', label: 'Tone balance', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones', hint: 'moves the shadows / highlights split darker (−) or brighter (+)' },
+
+  { key: 'gRGain', label: 'Red gain', type: 'number', default: 1, min: 0, max: 2, step: 0.005, group: 'Color · Channels' },
+  { key: 'gGGain', label: 'Green gain', type: 'number', default: 1, min: 0, max: 2, step: 0.005, group: 'Color · Channels' },
+  { key: 'gBGain', label: 'Blue gain', type: 'number', default: 1, min: 0, max: 2, step: 0.005, group: 'Color · Channels' },
+  { key: 'gRLift', label: 'Red lift', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Channels', hint: 'added to the channel (moves its blacks)' },
+  { key: 'gGLift', label: 'Green lift', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Channels' },
+  { key: 'gBLift', label: 'Blue lift', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Channels' },
+  { key: 'gRGamma', label: 'Red gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels', hint: '>1 brightens the channel\'s midtones' },
+  { key: 'gGGamma', label: 'Green gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels' },
+  { key: 'gBGamma', label: 'Blue gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels' },
+];
+
+/** starting looks (Inspector → Color → Look); values not listed go back to neutral */
+export const GRADE_PRESETS: Record<string, Record<string, number | string>> = {
+  'Teal & orange': { gContrast: 0.25, gSat: 1.05, gVibrance: 0.2, gShadowCol: '#1d6f86', gShadowAmt: 0.55, gHighCol: '#ff9b45', gHighAmt: 0.45, gMidCol: '#c98a5c', gMidAmt: 0.1 },
+  'Warm film': { gTemp: 22, gContrast: 0.18, gBlacks: 0.04, gSat: 0.9, gHighCol: '#ffd59a', gHighAmt: 0.3, gShadowCol: '#5b3a2a', gShadowAmt: 0.25 },
+  'Cool night': { gTemp: -35, gExposure: -0.4, gContrast: 0.2, gSat: 0.8, gShadowCol: '#1b2f6b', gShadowAmt: 0.6, gHighCol: '#a9d4ff', gHighAmt: 0.2 },
+  'Bleach bypass': { gSat: 0.45, gContrast: 0.45, gBlacks: -0.03, gWhites: 0.05, gMids: -0.05 },
+  'Faded matte': { gBlacks: 0.12, gWhites: -0.06, gContrast: -0.15, gSat: 0.85, gShadowCol: '#4a5a6a', gShadowAmt: 0.25 },
+  'Neon pop': { gVibrance: 0.7, gSat: 1.2, gContrast: 0.3, gExposure: 0.1, gMidCol: '#ff3fbf', gMidAmt: 0.12 },
+  'Mono': { gSat: 0, gContrast: 0.25 },
+  'Sepia': { gSat: 0, gMidCol: '#a8794a', gMidAmt: 0.55, gHighCol: '#ffe2b0', gHighAmt: 0.3, gShadowCol: '#3a2412', gShadowAmt: 0.35, gContrast: 0.1 },
+};
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const smooth = (a: number, b: number, x: number) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+/** a colour's push per channel: its deviation from its own grey (so a tint moves hue, not brightness) */
+function colorPush(c: unknown): [number, number, number] {
+  const [r, g, b] = parseColor(String(c ?? NEUTRAL));
+  const v = [r / 255, g / 255, b / 255];
+  const m = (v[0] + v[1] + v[2]) / 3;
+  return [v[0] - m, v[1] - m, v[2] - m];
+}
+
+export interface GradeSpec {
+  /** feComponentTransfer tableValues per channel (or null: identity) */
+  tables: [string, string, string] | null;
+  /** feColorMatrix values for hue + saturation (or null) */
+  matrix: string | null;
+  /** vibrance amount (−1..1), 0 = none */
+  vibrance: number;
+}
+
+const N_STEPS = 64;
+
+/** the grade as SVG filter parts, or null when the grade is neutral */
+export function gradeSpec(g: Values): GradeSpec | null {
+  if (g.gBypass === true) return null;
+  const n = (k: string, d: number) => (typeof g[k] === 'number' && Number.isFinite(g[k]) ? g[k] as number : d);
+  const exp = Math.pow(2, n('gExposure', 0));
+  const temp = n('gTemp', 0) / 100, gm = n('gTintGM', 0) / 100;
+  const wb = [1 + 0.22 * temp + 0.06 * gm, 1 + 0.02 * temp - 0.16 * gm, 1 - 0.22 * temp + 0.06 * gm];
+  const gain = [n('gRGain', 1), n('gGGain', 1), n('gBGain', 1)];
+  const lift = [n('gRLift', 0), n('gGLift', 0), n('gBLift', 0)];
+  const gam = [n('gRGamma', 1), n('gGGamma', 1), n('gBGamma', 1)];
+  const sh = n('gShadows', 0), mid = n('gMids', 0), hi = n('gHighlights', 0);
+  const pS = colorPush(g.gShadowCol), pM = colorPush(g.gMidCol), pH = colorPush(g.gHighCol);
+  const aS = n('gShadowAmt', 0), aM = n('gMidAmt', 0), aH = n('gHighAmt', 0);
+  const bal = n('gBalance', 0) * 0.25;
+  const blacks = n('gBlacks', 0), whites = n('gWhites', 0);
+  const con = n('gContrast', 0), piv = Math.min(0.95, Math.max(0.05, n('gPivot', 0.45)));
+  const k = con >= 0 ? 1 + 2 * con : 1 / (1 - 2 * con); // slope at the pivot
+
+  const curveOn = exp !== 1 || temp || gm || gain.some((v) => v !== 1) || lift.some((v) => v) || gam.some((v) => v !== 1)
+    || sh || mid || hi || aS || aM || aH || blacks || whites || con;
+  let tables: GradeSpec['tables'] = null;
+  if (curveOn) {
+    tables = [0, 1, 2].map((ch) => {
+      const out: string[] = [];
+      for (let i = 0; i < N_STEPS; i++) {
+        let x = i / (N_STEPS - 1);
+        x *= exp * wb[ch];                                     // exposure + white balance
+        x = lift[ch] + x * gain[ch];                           // channel lift / gain
+        x = Math.pow(clamp01(x), 1 / Math.max(0.05, gam[ch])); // channel gamma
+        // tonal ranges (weights on the channel value; the split moves with the balance)
+        const y = clamp01(x - bal);
+        const ws = 1 - smooth(0, 0.55, y), wh = smooth(0.45, 1, y), wm = Math.max(0, 1 - ws - wh);
+        x += 0.35 * (sh * ws + mid * wm + hi * wh);
+        x += 0.6 * (aS * pS[ch] * ws + aM * pM[ch] * wm + aH * pH[ch] * wh);
+        x = blacks + clamp01(x) * (1 + whites - blacks);       // black / white points
+        x = clamp01(x);
+        if (con) x = x < piv ? piv * Math.pow(x / piv, k) : 1 - (1 - piv) * Math.pow((1 - x) / (1 - piv), k); // S-curve
+        out.push(clamp01(x).toFixed(4));
+      }
+      return out.join(' ');
+    }) as [string, string, string];
+  }
+
+  // hue rotation × saturation (luminance-preserving, Rec.709 weights — the SVG definitions)
+  const sat = n('gSat', 1), hue = (n('gHue', 0) * Math.PI) / 180;
+  let matrix: string | null = null;
+  if (sat !== 1 || hue) {
+    const L = [0.2126, 0.7152, 0.0722];
+    const S = [0, 1, 2].map((r) => [0, 1, 2].map((c) => (r === c ? sat + (1 - sat) * L[c] : (1 - sat) * L[c])));
+    const cs = Math.cos(hue), sn = Math.sin(hue);
+    const Hm = [
+      [0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928],
+      [0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.14, 0.072 - cs * 0.072 - sn * 0.283],
+      [0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072],
+    ];
+    const M = [0, 1, 2].map((r) => [0, 1, 2].map((c) => S[r][0] * Hm[0][c] + S[r][1] * Hm[1][c] + S[r][2] * Hm[2][c]));
+    matrix = [...M.map((row) => [...row, 0, 0].map((v) => +v.toFixed(5)).join(' ')), '0 0 0 1 0'].join('  ');
+  }
+  const vibrance = Math.max(-1, Math.min(1, n('gVibrance', 0)));
+  if (!tables && !matrix && !vibrance) return null;
+  return { tables, matrix, vibrance };
 }

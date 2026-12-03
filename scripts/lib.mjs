@@ -48,10 +48,13 @@ export function probe(file) {
   const j = JSON.parse(r.stdout);
   const v = j.streams.find((s) => s.codec_type === 'video');
   const [n, d] = (v?.r_frame_rate ?? '0/1').split('/').map(Number);
+  // phone footage is often stored sideways with a rotation flag: report the size it displays at
+  const rot = Number(v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0);
+  const turned = Math.abs(rot) % 180 === 90;
   return {
     duration: Number(j.format.duration ?? 0),
-    width: v?.width ?? 0,
-    height: v?.height ?? 0,
+    width: (turned ? v?.height : v?.width) ?? 0,
+    height: (turned ? v?.width : v?.height) ?? 0,
     fps: d ? n / d : 0,
     hasAudio: j.streams.some((s) => s.codec_type === 'audio'),
   };
@@ -78,4 +81,54 @@ export function run(cmd, args, opts = {}) {
 
 export function slug(s) {
   return s.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60).toLowerCase();
+}
+
+// ---- media folders --------------------------------------------------------------------------------------------
+// Footage comes only from the project's media folders (project.mediaFolders, edited in the Media panel), plus the
+// storyboard's stock download folder. Default: footage/. Older projects without the setting keep the folders their
+// media.json already used, so nothing disappears. Entries are folders (any depth) or single files, relative to the
+// project folder. Keep in sync with server/mediaFolders.ts.
+
+export const DEFAULT_MEDIA_FOLDERS = ['footage'];
+
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const cleanRel = (s) => String(s).replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
+
+/** where stock downloads land: stock/ when a project already has it, else footage/stock/ */
+export function stockDir(dir) {
+  return fs.existsSync(path.join(dir, 'stock')) ? 'stock' : 'footage/stock';
+}
+
+/** the configured media folders (or the legacy / default ones) — without the stock folder */
+export function mediaFolders(dir) {
+  const p = readJson(path.join(dir, PROJECT_FILE));
+  if (Array.isArray(p?.mediaFolders)) return p.mediaFolders.map(cleanRel).filter((x) => x && !x.startsWith('..'));
+  const known = readJson(path.join(dir, WORK, 'media.json'))?.media ?? [];
+  const legacy = [...new Set(known.filter((m) => !m.remote && m.src && !/^https?:/.test(m.src)).map((m) => (m.src.includes('/') ? m.src.split('/')[0] : m.src)))];
+  return legacy.length ? legacy : DEFAULT_MEDIA_FOLDERS;
+}
+
+/** media files (relative paths) in the media folders + the stock folder */
+export function walkMedia(dir) {
+  const exts = new Set([...VIDEO_EXT, ...IMAGE_EXT]);
+  const out = new Set();
+  for (const entry of [...mediaFolders(dir), stockDir(dir)]) {
+    const abs = path.join(dir, entry);
+    if (!fs.existsSync(abs)) continue;
+    const files = fs.statSync(abs).isDirectory() ? walk(dir, entry) : [entry];
+    for (const f of files) if (exts.has(path.extname(f).toLowerCase())) out.add(f);
+  }
+  return [...out].sort();
+}
+
+/** every media id the project refers to (clips in all compositions, storyboard picks, board cards) */
+export function usedMediaIds(dir) {
+  const p = readJson(path.join(dir, PROJECT_FILE));
+  const ids = new Set();
+  const visit = (v) => {
+    if (Array.isArray(v)) v.forEach(visit);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'media' && typeof x === 'string') ids.add(x); else visit(x); }
+  };
+  visit(p);
+  return ids;
 }

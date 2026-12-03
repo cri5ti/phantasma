@@ -2,6 +2,9 @@
 
 - [architecture.md](architecture.md) — system map: stages, processes, project folder, rendering model, AI layer,
   and the conventions coding agents must follow. **Read first.**
+- [plan.md](plan.md) — the Plan stage: boards, image paste, inline tags, shot prompts, blocking timeline.
+- [morph.md](morph.md) — Morph transitions → layered 2.5D morphing: paired AI mattes, alpha/validity compositing,
+  occlusion + reconstruction, layer hierarchy; model evaluation and phases (design).
 - [lyrics.md](lyrics.md) — the Lyrics stage: data model, editor, measurements, AI chat, library, export, song link.
 
 Keep these current when behaviour changes; one spec per stage, status and open questions at the bottom.

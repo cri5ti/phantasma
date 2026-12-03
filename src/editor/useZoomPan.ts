@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const MAX = 8;
 // don't start a pan from things you click
-const INTERACTIVE = 'button, input, select, textarea, a, .sb-caption, .peek';
+const INTERACTIVE = 'button, input, select, textarea, a, .peek';
 
 export function useZoomPan() {
   const viewRef = useRef<HTMLDivElement>(null);   // clipping viewport (its box = the unzoomed picture area)
@@ -63,8 +63,21 @@ export function useZoomPan() {
         s.x -= e.deltaX * k;
         s.y -= e.deltaY * k;
         apply();
+      } else {
+        // not zoomed: two-finger scroll scrubs the playhead (works in fullscreen too)
+        const pl = (window as any).__player as { getCurrentFrame(): number; seekTo(f: number): void } | undefined;
+        if (!pl) return;
+        e.preventDefault();
+        const k = e.deltaMode === 1 ? 16 : 1;
+        const d = (Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * k;
+        const now = performance.now();
+        if (now - scrub.t > 250) scrub.f = pl.getCurrentFrame();
+        scrub.t = now;
+        scrub.f = Math.max(0, scrub.f + d * 0.25);
+        pl.seekTo(Math.round(scrub.f));
       }
     };
+    const scrub = { f: 0, t: 0 };
     // Safari: trackpad pinch arrives as gesture events
     let base = 1;
     const onGStart = (e: any) => { e.preventDefault(); base = st.current.z; };
@@ -114,5 +127,11 @@ export function useZoomPan() {
     };
   }, [apply, zoomAt]);
 
-  return { viewRef, zoomRef, zoom, reset };
+  /** zoom by a factor about the middle of the viewport (the View menu) */
+  const zoomBy = useCallback((f: number) => {
+    const r = viewRef.current?.getBoundingClientRect();
+    if (r) zoomAt(st.current.z * f, r.left + r.width / 2, r.top + r.height / 2);
+  }, [zoomAt]);
+
+  return { viewRef, zoomRef, zoom, reset, zoomBy };
 }

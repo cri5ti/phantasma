@@ -1,21 +1,35 @@
 // Tiny external store: project document with undo/redo + UI state.
+import type { KeyView } from '../comp/chromaKey';
 import { produce, type Draft } from 'immer';
 import { useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
 import { Tempo } from '../core/tempo';
 import { emptyStoryboard } from '../core/storyboard';
+import { auditionOf, containerOf } from '../core/timeline';
 import type { MediaItem, Project, StockRef, Storyboard } from '../core/types';
+import type { ActionEntry } from '../core/history';
+import type { Src } from './tracks';
+import { attribute } from './history/scopes';
+import { syncDawLyrics } from '../core/dawLyrics';
+import { syncMainSheet, syncSheetFromTimed } from '../core/lyricSync';
+
+/**
+ * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
+ * project before and after the edit and returns the project to keep. Pure functions (src/core).
+ */
+const RULES: ((before: Project, after: Project) => Project)[] = [syncMainSheet, syncDawLyrics, syncSheetFromTimed];
 
 export interface Selection {
   layerId?: string;
   maskId?: string;
   section?: number;
-  shotId?: string;
   /** lyrics lane: a line, or one word of it */
   lyric?: { line: string; word?: number };
   /** extra selected layers (Ctrl/Shift+click) — layerId stays the primary one */
   layerIds?: string[];
   groupId?: string;
+  /** a cut between two clips: the incoming clip's id (its transition, or the bare edge) */
+  trans?: string;
 }
 
 /** a keyframe in the dopesheet: layer + param path ("p.<key>" | "m.<maskId>.<key>") + time */
@@ -25,8 +39,9 @@ export interface KeyRef {
   t: number;
 }
 
-export type Mode = 'lyrics' | 'edit' | 'story' | 'find' | 'render';
-export type SideTab = 'brief' | 'shot' | 'board' | 'ai';
+/** the stages, in top-bar order */
+export const MODES = ['plan', 'lyrics', 'daw', 'media', 'edit', 'render'] as const;
+export type Mode = (typeof MODES)[number];
 
 export interface UIState {
   project: Project;
@@ -48,15 +63,14 @@ export interface UIState {
   saveState: 'saved' | 'dirty' | 'saving' | 'error';
   canUndo: boolean;
   canRedo: boolean;
+  /** bumps whenever the action log changes (history panel) */
+  histVer: number;
   taps: number[];
-  /** editor stage: storyboard (pre-production) or full timeline editing */
+  /** the open stage (top-bar tabs) */
   mode: Mode;
-  sideTab: SideTab;
-  /** draw the storyboard thumbs over the preview */
-  sbOverlay: boolean;
-  /** play candidate preview clips instead of stills in the overlay */
-  sbMotion: boolean;
-  /** long-running storyboard action (AI, search, download) */
+  /** Media stage sub-tab */
+  mediaTab: 'library' | 'stock';
+  /** long-running action (AI, search, download) */
   busy: string | null;
   /** run shown in the AI log tab (null = newest) */
   aiRun: string | null;
@@ -68,19 +82,60 @@ export interface UIState {
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail */
   footMenu: { x: number; y: number; ref: StockRef } | null;
-  /** layers expanded into dopesheet tracks */
+  /** tracks expanded into dopesheet key rows */
   dope: string[];
+  /** params shown in the timeline's graph rows (dopesheet.ts graphId: track | param path) */
+  graph: string[];
+  /** composition open in the timeline / player (null = the main one) */
+  comp: string | null;
+  /** how we got into the open comp: the compositions (and views) to go back to, outermost first */
+  compTrail: { comp: string | null; t: number; zoom: number; scroll: number }[];
+  /** media panel: highlighted item (footage id or `comp:<id>`) */
+  mediaSel: string | null;
+  /** "place footage" mode (double-click in the Media panel): the source follows the pointer over the timeline until a click places it (Esc cancels) */
+  placing: Src | null;
+  /** targeted track (click a track head): new clips go there when it has room */
+  trackSel: string | null;
+  /** media scan in progress (Media panel progress bar) */
+  scan: { phase: string; done: number; total: number; file: string } | null;
+  /** the properties (right) panel is hidden */
+  sideOff: boolean;
+  /** timeline edit mode: normal (clips move alone) or ripple (later clips on every track follow moves, trims, deletes) */
+  editMode: 'normal' | 'ripple';
+  /** preview cache (previewCache.ts): on, how many seconds from the playhead, what the background render is doing */
+  pcache: boolean;
+  pcacheSecs: number;
+  pcacheStatus: { phase: string; done: number; total: number; error: string } | null;
+  /** background jobs (server/jobs.ts) — see jobs.ts */
+  jobs: import('./jobs').JobView[];
   /** selected keyframes (dopesheet) */
   keySel: KeyRef[];
+  /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
+  meshEdit: 'off' | 'mesh' | 'animate';
+  /** green screen key on the player: picking the screen colour on a clip's raw footage, or looking at its matte */
+  keyView: KeyView | null;
+  /** animate mode: drag falloff radius (source px); 0 = move one point */
+  meshRadius: number;
 }
 
 type Listener = () => void;
 
+/** store.edit options: `merge` coalesces rapid edits with the same key (drags) into one action; `label` names it */
+export interface EditOpts { merge?: string; label?: string; /** file it under this scope (bookkeeping edits, e.g. a snapshot's base pointer) */ scope?: string }
+/** an action of the log and the project as it was right after it */
+interface Step { e: ActionEntry; state: Project; /** its label was given, not derived (kept when later edits coalesce into it) */ named?: boolean }
+const MAX_STEPS = 300;
+
 class Store {
   state: UIState;
   private listeners = new Set<Listener>();
-  private undo: Project[] = [];
-  private redo: Project[] = [];
+  /**
+   * The action log (undo / redo / history panel): steps[0] is the state the session started from (or the oldest kept),
+   * `ptr` the step the project is at. Undo / redo / jump move the pointer; a new edit drops the steps after it.
+   */
+  private steps: Step[];
+  private ptr = 0;
+  private seq = 0;
   private lastMerge: { key: string; at: number } | null = null;
   private saveTimer: any = null;
   /** time is kept outside the main state so playback doesn't re-render the world */
@@ -89,6 +144,7 @@ class Store {
   seekHandler: ((t: number) => void) | null = null;
 
   constructor(project: Project) {
+    this.steps = [{ e: { id: 0, at: Date.now(), label: 'Opened the project', scopes: [], count: 1 }, state: project }];
     this.state = {
       project,
       media: [],
@@ -107,19 +163,34 @@ class Store {
       saveState: 'saved',
       canUndo: false,
       canRedo: false,
+      histVer: 0,
       taps: [],
-      mode: !project.audio ? 'lyrics' : project.storyboard?.shots.length && !project.layers.some((l) => l.shot) ? 'story' : 'edit',
-      sideTab: 'brief',
-      sbOverlay: true,
-      sbMotion: false,
+      mode: !project.audio ? 'lyrics' : 'edit',
+      mediaTab: 'library',
       busy: null,
       aiRun: null,
       hoverRef: null,
       peek: null,
       focusGroup: null,
       footMenu: null,
+      meshEdit: 'off',
+      keyView: null,
+      meshRadius: 120,
       dope: [],
+      graph: [],
       keySel: [],
+      comp: null,
+      compTrail: [],
+      mediaSel: null,
+      placing: null,
+      trackSel: null,
+      scan: null,
+      jobs: [],
+      pcache: (() => { try { return localStorage.getItem('mv.pcache') === '1'; } catch { return false; } })(),
+      pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs')) || 10; } catch { return 10; } })(),
+      pcacheStatus: null,
+      editMode: (() => { try { return localStorage.getItem('mv.tl.editMode') === 'ripple' ? 'ripple' : 'normal'; } catch { return 'normal'; } })(),
+      sideOff: (() => { try { return localStorage.getItem('mv.side.off') === '1'; } catch { return false; } })(),
     };
   }
 
@@ -132,6 +203,11 @@ class Store {
     return () => void this.timeListeners.delete(l);
   };
   private emit() {
+    // an undo (or a delete) can take away the open composition: fall back to the main timeline
+    const c = this.state.comp;
+    if (c && !this.state.project.comps?.some((x) => x.id === c)) {
+      this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [], graph: [] };
+    }
     this.listeners.forEach((l) => l());
   }
 
@@ -146,17 +222,22 @@ class Store {
     this.timeListeners.forEach((l) => l());
   }
 
+  /** length of the open composition (s) */
+  get duration() {
+    return containerOf(this.state.project, this.state.comp).duration;
+  }
+
   /** seek the player (and the store) */
   seek(t: number) {
     const p = this.state.project;
-    t = Math.max(0, Math.min(p.duration - 1 / p.fps, t));
+    t = Math.max(0, Math.min(this.duration - 1 / p.fps, t));
     this.setTime(t);
     this.seekHandler?.(t);
   }
 
   /** Loop playback over [a, b] (A/B points), jump to A, optionally start playing. */
   loopRange(a: number, b: number, play = false) {
-    const d = this.state.project.duration;
+    const d = this.duration;
     const lo = Math.max(0, Math.min(a, b)), hi = Math.min(d, Math.max(a, b));
     if (hi - lo < 1 / this.state.project.fps) return;
     this.set({ inPoint: +lo.toFixed(3), outPoint: +hi.toFixed(3), loop: true });
@@ -169,23 +250,61 @@ class Store {
   }
 
   /**
-   * Mutate the project. `merge` coalesces rapid edits with the same key (slider drags) into one undo step.
+   * Mutate the project: one action in the log (labelled automatically from what changed — see history/scopes.ts — or
+   * by `label`). `merge` (or opts.merge) coalesces rapid edits with the same key (slider drags) into one action.
    */
-  edit(fn: (d: Draft<Project>) => void, merge?: string) {
+  edit(fn: (d: Draft<Project>) => void, opts?: string | EditOpts) {
+    const merge = typeof opts === 'string' ? opts : opts?.merge;
+    const label = typeof opts === 'object' ? opts.label : undefined;
+    const own = typeof opts === 'object' ? opts.scope : undefined;
+    const attr = (x: Project, y: Project) => { const r = attribute(x, y, merge); return own ? { ...r, scopes: [own, ...r.scopes.filter((s) => s !== own && s !== 'project')] } : r; };
     const before = this.state.project;
-    const after = produce(before, fn);
+    let after = produce(before, fn);
     if (after === before) return;
+    for (const rule of RULES) after = rule(before, after);
     const now = Date.now();
-    const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && now - this.lastMerge.at < 1200;
-    if (!coalesce) {
-      this.undo.push(before);
-      if (this.undo.length > 300) this.undo.shift();
+    const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && now - this.lastMerge.at < 1200 && this.ptr === this.steps.length - 1 && this.ptr > 0;
+    if (coalesce) {
+      // the coalesced action describes the whole run: from the state before its first edit
+      const step = this.steps[this.ptr];
+      const a = attr(this.steps[this.ptr - 1].state, after);
+      step.state = after;
+      step.e = { ...step.e, at: now, count: step.e.count + 1, scopes: a.scopes, label: label ?? (step.named ? step.e.label : a.label) };
+      if (label) step.named = true;
+    } else {
+      this.steps.splice(this.ptr + 1);
+      const a = attr(before, after);
+      this.steps.push({ e: { id: ++this.seq, at: now, label: label ?? a.label, scopes: a.scopes, merge, count: 1 }, state: after, named: !!label });
+      if (this.steps.length > MAX_STEPS) this.steps.shift();
+      this.ptr = this.steps.length - 1;
     }
     this.lastMerge = merge ? { key: merge, at: now } : null;
-    this.redo = [];
-    this.state = { ...this.state, project: after, canUndo: true, canRedo: false, saveState: 'dirty' };
+    this.state = { ...this.state, project: after, canUndo: this.ptr > 0, canRedo: false, saveState: 'dirty', histVer: this.state.histVer + 1 };
     this.emit();
     this.scheduleSave();
+  }
+
+  /** the action log and where the project is in it */
+  get actions(): { entries: ActionEntry[]; ptr: number } {
+    return { entries: this.steps.map((s) => s.e), ptr: this.ptr };
+  }
+
+  /** move to any point of the log (undo / redo several steps at once) */
+  jump(i: number) {
+    i = Math.max(0, Math.min(this.steps.length - 1, i));
+    if (i === this.ptr) return;
+    this.ptr = i;
+    this.lastMerge = null;
+    this.state = { ...this.state, project: this.steps[i].state, canUndo: i > 0, canRedo: i < this.steps.length - 1, saveState: 'dirty', histVer: this.state.histVer + 1 };
+    this.emit();
+    this.scheduleSave();
+  }
+
+  /** note on the current action that a snapshot was saved here */
+  markSnapshot(scope: string, name: string) {
+    const e = this.steps[this.ptr].e;
+    e.snaps = [...(e.snaps ?? []), { scope, name }];
+    this.set({ histVer: this.state.histVer + 1 });
   }
 
   /** Mutate the storyboard (created on first use). */
@@ -197,22 +316,11 @@ class Store {
   }
 
   doUndo() {
-    const p = this.undo.pop();
-    if (!p) return;
-    this.redo.push(this.state.project);
-    this.lastMerge = null;
-    this.state = { ...this.state, project: p, canUndo: this.undo.length > 0, canRedo: true, saveState: 'dirty' };
-    this.emit();
-    this.scheduleSave();
+    this.jump(this.ptr - 1);
   }
 
   doRedo() {
-    const p = this.redo.pop();
-    if (!p) return;
-    this.undo.push(this.state.project);
-    this.state = { ...this.state, project: p, canUndo: true, canRedo: this.redo.length > 0, saveState: 'dirty' };
-    this.emit();
-    this.scheduleSave();
+    this.jump(this.ptr + 1);
   }
 
   scheduleSave() {
@@ -270,14 +378,36 @@ export function useTime(): number {
 }
 
 let tempoCache: { key: unknown; audio: unknown; tempo: Tempo } | null = null;
-export function useTempo(): Tempo {
-  const sections = useStore((s) => s.project.tempo);
-  const audio = useStore((s) => s.audio);
-  const duration = useStore((s) => s.project.duration);
+function songTempo(sections: Project['tempo'], audio: AudioData | null, duration: number): Tempo {
   if (!tempoCache || tempoCache.key !== sections || tempoCache.audio !== audio) {
     tempoCache = { key: sections, audio, tempo: new Tempo(sections, audio?.meta.beats ?? [], duration) };
   }
   return tempoCache.tempo;
+}
+
+/** song time at the open composition's local 0 (0 for the main one) */
+export const compShift = (s: UIState = store.state) => (s.comp ? auditionOf(s.project, s.comp) : 0);
+
+/** The tempo grid on the open composition's clock (a comp edited alone lines up with its audition point). */
+export function useTempo(): Tempo {
+  const sections = useStore((s) => s.project.tempo);
+  const audio = useStore((s) => s.audio);
+  const duration = useStore((s) => s.project.duration);
+  const shift = useStore((s) => compShift(s));
+  return songTempo(sections, audio, duration).shifted(shift);
+}
+
+/** the same, outside React (click handlers, shortcuts) */
+export function tempoNow(): Tempo {
+  const s = store.state;
+  return songTempo(s.project.tempo, s.audio, s.project.duration).shifted(compShift(s));
+}
+
+/** the audio features on the open composition's clock */
+export function useCompAudio(): AudioData | null {
+  const audio = useStore((s) => s.audio);
+  const shift = useStore((s) => compShift(s));
+  return audio?.shifted(shift) ?? null;
 }
 
 export const fmtTime = (t: number) => {

@@ -1,15 +1,24 @@
-// Dopesheet: per-layer keyframe tracks (one per animated param, masks included) + key selection / move / delete / ease.
-// A key is addressed by layer id + param path + its time: "p.<key>" (layer param) or "m.<maskId>.<key>" (mask param).
+// Dopesheet: keyframe rows (one per animated param, masks included) + key selection / move / delete / ease.
+// A timeline track expands into the key rows of the clips on it. A key is addressed by layer (clip) id + param path +
+// its time: "p.<key>" (layer param) or "m.<maskId>.<key>" (mask param). Clips are looked up in the open composition.
 import type { Draft } from 'immer';
 import { COMMON_PARAMS, MEDIA_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS } from '../comp/common';
-import { isAnimated, setKey, type ParamDef } from '../core/params';
+import { handlesAt, type Handle } from '../core/curve';
+import { isAnimated, paramLabel, setKey, type ParamDef } from '../core/params';
+import { KEY_PARAMS } from '../comp/chromaKey';
+import { COMP_PARAMS, GRADE_PARAMS } from '../comp/common';
+import { isRemapped, timeDef } from '../core/remap';
+import { containerOf } from '../core/timeline';
 import type { Easing, Keyframe, Layer, ParamMap, Project } from '../core/types';
 import { getGen } from '../gen/registry';
 import { store, type KeyRef } from './store';
 
 export type { KeyRef };
 
-export interface Track {
+/** clips of the open composition inside a draft */
+const clipsOf = (p: Draft<Project>) => containerOf(p, store.state.comp).layers as Draft<Layer>[];
+
+export interface KeyTrack {
   path: string;
   label: string;
   /** group name in the inspector (or the mask name) */
@@ -19,14 +28,16 @@ export interface Track {
 
 const EPS = 1e-4;
 
-function layerDefs(l: Layer): ParamDef[] {
-  const typed = l.kind === 'gen' ? [...(getGen(l.gen)?.params ?? []), ...TRAIL_PARAMS] : l.kind === 'video' ? VIDEO_PARAMS : MEDIA_PARAMS;
-  return [...typed, ...COMMON_PARAMS];
+export function layerDefs(l: Layer): ParamDef[] {
+  const typed = l.kind === 'gen' ? [...(getGen(l.gen)?.params ?? []), ...TRAIL_PARAMS] : l.kind === 'video' ? VIDEO_PARAMS : l.kind === 'comp' ? COMP_PARAMS : MEDIA_PARAMS;
+  const key = l.kind === 'video' || l.kind === 'image' ? KEY_PARAMS : [];
+  const time = isRemapped(l) ? [timeDef(l, null)] : [];
+  return [...time, ...typed, ...key, ...COMMON_PARAMS, ...GRADE_PARAMS];
 }
 
 /** keyframed params of a layer (and its masks), in inspector order */
-export function layerTracks(l: Layer): Track[] {
-  const out: Track[] = [];
+export function layerTracks(l: Layer): KeyTrack[] {
+  const out: KeyTrack[] = [];
   const defs = layerDefs(l);
   const seen = new Set<string>();
   const add = (map: ParamMap, prefix: string, ds: ParamDef[], group?: string) => {
@@ -38,7 +49,7 @@ export function layerTracks(l: Layer): Track[] {
       const v = map[k];
       if (!isAnimated(v) || !v.$k?.length) continue;
       const d = ds.find((x) => x.key === k);
-      out.push({ path, label: d?.label ?? k, group: group ?? d?.group ?? 'Params', keys: [...v.$k].sort((a, b) => a.t - b.t) });
+      out.push({ path, label: paramLabel(d ?? { key: k }), group: group ?? d?.group ?? 'Params', keys: [...v.$k].sort((a, b) => a.t - b.t) });
     }
   };
   add(l.params, 'p.', defs);
@@ -53,8 +64,25 @@ function paramMap(l: Draft<Layer>, path: string): Draft<ParamMap> | undefined {
 }
 const paramKey = (path: string) => path.slice(path.lastIndexOf('.') + 1);
 
+/** one key row of a timeline track: a param path, with the keys of every clip on the track that animates it */
+export interface KeyRow { path: string; label: string; group: string; keys: { layer: string; k: Keyframe }[] }
+
+/** key rows of a track: the union over its clips (clips on a track rarely overlap, so their keys line up in time) */
+export function trackKeyRows(clips: Layer[]): KeyRow[] {
+  const rows = new Map<string, KeyRow>();
+  for (const l of [...clips].sort((a, b) => a.start - b.start)) {
+    for (const tr of layerTracks(l)) {
+      let r = rows.get(tr.path);
+      if (!r) rows.set(tr.path, (r = { path: tr.path, label: tr.label, group: tr.group, keys: [] }));
+      r.keys.push(...tr.keys.map((k) => ({ layer: l.id, k })));
+    }
+  }
+  for (const r of rows.values()) r.keys.sort((a, b) => a.k.t - b.k.t);
+  return [...rows.values()];
+}
+
 function keysOf(p: Draft<Project>, r: KeyRef): Draft<Keyframe>[] | undefined {
-  const l = p.layers.find((x) => x.id === r.layer);
+  const l = clipsOf(p).find((x) => x.id === r.layer);
   const v = l && paramMap(l, r.path)?.[paramKey(r.path)];
   return isAnimated(v) ? v.$k : undefined;
 }
@@ -80,7 +108,7 @@ export function deleteKeys(refs: KeyRef[]) {
   if (!refs.length) return;
   store.edit((p) => {
     for (const r of refs) {
-      const l = p.layers.find((x) => x.id === r.layer);
+      const l = clipsOf(p).find((x) => x.id === r.layer);
       const map = l && paramMap(l, r.path);
       const key = paramKey(r.path);
       const v = map?.[key];
@@ -147,20 +175,24 @@ export const hasClipKeys = () => clip.length > 0;
 export function pasteKeys(t: number): boolean {
   if (!clip.length) return false;
   const s = store.state;
-  const target = s.sel.layerId && s.project.layers.some((l) => l.id === s.sel.layerId) ? s.sel.layerId : undefined;
+  const target = s.sel.layerId && containerOf(s.project, s.comp).layers.some((l) => l.id === s.sel.layerId) ? s.sel.layerId : undefined;
   const pasted: KeyRef[] = [];
   store.edit((p) => {
     for (const c of clip) {
       const layerId = target ?? c.layer;
       if (c.path.startsWith('m.') && layerId !== c.layer) continue;
-      const l = p.layers.find((x) => x.id === layerId);
+      const l = clipsOf(p).find((x) => x.id === layerId);
       const map = l && paramMap(l, c.path);
       if (!l || !map) continue;
       const key = paramKey(c.path);
       // skip params the target layer doesn't have (e.g. gen-specific ones)
       if (layerId !== c.layer && !(key in map) && !layerDefs(l as Layer).some((d) => d.key === key)) continue;
       const nt = Math.max(0, +(t + c.dt).toFixed(4));
-      map[key] = setKey(map[key] as any, nt, c.k.v, c.k.e) as any;
+      const a = setKey(map[key] as any, nt, c.k.v, c.k.e);
+      const k = a.$k!.find((x) => Math.abs(x.t - nt) < EPS)!;
+      delete k.hi; delete k.ho; delete k.br;
+      Object.assign(k, c.k.hi ? { hi: [...c.k.hi] } : {}, c.k.ho ? { ho: [...c.k.ho] } : {}, c.k.br ? { br: true } : {});
+      map[key] = a as any;
       pasted.push({ layer: layerId, path: c.path, t: nt });
     }
   });
@@ -168,7 +200,75 @@ export function pasteKeys(t: number): boolean {
   return pasted.length > 0;
 }
 
-export function toggleDope(layerId: string) {
+/** expand / collapse a timeline track into its key rows */
+export function toggleDope(trackId: string) {
   const d = store.state.dope;
-  store.set({ dope: d.includes(layerId) ? d.filter((x) => x !== layerId) : [...d, layerId] });
+  store.set({ dope: d.includes(trackId) ? d.filter((x) => x !== trackId) : [...d, trackId] });
 }
+
+// ---- bezier handles ----------------------------------------------------------------------------
+
+/** how the curve runs through a key: smooth by itself, handles kept in line, handles on their own, or level */
+export type HandleMode = 'auto' | 'aligned' | 'free' | 'flat';
+
+/** make the curve a bezier through these keys (both sides of each) and give them that kind of handles */
+export function setHandles(refs: KeyRef[], mode: HandleMode) {
+  store.edit((p) => {
+    const byParam = new Map<Draft<Keyframe>[], number[]>();
+    for (const r of refs) {
+      const ks = keysOf(p, r);
+      const i = ks?.findIndex((x) => Math.abs(x.t - r.t) < EPS) ?? -1;
+      if (!ks || i < 0) continue;
+      ks[i].e = 'bezier';
+      if (i > 0) ks[i - 1].e = 'bezier';
+      const list = byParam.get(ks);
+      if (list) list.push(i); else byParam.set(ks, [i]);
+    }
+    for (const [ks, at] of byParam) {
+      for (const i of at) {
+        const k = ks[i];
+        if (mode === 'auto') { delete k.hi; delete k.ho; delete k.br; continue; }
+        if (typeof k.v !== 'number') continue; // colours and vectors have automatic handles only
+        const h = handlesAt(ks as Keyframe[], i);
+        let { hi, ho } = h;
+        if (mode === 'flat') { hi = hi && [hi[0], 0]; ho = ho && [ho[0], 0]; }
+        // back in line: both take the outgoing speed
+        else if (mode === 'aligned' && hi && ho && ho[0] > 0) hi = [hi[0], (hi[0] * ho[1]) / ho[0]] as Handle;
+        if (hi) k.hi = [+hi[0].toFixed(6), +hi[1].toFixed(6)];
+        if (ho) k.ho = [+ho[0].toFixed(6), +ho[1].toFixed(6)];
+        if (mode === 'free') k.br = true; else delete k.br;
+      }
+    }
+  });
+}
+
+/** the keys of one param of a clip, as stored (sorted by time) */
+export function paramKeys(layer: string, path: string): Keyframe[] {
+  const ks = keysOf(store.state.project as Draft<Project>, { layer, path, t: 0 });
+  return ks ? [...ks].sort((a, b) => a.t - b.t) : [];
+}
+
+/** replace the keys of params (the graph's drags and added keys: each writes whole lists made from the ones it began with) */
+export function writeKeys(lists: { layer: string; path: string; keys: Keyframe[] }[], merge?: string) {
+  store.edit((p) => {
+    for (const w of lists) {
+      const l = clipsOf(p).find((x) => x.id === w.layer);
+      const v = l && paramMap(l, w.path)?.[paramKey(w.path)];
+      if (isAnimated(v)) v.$k = w.keys.map((k) => ({ ...k })) as any;
+    }
+  }, merge);
+}
+
+/** the definition of a param path of a clip (range, step), if its generator still has it */
+export function pathDef(l: Layer, path: string): ParamDef | undefined {
+  if (path.startsWith('p.')) return layerDefs(l).find((d) => d.key === paramKey(path));
+  const m = l.masks.find((x) => x.id === path.split('.')[1]);
+  return m && getGen(m.gen)?.params.find((d) => d.key === paramKey(path));
+}
+
+// ---- graph view ---------------------------------------------------------------------------------
+
+/** a param shown in a track's graph */
+export const graphId = (track: string, path: string) => `${track}|${path}`;
+/** only numbers have a value axis */
+export const isNumberRow = (r: KeyRow) => r.keys.every((x) => typeof x.k.v === 'number');

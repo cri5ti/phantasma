@@ -1,4 +1,8 @@
 // /api/story/* and /api/stock/* — storyboard stage endpoints, mounted by vite.config.ts.
+import { flowApi } from './flowApi';
+import { jobs } from './jobs';
+import { previewCacheApi } from './previewCache';
+import { DEFAULT_MEDIA_FOLDERS, mediaFolders, mediaOnDisk, projectFolders, stockDir } from './mediaFolders';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -7,6 +11,10 @@ import { AiLog } from './aiLog';
 import { loadEnv } from './env';
 import { lyricsApi } from './lyrics';
 import { sheetApi } from './sheetApi';
+import { historyApi } from './historyApi';
+import { ideasChatApi } from './ideasChat';
+import { imageApi } from './imageApi';
+import { planApi } from './planApi';
 import { Downloader, initSearchCache, providerStatus, RateLimitError, search } from './stock';
 import type { StockProvider } from '../src/core/types';
 
@@ -14,21 +22,34 @@ type Send = (res: any, code: number, body: unknown) => void;
 
 export function storyApi(root: string, project: string) {
   loadEnv(root, project);
+  // media scan progress (parsed from the scanner's "@progress phase done total file" lines) for the Media panel
+  let scanState: { running: boolean; phase: string; done: number; total: number; file: string; at: number } = { running: false, phase: '', done: 0, total: 0, file: '', at: 0 };
   const scan = () =>
     new Promise<void>((resolve, reject) => {
-      const p = spawn(process.execPath, [path.join(root, 'scripts', 'media.mjs'), project], { cwd: root, stdio: 'inherit' });
-      p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`media scan exited ${code}`))));
+      scanState = { running: true, phase: 'start', done: 0, total: 0, file: '', at: Date.now() };
+      const p = spawn(process.execPath, [path.join(root, 'scripts', 'media.mjs'), project], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+      const tr = jobs.track({ kind: 'scan', title: 'Media scan', cancel: () => p.kill() });
+      let buf = '';
+      p.stdout.on('data', (d: Buffer) => {
+        buf += d.toString();
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const line of lines) {
+          const m = line.match(/^@progress (\S+) (\d+) (\d+) ?(.*)$/);
+          if (m) { scanState = { running: true, phase: m[1], done: Number(m[2]), total: Number(m[3]), file: m[4], at: Date.now() }; tr.update({ done: scanState.done, total: scanState.total, detail: `${m[1]} ${path.basename(m[4])}` }); }
+          else process.stdout.write(line + '\n');
+        }
+      });
+      p.on('exit', (code) => {
+        scanState = { ...scanState, running: false, at: Date.now() };
+        tr.finish(code === 0 || code === null ? undefined : `media scan exited ${code}`);
+        code === 0 ? resolve() : reject(new Error(`media scan exited ${code}`));
+      });
     });
   const dl = new Downloader(project, scan);
 
-  // footage dropped into the project folder by hand: list media files on disk vs. what media.json knows about
-  const MEDIA_EXT = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
-  const onDisk = (rel = ''): string[] =>
-    fs.readdirSync(path.join(project, rel), { withFileTypes: true }).flatMap((e) => {
-      if (e.name.startsWith('.') || e.name === '_phantasma' || e.name === 'node_modules' || e.name === 'out') return [];
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      return e.isDirectory() ? onDisk(r) : MEDIA_EXT.has(path.extname(e.name).toLowerCase()) ? [r] : [];
-    });
+  // footage dropped into a media folder by hand: media files on disk vs. what media.json knows about
+  const onDisk = () => mediaOnDisk(project);
   const known = (): Set<string> => {
     try { return new Set(JSON.parse(fs.readFileSync(path.join(project, '_phantasma', 'media.json'), 'utf8')).media.map((m: any) => m.src)); } catch { return new Set(); }
   };
@@ -36,16 +57,42 @@ export function storyApi(root: string, project: string) {
   const ai = new AiLog(project);
   initSearchCache(path.join(project, '_phantasma', 'stock-cache.json'));
   const lyrics = lyricsApi(root, project, ai);
-  const sheet = sheetApi(root, project, ai);
+  const hist = historyApi(project);
+  const plan = planApi(project);
+  const image = imageApi(root, project);
+  const ideasChat = ideasChatApi(project, ai);
+  const sheet = sheetApi(root, project, ai, hist);
+  const flow = flowApi(root, project);
+  const pcache = previewCacheApi(root, project);
 
   return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
     if (p.startsWith('/api/lyrics/')) return lyrics(req, res, url, body, send);
+    if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
+    if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
+    if (p.startsWith('/api/plan/ai/')) return ideasChat(req, res, url, body, send);
+    if (p === '/api/plan/generate' || p.startsWith('/api/plan/generate/')) return image(req, res, url, body, send);
+    if (p.startsWith('/api/plan/')) return plan(req, res, url, body, send);
     if (p.startsWith('/api/sheet/')) return sheet(req, res, url, body, send);
+    if (p.startsWith('/api/history/')) return hist.handler(req, res, url, body, send);
     if (p === '/api/media/stale') {
       const have = known();
       const files = onDisk();
       send(res, 200, { fresh: files.filter((f) => !have.has(f)).length, total: files.length });
+      return true;
+    }
+    if (p === '/api/media/scan/status') {
+      send(res, 200, scanState);
+      return true;
+    }
+    if (p === '/api/media/folders') {
+      // the media folders (configured in the project, or the legacy / default ones) + suggestions
+      const { folders, configured } = mediaFolders(project);
+      send(res, 200, {
+        folders, configured, stock: stockDir(project), defaults: DEFAULT_MEDIA_FOLDERS,
+        exists: Object.fromEntries(folders.map((f) => [f, fs.existsSync(path.join(project, f))])),
+        dirs: projectFolders(project),
+      });
       return true;
     }
     if (p === '/api/media/scan' && req.method === 'POST') {

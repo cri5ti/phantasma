@@ -1,0 +1,118 @@
+// The keyboard shortcuts of the open page (top bar button, or ?).
+import * as L from 'lucide-react';
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useStore, type Mode } from './store';
+import { useDismiss } from './useDismiss';
+
+type Group = [string, [string, string][]];
+
+const EVERYWHERE: Group = ['Everywhere', [['⌘Z / ⇧⌘Z', 'undo / redo'], ['H', 'history of this page'], ['?', 'this list']]];
+
+const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
+  plan: {
+    name: 'Plan',
+    groups: [
+      ['Canvas', [
+        ['drag empty space', 'box-select'], ['wheel · middle-drag · Space+drag', 'pan'], ['Ctrl / ⌘ + wheel', 'zoom'],
+        ['click / Shift-click', 'select / toggle'], ['drag a selected card', 'move the selection (Alt: free of the grid)'],
+        ['Enter / F2', 'edit the card'], ['arrows', 'go to the next card'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards'],
+        ['Ctrl+A', 'select all'], ['Ctrl+C / X / V', 'copy / cut / paste (an image pastes as a card)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / as a reference'],
+        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'],
+        ['drag cards onto a board', 'move them there (Alt: copy)'],
+      ]],
+      ['Blocking timeline', [['Delete', 'take the blocks off the timeline'], ['Alt + drag', 'place freely (no snapping)'], ['Ctrl + wheel', 'zoom'], ['double-click', 'a new card at that time']]],
+      ['Stages', [['Tab', 'to Edit']]],
+    ],
+  },
+  lyrics: {
+    name: 'Lyrics',
+    groups: [['Lyrics', [
+      ['Space', 'play / pause (the song, or the click track before there is one)'], ['↑ ↓', 'move the focus line'], ['Enter', 'edit the focused line'],
+      ['Esc', 'finish editing / clear the selection'], ['Alt+↑ ↓', 'move the focused line (across blocks too)'], ['B', 'split the block at the focused line (no focus: idea board)'],
+      ['G / Shift+G', 'add / remove a bar of pause after the block'], ['[ ]', 'previous / next block'], ['Ctrl+C / V', 'copy / paste block'],
+      ['Ctrl+Shift+V', 'paste linked (shares lines with the original)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / duplicate linked'], ['Delete', 'delete the selected block, span or tempo change'],
+      ['+ − 0', 'zoom in / out / fit'], ['Ctrl + wheel', 'zoom (timeline: around the pointer)'], ['/', 'ask the AI'], ['Alt+[ ]', 'cycle the AI’s alternatives'],
+      ['R', 'raw text view'], ['E', 'export'], ['F', 'analysis: findings, profile, shape, targets'], ['S', 'sound view (rhyme families)'], ['H', 'history graph (versions, forks)'], ['Ctrl+S', 'save a version'],
+      ['drag block', 'move (later blocks follow) · Alt: only this one'], ['drag track', 'paint the brush label · Alt: erase · Ctrl: paint over spans'],
+    ]]],
+  },
+  daw: {
+    name: 'DAW',
+    groups: [
+      ['Transport and view', [
+        ['Space', 'play / pause'], ['Enter', 'to the start (or the range start)'], ['← / →', 'playhead one beat (Shift: a bar)'], ['L', 'loop on / off'], ['I / O', 'loop start / end at the playhead'],
+        ['G', 'snap on / off (Alt while dragging: free)'], ['+ / −, ⌘ wheel', 'zoom'], ['Shift+Z', 'fit the song'], ['Alt + wheel', 'track height'], ['Alt+Shift + drag', 'waveform scale (all tracks)'], ['M / Shift+M', 'mute / solo the focused track'], ['⌘S', 'save'],
+      ]],
+      ['Blocks', [
+        ['V / C / B', 'select / split / sweep tool'], ['click lane', 'playhead'], ['drag lane', 'select a range (snaps) across tracks'], ['click / Shift-click block', 'select'],
+        ['drag block', 'move (to another track too); drop overwrites'], ['drag block edges', 'trim'], ['drag top corners', 'fade in / out'], ['double-click block', 'split there'],
+        ['S', 'split selection / range at the playhead / range edges'], ['Delete', 'delete blocks / cut the range out'], ['⌘C / ⌘X / ⌘V', 'copy / cut / paste at the playhead (focused track)'],
+        ['⌘D', 'duplicate after itself'], ['⌘A', 'select all'], ['sweep: drag → / ←', 'insert time / remove the time before the point, every track (Shift: one track)'],
+        ['ruler top strip', 'drag: set the loop · drag it or its ends · double-click: on / off'],
+      ]],
+    ],
+  },
+  media: {
+    name: 'Media',
+    groups: [
+      ['Library', [['arrows', 'move the selection (Shift: extend)'], ['Enter', 'add at the playhead'], ['F2', 'rename the file'], ['Delete', 'delete'], ['Ctrl+A', 'select all'], ['double-click', 'place on the timeline (comps: open)'], ['Ctrl+V', 'paste a picture / video as footage']]],
+      ['Stock', [['Enter in the search box', 'search'], ['click', 'select for download'], ['Esc', 'close the preview / clear the selection']]],
+    ],
+  },
+  edit: {
+    name: 'Edit',
+    groups: [
+      ['Transport', [
+        ['Space', 'play / pause'], ['← / →', 'one frame (Shift: a beat)'], ['Alt+← / →', 'nudge the selected lyric word 10 ms (Shift: 50 ms)'], ['Home / End', 'start / end'], ['[ ]', 'previous / next section, marker or cue'],
+        ['I / O', 'set A / B at the playhead (Shift: clear)'], ['L', 'loop on / off'], ['F', 'player full screen'], ['M', 'add a marker'], ['C', 'add a cue'], ['T', 'tap the tempo'], ['A', 'auto-key on / off'],
+      ]],
+      ['Clips', [
+        ['S', 'split the selected clip at the playhead'], ['V / B', 'normal / ripple edit mode'], ['N', 'nest the selection into a composition'], ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'],
+        ['Ctrl+A', 'select all visible clips'], ['Ctrl+C / V', 'copy / paste clips or keyframes (an image or video pastes as footage)'], ['Ctrl+D', 'duplicate'], ['Delete', 'delete clips, keyframes or the selected transition'],
+        ['Esc', 'clear the selection · leave a group or composition'], ['Alt + drag', 'duplicate / no snapping'], ['Ctrl+S', 'save'],
+      ]],
+      ['Properties', [
+        ['click a row', 'make it the current property'], ['↑ ↓', 'previous / next property'], ['← →', 'change its value (Shift: ×10)'],
+        ['⌘ / Ctrl + ← →', 'its previous / next keyframe'], ['Enter / Esc', 'into its field / let it go'], ['drag a slider or number', '← → change · ↑ ↓ 5× finer'],
+      ]],
+      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['Shift+F', 'find stock footage'], ['Tab', 'to Plan']]],
+    ],
+  },
+  render: { name: 'Render', groups: [['Render', [['Esc / Tab', 'back to the previous page']]]] },
+};
+
+let isOpen = false;
+const subs = new Set<() => void>();
+const setOpen = (v: boolean) => { isOpen = v; subs.forEach((f) => f()); };
+export const openShortcuts = () => setOpen(true);
+export const toggleShortcuts = () => setOpen(!isOpen);
+
+const Dialog: React.FC = () => {
+  const mode = useStore((s) => s.mode);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, () => setOpen(false));
+  useEffect(() => {
+    // the pages' own keys stay quiet underneath
+    const was = (window as any).__mvModalKeys;
+    (window as any).__mvModalKeys = true;
+    return () => { (window as any).__mvModalKeys = was; };
+  }, []);
+  const page = PAGES[mode];
+  return (
+    <div className="keys-bg">
+      <div className="keys-dlg" ref={ref}>
+        <div className="keys-h"><b>Keyboard shortcuts</b><span className="dim">{page.name}</span><span className="grow" /><button onClick={() => setOpen(false)} title="close (Esc)"><L.X /></button></div>
+        <div className="keys-body">
+          {[...page.groups, EVERYWHERE].map(([name, keys]) => (
+            <section key={name}>
+              <h4>{name}</h4>
+              {keys.map(([k, what]) => <div key={k} className="keys-row"><kbd>{k}</kbd><span>{what}</span></div>)}
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const ShortcutsHost: React.FC = () => (useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => isOpen) ? <Dialog /> : null);

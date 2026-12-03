@@ -1,15 +1,22 @@
 // Lyrics stage: header (tempo, duration, style, tools) · lyrics column · vertical timeline · AI chat.
+import { hasSongAudio } from '../lyricsActions';
+import * as L from 'lucide-react';
 import React, { useEffect } from 'react';
 import type { PlayerRef } from '@remotion/player';
 import { lineKind, lineTimes, moveLine, sheetDuration, sorted, splitBlock } from '../../core/sheet';
 import type { LyricSheet } from '../../core/types';
 import { Splitter, usePersistedSize } from '../Resizer';
 import { store, useStore } from '../store';
-import { copyBlock, deleteBlock, duplicateBlock, gapAfter, markSaved, nextVersionName, pasteBlock, saveVersion, startClick, stopClick } from './actions';
+import { importLegacyNotes, seedFromTimed, copyBlock, deleteBlock, duplicateBlock, gapAfter, markSaved, nextVersionName, pasteBlock, saveVersion, startClick, stopClick } from './actions';
 import { Chat, cycleAlternative, focusChat } from './Chat';
 import { MenuHost } from './menus';
-import { ExportPanel, KeysPanel, Library, SongMenuButton, TagBar, tagsMenu, templatesMenu } from './Panels';
+import { Library } from './Graph';
+import { Board } from '../Board';
+import { ExportPanel, SongMenuButton, TagBar, tagsMenu, templatesMenu } from './Panels';
+import { useZoomTarget } from '../viewZoom';
 import { SheetView } from './SheetView';
+import { isMainSheet } from '../../core/lyricSync';
+import { makeMain } from '../history/snapshots';
 import { clockOf, editSheet, lx, sheet, toast, useLx, useSheet, ZOOM_MAX, ZOOM_MIN } from './state';
 import { VTimeline } from './VTimeline';
 import { AnalysisPanel, ProfileCard, useSemSync } from './AnalysisPanel';
@@ -28,10 +35,11 @@ const Header: React.FC = () => {
   const meter = useLx((x) => x.meter);
   const sound = useLx((x) => x.sound);
   const panel = useLx((x) => x.panel);
+  const notes = useStore((x) => x.project.storyboard?.board.filter((b) => b.kind !== 'stock' && b.kind !== 'media' && b.kind !== 'section').length ?? 0);
   const an = useAnalysis();
   const warns = an.findings.filter((f) => f.level === 'warn').length;
   const playing = useStore((x) => x.playing);
-  const hasSong = useStore((x) => !!x.project.audio);
+  const hasSong = useStore((x) => hasSongAudio(x.project));
   const d = sheetDuration(s);
   const diff = s.target ? d.total - s.target : 0;
   const setBpm = (v: number) => { if (v > 20 && v < 400) editSheet((x) => { x.bpm = +v.toFixed(2); x.songTempo = false; }, 'bpm'); };
@@ -52,13 +60,13 @@ const Header: React.FC = () => {
       {s.target ? <span className={Math.abs(diff) < 5 ? 'ok' : 'off'}>{diff >= 0 ? '+' : '−'}{fmt(Math.abs(diff))}</span> : null}
       {s.target && Math.abs(diff) >= 2 ? <button onClick={() => editSheet((x) => { x.bpm = Math.round(x.bpm * (d.total / s.target!)); x.tempo = x.tempo.map((t) => ({ ...t, bpm: Math.round(t.bpm * (d.total / s.target!)) })); })} title="scale the tempo so the plan hits the target length">fit bpm</button> : null}
       <span className="sep" />
-      <button onClick={(e) => templatesMenu(e.clientX, e.clientY)} title="block out a song structure">Templates ▾</button>
+      <button onClick={(e) => templatesMenu(e.clientX, e.clientY)} title="block out a song structure">Templates <L.ChevronDown /></button>
       <button className={raw ? 'on' : ''} onClick={() => lx.set({ raw: !raw, editing: null })} title="the whole song as text (R)">Raw</button>
       <button className={showStyle ? 'on' : ''} onClick={() => lx.set({ showStyle: !showStyle })} title="global style prompt">Style</button>
       <button onClick={(e) => tagsMenu(e.clientX, e.clientY)} title="word tags">Tags {s.tags.length ? <span className="n">{s.tags.length}</span> : null}</button>
       <SongMenuButton />
       <span className="sep" />
-      <button className={click || playing ? 'on' : ''} onClick={togglePlay} title={hasSong ? 'play the song from the centre line (Space)' : 'read along: click track at the planned tempo (Space)'}>{click || playing ? '❚❚' : '▶'} {hasSong ? 'song' : 'click'}</button>
+      <button className={click || playing ? 'on' : ''} onClick={togglePlay} title={hasSong ? 'play the song from the centre line (Space)' : 'read along: click track at the planned tempo (Space)'}>{click || playing ? <L.Pause /> : <L.Play />} {hasSong ? 'song' : 'click'}</button>
       <span className="zoom">
         <button onClick={() => zoomBy(1 / 1.4)} title="zoom out (−)">−</button>
         <span className={`lock ${lock > 0.97 ? 'on' : lock > 0.03 ? 'blend' : ''}`} title={lock > 0.97 ? 'locked: lyrics line up with the timeline' : lock > 0.03 ? 'blending' : 'flow: lyrics scroll on their own, centred on the timeline'}>{lock > 0.97 ? 'locked' : lock > 0.03 ? 'blend' : 'flow'}</span>
@@ -70,13 +78,40 @@ const Header: React.FC = () => {
         Analysis{warns ? <span className="n w">{warns}</span> : an.findings.length ? <span className="n">{an.findings.length}</span> : null}
       </button>
       <span className="grow" />
-      <button onClick={() => lx.set({ panel: 'library' })} title="saved versions">Library{s.version ? <span className="dim"> · {s.version.name}</span> : null}</button>
+      <button className={panel === 'board' ? 'on' : ''} onClick={() => lx.set({ panel: panel === 'board' ? null : 'board' })} title="the Plan's main board: ideas, styles, themes, references. Drag a card onto a block to attach it (B)">Board{notes ? <span className="n">{notes}</span> : null}</button>
+      <MainTag />
+      <button className={panel === 'library' ? 'on' : ''} onClick={() => lx.set({ panel: panel === 'library' ? null : 'library' })} title="version history: a graph of drafts and forks (H)">History{s.version ? <span className="dim"> · {s.version.name}</span> : null}</button>
       <button className="accent" onClick={() => lx.set({ panel: 'export' })} title="style + lyrics for the song generator (E)">Export</button>
-      <button onClick={() => lx.set({ panel: 'keys' })} title="keyboard shortcuts">⌨</button>
-      {!chat ? <button onClick={() => lx.set({ chat: true })}>AI ›</button> : null}
+      {!chat ? <button onClick={() => lx.set({ chat: true })}>AI <L.ChevronRight /></button> : null}
     </div>
   );
 };
+
+/** main or draft: the main version's words and line breaks are the ones the video shows */
+const MainTag: React.FC = () => {
+  const draft = useStore((x) => !isMainSheet(x.project));
+  const tagged = useStore((x) => x.project.mainSheet?.name);
+  if (!tagged) return null;
+  if (!draft) return <span className="main-tag" title="main lyrics: typos fixed and line breaks changed here carry over to the timed lyrics on the timeline">main</span>;
+  return (
+    <>
+      <span className="dim" title={`the timed lyrics follow the main version ‘${tagged}’; load it from History to edit it`}>draft</span>
+      <button onClick={() => void makeMain('sheet').catch((e) => toast(e.message))} title="save this draft and make it the main lyrics — the timed lyrics take its words and line breaks">Make main</button>
+    </>
+  );
+};
+
+/** transcribed (or otherwise timed) lyrics with no sheet yet: write them out as the sheet, once per project */
+const seeded = new Set<string>();
+function useSeedFromTimed() {
+  const name = useStore((x) => x.project.name);
+  const wanted = useStore((x) => !x.project.sheet?.blocks.length && !x.project.mainSheet && !!x.project.lyrics?.lines.some((l) => l.words.length));
+  useEffect(() => {
+    if (!wanted || seeded.has(name)) return;
+    seeded.add(name);
+    void seedFromTimed().catch((e) => toast(`⚠ ${e.message}`));
+  }, [wanted, name]);
+}
 
 const StyleStrip: React.FC = () => {
   const s = useSheet();
@@ -123,7 +158,7 @@ const player = () => (window as any).__player as PlayerRef | undefined;
 function togglePlay() {
   const st = lx.get();
   if (st.click) return stopClick();
-  if (store.state.project.audio) {
+  if (hasSongAudio()) {
     const p = player();
     if (!p) return;
     if (store.state.playing) p.pause();
@@ -148,7 +183,8 @@ function focusTo(block: string, line: string) {
 function useLyricsKeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (store.state.mode !== 'lyrics') return;
+      if (store.state.mode !== 'lyrics' || (window as any).__mvModalKeys) return;
+      if ((e.target as HTMLElement).closest?.('.board-dock')) return; // the board has its own keys (Del, arrows, Ctrl+A…)
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const st = lx.get();
@@ -175,6 +211,7 @@ function useLyricsKeys() {
         handled();
         if (st.selSpan) { const { track, span } = st.selSpan; editSheet((d) => { const t = d.tracks.find((x) => x.id === track); if (t) t.spans = t.spans.filter((x) => x.id !== span); }); return lx.set({ selSpan: null }); }
         if (st.selTempo) { const id = st.selTempo; editSheet((d) => { d.tempo = d.tempo.filter((x) => x.id !== id); }); return lx.set({ selTempo: null }); }
+        if (st.selBlocks.length > 1) { st.selBlocks.forEach((id) => deleteBlock(id)); return; }
         if (st.selBlock) return deleteBlock(st.selBlock);
         return;
       }
@@ -226,7 +263,8 @@ function useLyricsKeys() {
       if (k === 'e') return lx.set({ panel: st.panel === 'export' ? null : 'export' });
       if (k === 'f') return lx.set({ panel: st.panel === 'analysis' ? null : 'analysis' });
       if (k === 's') return lx.set({ sound: !st.sound });
-      if (k === '?') return lx.set({ panel: 'keys' });
+      if (k === 'b' && !st.focus) return lx.set({ panel: st.panel === 'board' ? null : 'board' });
+      if (k === 'h') return lx.set({ panel: st.panel === 'library' ? null : 'library' });
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -238,7 +276,7 @@ function useFollowSong() {
   useEffect(() => {
     let raf = 0;
     const f = () => {
-      if (store.state.mode === 'lyrics' && store.state.playing && store.state.project.audio) {
+      if (store.state.mode === 'lyrics' && store.state.playing && hasSongAudio()) {
         const b = clockOf(sheet()).beat(store.time);
         if (Math.abs(b - lx.get().center) > 0.01) lx.set({ center: b, driver: 'play' });
       }
@@ -256,9 +294,11 @@ export const LyricsScreen: React.FC = () => {
   const [blocksW, setBlocksW] = usePersistedSize('lyrics-blocks', () => 126);
   const [chatW, setChatW] = usePersistedSize('lyrics-chat', () => Math.max(320, Math.round(window.innerWidth * 0.26)));
   useLyricsKeys();
+  useZoomTarget(true, { label: 'lyrics', zoomIn: () => zoomBy(1.4), zoomOut: () => zoomBy(1 / 1.4), fit: fitZoom });
   useFollowSong();
   useSemSync();
-  useEffect(() => { void loadDict(); }, []);
+  useSeedFromTimed();
+  useEffect(() => { void loadDict(); void importLegacyNotes(); }, []);
   useEffect(() => { markSaved(); }, []);
   useEffect(() => () => stopClick(), []);
   // first visit: centre on the first lyric
@@ -282,8 +322,8 @@ export const LyricsScreen: React.FC = () => {
         {chat ? <Chat /> : null}
       </div>
       {panel === 'library' ? <Library /> : null}
+      {panel === 'board' ? <div className="lx-drawer board-dock"><div className="lx-drawer-h"><b>Idea board</b><span className="dim">the Plan’s main board · drag a card onto a block to attach it</span><span className="grow" /><button onClick={() => lx.set({ panel: null })}><L.X /></button></div><Board /></div> : null}
       {panel === 'export' ? <ExportPanel /> : null}
-      {panel === 'keys' ? <KeysPanel /> : null}
       {panel === 'analysis' ? <AnalysisPanel /> : null}
       <ProfileCard />
       <TagBar />

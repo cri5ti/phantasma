@@ -6,69 +6,105 @@ import {
   tempoFromSections, LABEL_COLORS, SheetClock,
 } from '../../core/sheet';
 import type { BlockKind, LyricSheet, SheetBlock } from '../../core/types';
+import { adoptTiming } from '../../core/lyricSync';
+import { projectLyrics } from '../../core/dawLyrics';
+import { syncFromSheet } from '../history/scopes';
 import type { ProfileSummary } from '../../core/lyricMetrics';
+import { uid } from '../../core/project';
 import { store } from '../store';
+import type { SnapshotMeta } from '../../core/history';
+import * as H from '../history/snapshots';
+import { placeTimed, type Transcript as LTranscript } from '../lyricsActions';
 import { clockOf, editSheet, lx, sheet, toast } from './state';
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 // ---- library ------------------------------------------------------------------------------------
 
-export interface VersionInfo { id: string; name: string; at: string; source: string; note?: string; blocks: number; lines: number; duration: number; profile?: ProfileSummary }
+export interface VersionInfo { id: string; name: string; at: string; source: string; note?: string; parent?: string | null; starred?: boolean; blocks: number; lines: number; duration: number; profile?: ProfileSummary }
 
-async function j<T>(r: Promise<Response>): Promise<T> {
-  const res = await r;
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error ?? res.statusText);
-  return body;
-}
+// the library is the generic history store's 'sheet' scope (history/snapshots.ts); these keep the lyrics names
+const toInfo = (m: SnapshotMeta): VersionInfo => ({ ...m, blocks: m.extra?.blocks ?? 0, lines: m.extra?.lines ?? 0, duration: m.extra?.duration ?? 0, profile: m.extra?.profile });
+export const listVersions = () => H.listSnapshots('sheet').then((vs) => vs.map(toInfo));
+export const getVersion = (id: string) => H.getSnapshot<LyricSheet>('sheet', id).then((v) => ({ id: v.id, name: v.name, sheet: v.data, profile: (v as unknown as { profile?: ProfileSummary }).profile }));
+export const patchVersion = (id: string, p: { name?: string; note?: string; starred?: boolean }) => H.patchSnapshot('sheet', id, p);
+export const renameVersion = (id: string, name: string) => patchVersion(id, { name });
+export const deleteVersion = (id: string) => H.deleteSnapshot('sheet', id);
+export const isDirtySinceVersion = () => H.isDirty('sheet');
+export const markSaved = () => H.markSaved('sheet');
 
-export const listVersions = () => j<{ versions: VersionInfo[] }>(fetch('/api/sheet/versions')).then((r) => r.versions);
-export const getVersion = (id: string) => j<{ id: string; name: string; sheet: LyricSheet; profile?: ProfileSummary }>(fetch(`/api/sheet/versions/${id}`));
-export const renameVersion = (id: string, name: string) => j(fetch(`/api/sheet/versions/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }));
-export const deleteVersion = (id: string) => j(fetch(`/api/sheet/versions/${id}`, { method: 'DELETE' }));
-
-/** content fingerprint (ignores the version pointer) */
-const fp = (s: LyricSheet) => JSON.stringify({ ...s, version: undefined });
-let savedFp: string | null = null;
-export const isDirtySinceVersion = () => {
-  const s = store.state.project.sheet;
-  return !!s && s.blocks.length > 0 && fp(s) !== savedFp;
-};
-export const markSaved = () => { const s = store.state.project.sheet; savedFp = s ? fp(s) : null; };
-
-export async function saveVersion(name: string, source = 'manual', note?: string) {
-  const s = sheet();
-  const r = await j<{ id: string; name: string }>(fetch('/api/sheet/versions', { method: 'POST', body: JSON.stringify({ name, source, note, sheet: { ...s, version: undefined } }) }));
-  if (source === 'manual') {
-    editSheet((d) => { d.version = { id: r.id, name: r.name }; });
-    markSaved();
-  }
-  window.dispatchEvent(new Event('mv-versions'));
-  return r;
-}
+/** save the working copy as a child of the version it came from (so saving after loading an older one forks the history) */
+export const saveVersion = (name: string, source = 'manual', note?: string, parent?: string | null) => H.saveSnapshot('sheet', name, source, note, parent === undefined ? sheet().version?.id ?? null : parent);
 
 /** keep the working copy before something replaces it (switch version, seed, align) */
-export async function snapshot(reason: string) {
-  const s = store.state.project.sheet;
-  if (!s?.blocks.length) return;
-  await saveVersion(reason, 'auto').catch((e) => console.warn('snapshot failed', e));
-}
+export const snapshot = (reason: string) => H.autoSnapshot('sheet', reason);
 
 export async function loadVersion(id: string) {
-  if (isDirtySinceVersion()) await snapshot(`autosave before switching${sheet().version ? ` (from ${sheet().version!.name})` : ''}`);
-  const v = await getVersion(id);
-  editSheet((d) => { Object.assign(d, clone(v.sheet), { version: { id: v.id, name: v.name } }); });
-  markSaved();
+  const v = await H.loadSnapshot('sheet', id);
   lx.set({ editing: null, wsel: null, focus: null, selBlock: null });
   toast(`loaded “${v.name}”`);
 }
 
-export const nextVersionName = async () => {
-  const vs = await listVersions().catch(() => []);
-  const n = vs.filter((v) => v.source === 'manual').length + 1;
-  return `v${n}`;
-};
+/** start a draft branch from a version: load it, then save it right away under a new name (parent = that version) */
+export async function forkVersion(id: string, name: string, note?: string) {
+  const r = await H.forkSnapshot('sheet', id, name, note);
+  lx.set({ editing: null, wsel: null, focus: null, selBlock: null });
+  return r;
+}
+
+/** detach the working copy from the history: the next save starts a new root (a rewrite from scratch) */
+export async function startFresh() {
+  await H.startFresh('sheet');
+  toast('detached — the next save starts a new line of history');
+}
+
+export const nextVersionName = () => H.nextSnapshotName('sheet');
+
+// ---- idea-board cards ↔ lyrics ------------------------------------------------------------------
+
+/** attach a board card to a block: the AI reads it whenever that block is in focus */
+export function attachCard(blockId: string, cardId: string) {
+  const b = sheet().blocks.find((x) => x.id === blockId);
+  if (!b || b.refs?.includes(cardId)) return toast(b ? 'already attached' : 'select a block first');
+  editSheet((d) => { const x = d.blocks.find((y) => y.id === blockId); if (x) x.refs = [...(x.refs ?? []), cardId]; });
+  toast(`attached to ${b.name}`);
+}
+export const detachCard = (blockId: string, cardId: string) =>
+  editSheet((d) => { const x = d.blocks.find((y) => y.id === blockId); if (x) x.refs = (x.refs ?? []).filter((r) => r !== cardId); });
+
+/** mark a card as being about a library version (shown as a badge in the history graph) */
+export function markCardVersion(cardId: string, versionId: string) {
+  store.editSB((d) => { const c = d.board.find((x) => x.id === cardId); if (c) c.versions = c.versions?.includes(versionId) ? c.versions.filter((v) => v !== versionId) : [...(c.versions ?? []), versionId]; });
+}
+
+/** add cards the AI wrote through its add_card tool (placed under the existing ones) */
+export function addAiCards(cards: { kind: string; title: string; text: string; tags: string[]; links: string[] }[], model: string) {
+  store.editSB((d) => {
+    const at = new Date().toISOString();
+    const bottom = d.board.reduce((m, b) => Math.max(m, b.y), 0);
+    cards.forEach((c, i) => d.board.push({ id: uid('b'), kind: c.kind as any, title: c.title, text: c.text, tags: c.tags, links: c.links, x: 20 + (i % 4) * 230, y: bottom + 200 + Math.floor(i / 4) * 200, source: { model, at } }));
+  });
+}
+
+/** one-time import of the notes the first lyrics board kept on disk (lyrics/board.json) into the shared idea board */
+export async function importLegacyNotes() {
+  try {
+    const { notes } = await (await fetch('/api/sheet/board/legacy')).json() as { notes: any[] };
+    if (!notes?.length) return;
+    const ids = new Map<string, string>(notes.map((n) => [n.id, uid('b')]));
+    store.editSB((d) => {
+      const bottom = d.board.reduce((m, b) => Math.max(m, b.y), 0);
+      notes.forEach((n, i) => d.board.push({
+        id: ids.get(n.id)!, kind: n.kind ?? 'note', title: n.title, text: n.body, tags: n.tags ?? [], pinned: n.pinned || undefined,
+        links: [...(n.links ?? []), ...(n.from ? [n.from] : [])].map((l: string) => ids.get(l)).filter(Boolean) as string[],
+        versions: n.versions?.length ? n.versions : undefined, x: 20 + (i % 4) * 230, y: bottom + 200 + Math.floor(i / 4) * 200,
+        source: n.by === 'ai' ? { model: n.model ?? 'AI', at: n.at } : undefined,
+      }));
+    });
+    await fetch('/api/sheet/board/legacy', { method: 'POST' });
+    toast(`moved ${notes.length} board note(s) to the idea board`);
+  } catch { /* ignore */ }
+}
 
 // ---- block clipboard ----------------------------------------------------------------------------
 
@@ -281,8 +317,7 @@ export function applyProposal(p: Proposal, opt?: { edits?: number[]; option?: nu
 
 // ---- song link ----------------------------------------------------------------------------------
 
-interface Transcript { model: string; words: AsrWord[]; segments: { start: number; end: number; text: string }[] }
-export async function transcript(): Promise<Transcript | null> {
+export async function transcript(): Promise<LTranscript | null> {
   const r = await fetch('/api/lyrics/transcript');
   return r.ok ? r.json() : null;
 }
@@ -310,65 +345,34 @@ export async function alignSheet(opts: { adopt: boolean } = { adopt: true }) {
   }
   if (!parsed.length) throw new Error('the sheet has no sung lines to align');
   await snapshot('before aligning to the song');
-  const aligned = alignLyrics(parsed, tr.words, store.state.project.duration);
+  // a DAW stem transcript is in stem time: align within the stem's length
+  const aligned = alignLyrics(parsed, tr.words, tr.stem ? tr.duration ?? store.state.project.duration : store.state.project.duration);
   aligned.lines.forEach((l, i) => { l.sheet = refs[i]; });
+  const key = `align-sheet-${Date.now()}`;
   store.edit((p) => {
-    p.lyrics = { ...aligned, source: { ...(aligned.source ?? { kind: 'aligned', at: '' }), model: tr.model } };
+    placeTimed(p, aligned, tr);
     p.sheet ??= clone(s);
     if (!p.sheet.songTempo) useSongTempo(p.sheet as LyricSheet);
-    if (opts.adopt) adoptTiming(p.sheet as LyricSheet, p.lyrics);
     if (p.storyboard) p.storyboard.brief.lyrics = sheetToText(p.sheet as LyricSheet);
-  });
+  }, { merge: key, label: 'Align the lyric sheet to the song' });
+  // the timeline lyrics are only final after the edit (a DAW stem's words get projected): adopt from those
+  if (opts.adopt) store.edit((p) => { if (p.sheet) adoptTiming(p.sheet as LyricSheet, store.state.project.lyrics); }, key);
   const m = aligned.source?.matched ?? 0, n = aligned.source?.total ?? 0;
   toast(`aligned ${m}/${n} words to the song`);
 }
 
-/** move blocks / line lengths to where the song actually sings them */
-export function adoptTiming(d: LyricSheet, lyrics = store.state.project.lyrics) {
-  if (!lyrics) return;
-  const c = new SheetClock(d);
-  const bpb = d.beatsPerBar;
-  const byBlock = new Map<string, typeof lyrics.lines>();
-  for (const l of lyrics.lines) if (l.sheet && l.words.length) { const a = byBlock.get(l.sheet.block) ?? []; a.push(l); byBlock.set(l.sheet.block, a); }
-  const doneLinks = new Set<string>();
-  for (const b of sorted(d)) {
-    const ls = byBlock.get(b.id);
-    if (!ls?.length) continue;
-    const a = c.beat(ls[0].words[0].t);
-    const e = c.beat(ls[ls.length - 1].words[ls[ls.length - 1].words.length - 1].e);
-    const bar = Math.floor(a / bpb) * bpb;
-    b.at = Math.max(0, a - bar < 1.01 ? bar : Math.floor(a));
-    b.len = Math.max(bpb, Math.ceil((e - b.at) / bpb) * bpb);
-    if (b.link && doneLinks.has(b.link)) continue;
-    if (b.link) doneLinks.add(b.link);
-    // sung lines get their real lengths (up to the next sung line)
-    const starts = new Map(ls.map((l) => [l.sheet!.line, c.beat(l.words[0].t)]));
-    const sungIdx = b.lines.map((l, i) => (starts.has(l.id) ? i : -1)).filter((i) => i >= 0);
-    sungIdx.forEach((i, k) => {
-      const t0 = k === 0 ? b.at : starts.get(b.lines[i].id)!;
-      const t1 = k < sungIdx.length - 1 ? starts.get(b.lines[sungIdx[k + 1]].id)! : b.at + b.len;
-      b.lines[i].beats = +Math.max(0.5, t1 - t0).toFixed(2);
-    });
-    if (b.link) syncLinks(d, b.id);
-  }
-  normalize(d);
-}
-
-export const adoptSongTiming = () => editSheet((d) => adoptTiming(d as LyricSheet));
+export const adoptSongTiming = () => editSheet((d) => adoptTiming(d as LyricSheet, store.state.project.lyrics));
 export const takeSongTempo = () => editSheet((d) => { if (!useSongTempo(d as LyricSheet)) toast('the song has no tempo map yet'); });
 
-/** New sheet lyrics from the transcript (or the aligned lyrics) — the current sheet is kept in the library. */
+/** New sheet lyrics from the transcript (or the timed lyrics) — the current sheet is kept in the library. */
 export async function seedFromSong(from: 'transcript' | 'aligned') {
-  let lines: { text: string; t: number; e: number }[] = [];
-  if (from === 'aligned') {
-    lines = (store.state.project.lyrics?.lines ?? []).filter((l) => l.words.length).map((l) => ({ text: l.words.map((w) => w.w).join(' '), t: l.words[0].t, e: l.words[l.words.length - 1].e }));
-  } else {
-    const tr = await transcript();
-    if (!tr) throw new Error('no transcript yet — transcribe the song first');
-    const { fromTranscript } = await import('../../core/lyrics');
-    lines = fromTranscript(tr.words, tr.segments).lines.map((l) => ({ text: l.words.map((w) => w.w).join(' '), t: l.words[0].t, e: l.words[l.words.length - 1].e }));
-  }
+  if (from === 'aligned') return seedFromTimed();
+  const tr = await transcript();
+  if (!tr) throw new Error('no transcript yet — transcribe the song first');
+  const { fromTranscript } = await import('../../core/lyrics');
+  const lines = fromTranscript(tr.words, tr.segments).lines.map((l) => ({ text: l.words.map((w) => w.w).join(' '), t: l.words[0].t, e: l.words[l.words.length - 1].e }));
   if (!lines.length) throw new Error('nothing to seed from');
+  await H.keepMain('sheet');
   await snapshot('before seeding from the song');
   editSheet((d) => {
     const s = d as LyricSheet;
@@ -377,7 +381,41 @@ export async function seedFromSong(from: 'transcript' | 'aligned') {
     s.tags = [];
     delete s.version;
   });
-  toast(`seeded ${lines.length} lines from the ${from === 'aligned' ? 'aligned lyrics' : 'transcript'}`);
+  toast(`seeded ${lines.length} lines from the transcript`);
+}
+
+/**
+ * The sheet written out from the timed lyrics, each timed line linked to its sheet line, and saved as the main
+ * version: from then on the two stay in step.
+ */
+export async function seedFromTimed() {
+  // lyrics on a DAW stem: project them afresh (the stored projection only changes with an edit)
+  const daw = store.state.project.daw;
+  const timed = (daw?.lyrics ? projectLyrics(daw).lyrics : store.state.project.lyrics)?.lines.filter((l) => l.words.length) ?? [];
+  if (!timed.length) throw new Error('no timed lyrics yet — transcribe the song first');
+  await H.keepMain('sheet');
+  await snapshot('before seeding from the song');
+  store.edit((p) => {
+    p.sheet ??= clone(sheet());
+    const s = p.sheet as LyricSheet;
+    useSongTempo(s);
+    s.blocks = blocksFromTimed(s, timed.map((l) => ({ text: l.words.map((w) => w.w).join(' '), t: l.words[0].t, e: l.words[l.words.length - 1].e })));
+    s.tags = [];
+    delete s.version;
+    // blocks keep the lines in song order: link them back one to one
+    const refs = sorted(s).flatMap((b) => b.lines.map((l) => ({ block: b.id, line: l.id })));
+    const stem = p.daw?.lyrics;
+    const done = new Set<string>();
+    timed.forEach((l, i) => {
+      const id = stem ? l.id.split('@')[0] : l.id;
+      const to = (stem ?? p.lyrics!).lines.find((x) => x.id === id);
+      if (to && !done.has(id)) { to.sheet = refs[i]; done.add(id); }
+    });
+    syncFromSheet(p);
+  }, { label: 'Lyrics from the song' });
+  const r = await H.saveSnapshot('sheet', await nextVersionName(), 'manual', 'from the transcribed song');
+  await H.makeMain('sheet', r.id);
+  toast(`${timed.length} lines from the song — saved as the main lyrics`);
 }
 
 // ---- read-along click track ---------------------------------------------------------------------

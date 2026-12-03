@@ -13,7 +13,7 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, close: () => void
     const down = (e: MouseEvent) => { if (outside(e)) cb.current(); };
     const wheel = (e: WheelEvent) => { if (outside(e)) cb.current(); };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || !ref.current) return; // nothing open (an always-mounted host): leave Esc alone
       e.stopPropagation(); // Esc only closes the menu (doesn't also clear the selection)
       cb.current();
     };

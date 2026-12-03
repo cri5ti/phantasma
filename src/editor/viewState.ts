@@ -1,12 +1,12 @@
-// Per-project view memory: stage, side tab, timeline viewport + playhead, idea-board viewport, preview toggles.
+// Per-project view memory: stage (and Media sub-tab), timeline viewport + playhead, idea-board viewport, preview toggles.
 // Saved in localStorage under a key derived from the project folder, and mirrored into the URL fragment
-// (#p=…&m=story&tab=board&t=62.50&z=12&s=30&bv=10,-40,0.8) so a link reopens the same view.
+// (#p=…&m=media&tab=stock&t=62.50&z=12&s=30&bv=10,-40,0.8) so a link reopens the same view.
 // Precedence on load: URL fragment (when it belongs to this project) > localStorage > defaults.
-import { store, type Mode, type SideTab } from './store';
+import { MODES, store, type Mode, type UIState } from './store';
 
 export interface ViewState {
   mode?: Mode;
-  tab?: SideTab;
+  tab?: UIState['mediaTab'];
   /** playhead (s) */
   t?: number;
   /** timeline px/s and left edge (s) */
@@ -14,12 +14,12 @@ export interface ViewState {
   s?: number;
   /** idea board pan/zoom */
   bv?: { x: number; y: number; z: number };
-  overlay?: boolean;
-  motion?: boolean;
   proxies?: boolean;
   res?: number;
   /** focused group id */
   g?: string;
+  /** open composition id */
+  c?: string;
 }
 
 let projectKey = '';
@@ -34,7 +34,9 @@ function hash(s: string) {
 }
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32);
 
-const TABS: SideTab[] = ['brief', 'shot', 'board', 'ai'];
+const TABS: UIState['mediaTab'][] = ['library', 'stock'];
+/** a stage that still exists (saved views can name ones that were removed) */
+const modeOf = (v: unknown) => (MODES.includes(v as Mode) ? (v as Mode) : undefined);
 const num = (v: string | null) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
 const bool = (v: string | null) => (v === '1' ? true : v === '0' ? false : undefined);
 
@@ -44,17 +46,16 @@ function parseHash(h: string): { p?: string; v: ViewState } {
   return {
     p: q.get('p') ?? undefined,
     v: {
-      mode: q.get('m') === 'story' || q.get('m') === 'edit' ? (q.get('m') as Mode) : undefined,
-      tab: TABS.includes(q.get('tab') as SideTab) ? (q.get('tab') as SideTab) : undefined,
+      mode: modeOf(q.get('m')),
+      tab: TABS.find((t) => t === q.get('tab')),
       t: num(q.get('t')),
       z: num(q.get('z')),
       s: num(q.get('s')),
       bv: bv && bv.length === 3 && bv.every(Number.isFinite) ? { x: bv[0], y: bv[1], z: bv[2] } : undefined,
-      overlay: bool(q.get('ov')),
-      motion: bool(q.get('mo')),
       proxies: bool(q.get('px')),
       res: num(q.get('res')),
       g: q.get('g') ?? undefined,
+      c: q.get('c') ?? undefined,
     },
   };
 }
@@ -68,11 +69,10 @@ function toHash(v: ViewState) {
   if (v.z !== undefined) q.set('z', String(+v.z.toFixed(3)));
   if (v.s !== undefined) q.set('s', v.s.toFixed(2));
   if (v.bv) q.set('bv', [Math.round(v.bv.x), Math.round(v.bv.y), +v.bv.z.toFixed(3)].join(','));
-  if (v.overlay !== undefined) q.set('ov', v.overlay ? '1' : '0');
-  if (v.motion !== undefined) q.set('mo', v.motion ? '1' : '0');
   if (v.proxies !== undefined) q.set('px', v.proxies ? '1' : '0');
   if (v.res !== undefined) q.set('res', String(v.res));
   if (v.g) q.set('g', v.g);
+  if (v.c) q.set('c', v.c);
   return '#' + q.toString().replace(/%2C/g, ',');
 }
 
@@ -95,18 +95,23 @@ export function loadView(projectDir: string, projectName: string): ViewState {
 export function applyView(v: ViewState) {
   const p = store.state.project;
   const patch: Record<string, unknown> = {};
-  if (v.mode) patch.mode = v.mode;
-  if (v.tab) patch.sideTab = v.tab;
+  if (modeOf(v.mode)) patch.mode = v.mode;
+  if (v.tab && TABS.includes(v.tab)) patch.mediaTab = v.tab;
   if (v.z !== undefined) patch.zoom = Math.max(1, Math.min(600, v.z));
   if (v.s !== undefined) patch.scroll = Math.max(0, Math.min(p.duration, v.s));
-  if (v.overlay !== undefined) patch.sbOverlay = v.overlay;
-  if (v.motion !== undefined) patch.sbMotion = v.motion;
   if (v.proxies !== undefined) patch.useProxies = v.proxies;
   if (v.res !== undefined && [0.25, 0.5, 1].includes(v.res)) patch.previewScale = v.res;
-  if (v.g !== undefined) patch.focusGroup = p.groups?.some((x) => x.id === v.g) ? v.g : null;
+  // reopen the composition that was open (the way back leads to the main timeline)
+  if (v.c !== undefined) {
+    const has = !!p.comps?.some((x) => x.id === v.c);
+    patch.comp = has ? v.c : null;
+    patch.compTrail = has ? [{ comp: null, t: 0, zoom: patch.zoom ?? store.state.zoom, scroll: 0 }] : [];
+  }
+  const groups = (patch.comp ? p.comps?.find((x) => x.id === patch.comp)?.groups : p.groups) ?? [];
+  if (v.g !== undefined) patch.focusGroup = groups.some((x) => x.id === v.g) ? v.g : null;
   store.set(patch as any);
   if (v.bv) boardView.current = v.bv;
-  if (v.t !== undefined) seekWhenReady(Math.max(0, Math.min(p.duration, v.t)));
+  if (v.t !== undefined) seekWhenReady(Math.max(0, Math.min(store.duration, v.t)));
 }
 
 /** the player registers its seek handler after mounting */
@@ -119,8 +124,9 @@ function seekWhenReady(t: number, tries = 40) {
 function current(): ViewState {
   const s = store.state;
   return {
-    mode: s.mode, tab: s.sideTab, t: store.time, z: s.zoom, s: s.scroll, bv: boardView.current,
-    overlay: s.sbOverlay, motion: s.sbMotion, proxies: s.useProxies, res: s.previewScale, g: s.focusGroup ?? undefined,
+    mode: s.mode, tab: s.mediaTab, t: store.time, z: s.zoom, s: s.scroll, bv: boardView.current,
+    proxies: s.useProxies, res: s.previewScale, g: s.focusGroup ?? undefined,
+    c: s.comp ?? undefined,
   };
 }
 
@@ -143,8 +149,9 @@ export function startViewSync() {
   let prev = current();
   store.subscribe(() => {
     const s = store.state;
-    if (s.mode !== prev.mode || s.sideTab !== prev.tab || s.zoom !== prev.z || s.scroll !== prev.s || s.sbOverlay !== prev.overlay
-      || s.sbMotion !== prev.motion || s.useProxies !== prev.proxies || s.previewScale !== prev.res || (s.focusGroup ?? undefined) !== prev.g) {
+    if (s.mode !== prev.mode || s.mediaTab !== prev.tab || s.zoom !== prev.z || s.scroll !== prev.s
+      || s.useProxies !== prev.proxies || s.previewScale !== prev.res || (s.focusGroup ?? undefined) !== prev.g
+      || (s.comp ?? undefined) !== prev.c) {
       prev = current();
       saveViewSoon();
     }

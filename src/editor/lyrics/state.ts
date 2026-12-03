@@ -4,6 +4,7 @@ import { useRef, useSyncExternalStore } from 'react';
 import { emptySheet, sheetDuration, sheetToText, SheetClock } from '../../core/sheet';
 import { emptyStoryboard } from '../../core/storyboard';
 import type { LyricSheet } from '../../core/types';
+import { syncFromSheet } from '../history/scopes';
 import { store, useStore } from '../store';
 
 export interface WordSel {
@@ -21,6 +22,8 @@ export interface LxState {
   /** which pane last drove the scroll */
   driver: 'lyrics' | 'timeline' | 'play' | null;
   selBlock: string | null;
+  /** every selected block (shift-click a range, Ctrl/⌘-click toggles); `selBlock` is the one last clicked */
+  selBlocks: string[];
   selSpan: { track: string; span: string } | null;
   selTempo: string | null;
   /** keyboard focus line */
@@ -31,7 +34,7 @@ export interface LxState {
   brush: string | null;
   raw: boolean;
   chat: boolean;
-  panel: 'library' | 'export' | 'keys' | 'analysis' | null;
+  panel: 'library' | 'board' | 'export' | 'analysis' | null;
   /** tab of the analysis drawer */
   atab: 'findings' | 'profile' | 'shape' | 'targets' | 'song';
   showStyle: boolean;
@@ -52,7 +55,7 @@ export interface LxState {
 export type Lane = 'wave' | 'density' | 'breath' | 'hooks' | 'emotion';
 
 let st: LxState = {
-  zoom: 6, center: 8, driver: null, selBlock: null, selSpan: null, selTempo: null, focus: null, editing: null, wsel: null,
+  zoom: 6, center: 8, driver: null, selBlock: null, selBlocks: [], selSpan: null, selTempo: null, focus: null, editing: null, wsel: null,
   brush: null, raw: false, chat: true, panel: null, atab: 'findings', showStyle: true, meter: true, sound: false, lanes: ['density', 'breath'],
   profile: null, click: null, toast: null, lock: 0,
 };
@@ -66,6 +69,8 @@ const subs = new Set<() => void>();
 export const lx = {
   get: () => st,
   set(p: Partial<LxState>) {
+    // setting a single block selects just that one, unless the caller sets the whole selection
+    if ('selBlock' in p && !('selBlocks' in p)) p = { ...p, selBlocks: p.selBlock ? [p.selBlock] : [] };
     st = { ...st, ...p };
     for (const k of PERSIST) if (p[k] !== undefined) try { localStorage.setItem(`mv.lx.${k}`, JSON.stringify(p[k])); } catch { /* ignore */ }
     subs.forEach((f) => f());
@@ -116,14 +121,6 @@ export function editSheet(fn: (d: Draft<LyricSheet>) => void, merge?: string) {
       p.sheet = emptySheet(bpm && bpm > 0 ? bpm : 90, p.tempo[0]?.beatsPerBar ?? 4);
     }
     fn(p.sheet);
-    const text = sheetToText(p.sheet as LyricSheet);
-    if (p.sheet.blocks.length) {
-      p.storyboard ??= emptyStoryboard();
-      if (p.storyboard.brief.lyrics !== text) p.storyboard.brief.lyrics = text;
-    }
-    if (!p.audio) {
-      const d = Math.max(30, Math.ceil(sheetDuration(p.sheet as LyricSheet).total + 4));
-      if (Math.abs(d - p.duration) > 0.5) p.duration = d;
-    }
+    syncFromSheet(p);
   }, merge);
 }

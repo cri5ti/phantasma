@@ -16,7 +16,7 @@ export function usePersistedSize(key: string, def: () => number): [number, (v: n
 }
 
 /** Mouse-drag helper: calls onDelta with the pixel offset along `dir` from where the drag started. */
-function startDrag(e: React.MouseEvent, dir: 'x' | 'y', onDelta: (d: number) => void, onEnd: () => void) {
+export function startDrag(e: React.MouseEvent, dir: 'x' | 'y', onDelta: (d: number) => void, onEnd: () => void) {
   e.preventDefault();
   e.stopPropagation();
   const start = dir === 'x' ? e.clientX : e.clientY;
