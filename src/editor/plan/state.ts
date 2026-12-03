@@ -12,18 +12,20 @@ export interface PlanUI {
   text: string;
   side: boolean;
   inspector: boolean;
+  /** the AI side panel (ideas / images) */
+  ai: boolean;
   timeline: boolean;
   /** a card the canvas should scroll to / start editing */
   focus: { id: string; edit?: boolean; n: number } | null;
   toast: string | null;
 }
 
-const PERSIST: (keyof PlanUI)[] = ['board', 'side', 'inspector', 'timeline', 'any'];
+const PERSIST: (keyof PlanUI)[] = ['board', 'side', 'inspector', 'ai', 'timeline', 'any'];
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(`mv.plan.${k}`); return v === null ? d : (JSON.parse(v) as T); } catch { return d; } };
 
 let st: PlanUI = {
   board: load('board', MAIN), sel: [], tags: [], any: load('any', false), text: '',
-  side: load('side', true), inspector: load('inspector', true), timeline: load('timeline', true), focus: null, toast: null,
+  side: load('side', true), inspector: load('inspector', true), ai: load('ai', false), timeline: load('timeline', true), focus: null, toast: null,
 };
 const subs = new Set<() => void>();
 let toastTimer: ReturnType<typeof setTimeout> | undefined;

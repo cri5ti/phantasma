@@ -7,6 +7,8 @@ import type { Draft } from 'immer';
 import { changedKeys, entityDiff, type DiffLine } from '../../core/history';
 import { feedsVideo } from '../../core/daw';
 import { sheetDuration, sheetToText } from '../../core/sheet';
+import { relyric } from '../../core/lyricSync';
+import { current } from 'immer';
 import { emptyStoryboard } from '../../core/storyboard';
 import type { BoardItem, DawSession, DawTrack, Layer, LyricSheet, Project } from '../../core/types';
 
@@ -27,6 +29,13 @@ export interface Scope<T = any> {
     empty(data: T | undefined): boolean;
     summary(data: T): string;
     diff(a: T, b: T): DiffLine[];
+    /** one snapshot can be tagged the main one; unset = the working state is main */
+    main?: {
+      get(p: Project): SnapRef | undefined;
+      set(d: Draft<Project>, ref: SnapRef): void;
+      /** another snapshot was just made main (its data already applied): bring what depends on it along */
+      follow?(d: Draft<Project>): void;
+    };
   };
   describe?(a: Project, b: Project, merge?: string): string | null;
 }
@@ -66,7 +75,7 @@ export function syncFromSheet(p: Draft<Project>) {
 }
 
 const sheetScope: Scope<LyricSheet> = {
-  id: 'sheet', label: 'Lyrics', keys: ['sheet'],
+  id: 'sheet', label: 'Lyrics', keys: ['sheet', 'mainSheet'],
   snapshots: {
     get: (p) => (p.sheet ? ({ ...p.sheet, version: undefined } as LyricSheet) : undefined),
     apply: (d, data) => { d.sheet ??= clone(data) as Draft<LyricSheet>; Object.assign(d.sheet, clone(data)); syncFromSheet(d); },
@@ -75,9 +84,15 @@ const sheetScope: Scope<LyricSheet> = {
     empty: (s) => !s?.blocks.length,
     summary: (s) => `${s.blocks.length} blocks · ${s.blocks.reduce((a, b) => a + b.lines.length, 0)} lines`,
     diff: (a, b) => entityDiff(a.blocks, b.blocks, (x) => x.name, 'block'),
+    main: {
+      get: (p) => (p.mainSheet?.id ? p.mainSheet : undefined),
+      set: (d, ref) => { d.mainSheet = ref; },
+      follow: (d) => { const r = relyric(current(d) as Project); if (r) Object.assign(d, r); },
+    },
   },
   describe(a, b) {
     const A = a.sheet, B = b.sheet;
+    if (a.mainSheet?.id !== b.mainSheet?.id && b.mainSheet) return `Main lyrics: ${q(b.mainSheet.name)}`;
     if (!A || !B) return B ? 'Start the lyrics' : 'Clear the lyrics';
     if (changedKeys(A, B).every((k) => k === 'version')) return B.version ? `Snapshot ${q(B.version.name)}` : 'Detach from the snapshot';
     const ad = B.blocks.filter((x) => !A.blocks.some((y) => y.id === x.id)), rm = A.blocks.filter((x) => !B.blocks.some((y) => y.id === x.id));
@@ -264,8 +279,8 @@ const planScope: Scope = {
   },
 };
 const storyScope: Scope = {
-  id: 'story', label: 'Storyboard', keys: ['storyboard'],
-  describe: (a, b) => (a.storyboard && b.storyboard && a.storyboard.shots === b.storyboard.shots && a.storyboard.brief === b.storyboard.brief ? cardsVerb(a.storyboard.board, b.storyboard.board) : null) ?? 'Storyboard',
+  id: 'story', label: 'Main board', keys: ['storyboard'],
+  describe: (a, b) => (a.storyboard && b.storyboard && a.storyboard.board !== b.storyboard.board ? cardsVerb(a.storyboard.board, b.storyboard.board) : null) ?? (a.storyboard?.brief !== b.storyboard?.brief ? 'Director brief' : 'Main board'),
 };
 const projectScope: Scope = {
   id: 'project', label: 'Project', keys: ['name', 'width', 'height', 'fps', 'duration', 'background', 'audio', 'mediaFolders', 'bases'],

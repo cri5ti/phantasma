@@ -4,23 +4,24 @@ import * as L from 'lucide-react';
 import React, { useState, useSyncExternalStore } from 'react';
 import { MorphEditor } from './MorphEditor';
 import { assetsVersion, onAssets } from '../gen/assets';
+import { morphKeys } from '../gen/keyedPicture';
 import { morphPair, rigIdOf } from '../gen/morph';
 import { containerOf } from '../core/timeline';
 import { knownTrans, nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
 import type { Layer, MediaItem, Prim, Transition } from '../core/types';
 import { ParamField } from './ParamField';
-import { fmtTime, store, useStore } from './store';
+import { Prop, Section, stepped } from './Props';
+import { NumBox } from './Slider';
+import { fmtTime, store, useStore, useTempo } from './store';
 import { editCur } from './tracks';
-import { addTransition, editTransition, lastTransition, removeTransition, rollCut, setTransType, transRoom } from './transitionActions';
+import { addTransition, editTransition, flipMorph, lastTransition, removeTransition, rollCut, setTransType, transRoom } from './transitionActions';
 
 const r3 = (x: number) => +x.toFixed(3);
 
-/** a number box that only commits finite values */
-const Num: React.FC<{ v: number; step?: number; min?: number; max?: number; onSet: (v: number) => void; suffix?: string; title?: string; merge?: string }> = ({ v, step = 0.05, min = 0, max, onSet, suffix, title }) => (
+/** a draggable number with its unit */
+const Num: React.FC<{ v: number; step?: number; min?: number; max?: number; onSet: (v: number) => void; suffix?: string; title?: string }> = ({ v, step = 0.05, min = 0, max, onSet, suffix, title }) => (
   <span className="tp-num" title={title}>
-    <input type="number" step={step} min={min} max={max} value={+v.toFixed(step >= 1 ? 0 : 3)}
-      onChange={(e) => { const x = Number(e.target.value); if (e.target.value !== '' && Number.isFinite(x)) onSet(x); }}
-      onKeyDown={(e) => e.stopPropagation()} onWheel={(e) => (e.target as HTMLInputElement).blur()} />
+    <NumBox value={v} text={String(+v.toFixed(step >= 1 ? 0 : 3))} step={step} min={min} max={max} onChange={onSet} />
     {suffix ? <i>{suffix}</i> : null}
   </span>
 );
@@ -36,14 +37,17 @@ const NO_MORPH = 'Morph needs two picture clips; these two cross fade.';
 export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const layers = useStore((s) => containerOf(s.project, s.comp).layers);
   const media = useStore((s) => s.media);
+  const tracks = useStore((s) => containerOf(s.project, s.comp).tracks);
   useSyncExternalStore(onAssets, assetsVersion); // pictures / meshes load asynchronously
   const [editing, setEditing] = useState(false);
+  const audio = useStore((s) => s.audio);
+  const tempo = useTempo();
   const to = layers.find((l) => l.id === id);
   const from = to ? prevClip(layers, to) : undefined;
   const lastType = lastTransition().type;
-  if (!to) return <div className="inspector"><div className="ih"><b>Transition</b></div><div className="hint">The clip is gone.</div></div>;
+  if (!to) return <div className="inspector"><div className="ititle"><b>Transition</b></div><div className="hint">The clip is gone.</div></div>;
   const head = (
-    <div className="ih">
+    <div className="ititle">
       <b className="name">Cut</b>
       <span className="tag">{from ? `${from.name} → ${to.name}` : to.name}</span>
     </div>
@@ -115,7 +119,9 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
     else { t.a = 0; t.b = Math.min(T, room.b); }
   });
   const pics = tr.type === 'morph' ? pictures(from, to, media) : null;
-  const P = pics && editing ? morphPair(rigIdOf(tp), pics[0], pics[1]) : null;
+  // the clips' green screen keys, as the morph takes them
+  const keys = pics && w ? morphKeys(from, to, w.w0, w.w1, { audio, tempo }) : undefined;
+  const P = pics ? morphPair(rigIdOf(tp, pics[0], pics[1]), pics[0], pics[1], keys) : null;
   const setParam = (k: string) => (v: unknown) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v as Prim }; }, merge(k));
   const pct = (x: number, len: number) => (len > 0 ? (x / len) * 100 : 0);
   // every cut of this track (a transition into each clip that has a clip right before it)
@@ -130,6 +136,10 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
     });
   };
   const nx = nextClip(layers, to);
+  const locked = [from, to].some((l) => l.locked || tracks.find((t) => t.id === l.track)?.locked);
+  // morphs at the other cuts of the two clips: a flip gives them another picture, so another mesh
+  const before = prevClip(layers, from);
+  const beside = [before && from.trans?.type === 'morph' ? `${before.name} → ${from.name}` : '', nx?.trans?.type === 'morph' ? `${to.name} → ${nx.name}` : ''].filter(Boolean);
   return (
     <div className="inspector">
       {head}
@@ -143,54 +153,58 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
           <div className="hint">{def.hint}.</div>
           {tr.type === 'morph' && !pics ? <div className="hint warn">{NO_MORPH}</div> : null}
           {tr.type === 'morph' && pics ? (
-            <button onClick={() => setEditing(true)} title="place the morph's points in both pictures, layers, textures, painting — with a live preview">
-              <L.Spline /> Edit morph…{editing && !P ? ' (loading)' : ''}
-            </button>
+            <div className="tp-types">
+              <button onClick={() => setEditing(true)} title="place the morph's points in both pictures, layers, textures, painting — with a live preview">
+                <L.Spline /> Edit morph…{editing && !P ? ' (loading)' : ''}
+              </button>
+              <button onClick={() => P && flipMorph(id, P)} disabled={!P || locked}
+                title={locked ? 'a clip or the track is locked' : `swap the two pictures: ${to.name} morphs into ${from.name}. The clips trade places (with their settings and keyframes); points, mattes, holes and seams go with their picture; the morph's keyframes are mirrored`}>
+                <L.ArrowLeftRight /> Flip A ⇄ B
+              </button>
+            </div>
           ) : null}
+          {tr.type === 'morph' && pics && beside.length ? <div className="hint">Flipping also changes a picture of {beside.join(' and ')}: {beside.length > 1 ? 'those morphs then use' : 'that morph then uses'} the mesh of the new pair.</div> : null}
           {editing && P ? (
             <MorphEditor key={`${P.D.id}|${pics![0]}|${pics![1]}`} P={P} names={[from.name, to.name]} tp={tp} onClose={() => setEditing(false)}
               onParam={(k, v) => editTransition(id, (t) => { t.params = { ...(t.params ?? {}), [k]: v }; })} />
           ) : null}
         </div>
       </div>
-      <div className="isec open">
-        <div className="isec-h"><span><L.Timer /> Duration</span></div>
-        <div className="isec-b">
-          <div className="tp-grid">
-            <label>Total</label>
-            <Num v={total} onSet={setTotal} suffix="s" title="the whole transition; the split around the cut keeps its proportion" />
-            <span className="dim">{pct(tr.a, lenA).toFixed(0)}% of {from.name} · {pct(tr.b, lenB).toFixed(0)}% of {to.name}</span>
-
-            <label title={`taken from the end of ${from.name}`}>Before cut</label>
+      <Section id="Cut duration" title="Duration" icon={<L.Timer />}>
+        <Prop id="cut.total" label="Total" wide nudge={(dir, m) => setTotal(stepped(total, dir * 0.05 * m, 0))}
+          extra={<span className="dim ip-note">{pct(tr.a, lenA).toFixed(0)}% of {from.name} · {pct(tr.b, lenB).toFixed(0)}% of {to.name}</span>}>
+          <Num v={total} onSet={setTotal} suffix="s" title="the whole transition; the split around the cut keeps its proportion" />
+        </Prop>
+        <Prop id="cut.a" label="Before cut" hint={`taken from the end of ${from.name}`} wide nudge={(dir, m) => setA(stepped(tr.a, dir * 0.05 * m, 0, room.a))}>
+          <span className="tp-pair">
             <Num v={tr.a} onSet={setA} suffix="s" max={room.a} title={`seconds of ${from.name} (room: ${room.a.toFixed(2)}s)`} />
-            <span><Num v={pct(tr.a, lenA)} step={1} max={100} onSet={(p) => setA((p / 100) * lenA)} suffix={`% of ${from.name}`} title={`${from.name} is ${lenA.toFixed(2)}s long`} /></span>
-
-            <label title={`taken from the start of ${to.name}`}>After cut</label>
+            <Num v={pct(tr.a, lenA)} step={1} max={100} onSet={(p) => setA((p / 100) * lenA)} suffix="%" title={`share of ${from.name} (${lenA.toFixed(2)}s long)`} />
+          </span>
+        </Prop>
+        <Prop id="cut.b" label="After cut" hint={`taken from the start of ${to.name}`} wide nudge={(dir, m) => setB(stepped(tr.b, dir * 0.05 * m, 0, room.b))}>
+          <span className="tp-pair">
             <Num v={tr.b} onSet={setB} suffix="s" max={room.b} title={`seconds of ${to.name} (room: ${room.b.toFixed(2)}s)`} />
-            <span><Num v={pct(tr.b, lenB)} step={1} max={100} onSet={(p) => setB((p / 100) * lenB)} suffix={`% of ${to.name}`} title={`${to.name} is ${lenB.toFixed(2)}s long`} /></span>
-
-            <label>Cut at</label>
-            <Num v={to.start} step={0.01} onSet={(t) => rollCut(id, t, merge('cut'))} suffix="s" title="moves the cut: the end of the outgoing clip and the start of the incoming one together" />
-            <span className="dim">{fmtTime((w?.w0 ?? to.start - tr.a))} → {fmtTime((w?.w1 ?? to.start + tr.b))}</span>
-          </div>
-          <div className="tp-align">
-            <span className="dim">Align</span>
-            <button onClick={() => align('before')} title="the whole transition before the cut (ends on the cut)"><L.AlignHorizontalJustifyEnd /> ends at cut</button>
-            <button onClick={() => align('center')} title="half before, half after the cut"><L.AlignHorizontalJustifyCenter /> centred</button>
-            <button onClick={() => align('after')} title="the whole transition after the cut (starts on the cut)"><L.AlignHorizontalJustifyStart /> starts at cut</button>
-          </div>
-          <div className="hint">On the timeline: drag the band to move the cut, drag its ends to change each side (Shift = both sides at once, Alt = no snapping).</div>
+            <Num v={pct(tr.b, lenB)} step={1} max={100} onSet={(p) => setB((p / 100) * lenB)} suffix="%" title={`share of ${to.name} (${lenB.toFixed(2)}s long)`} />
+          </span>
+        </Prop>
+        <Prop id="cut.at" label="Cut at" wide nudge={(dir, m) => rollCut(id, stepped(to.start, dir * 0.01 * m, 0), merge('cut'))}
+          extra={<span className="dim ip-note">{fmtTime((w?.w0 ?? to.start - tr.a))} → {fmtTime((w?.w1 ?? to.start + tr.b))}</span>}>
+          <Num v={to.start} step={0.01} onSet={(t) => rollCut(id, t, merge('cut'))} suffix="s" title="moves the cut: the end of the outgoing clip and the start of the incoming one together" />
+        </Prop>
+        <div className="tp-align">
+          <span className="dim">Align</span>
+          <button onClick={() => align('before')} title="the whole transition before the cut (ends on the cut)"><L.AlignHorizontalJustifyEnd /> ends at cut</button>
+          <button onClick={() => align('center')} title="half before, half after the cut"><L.AlignHorizontalJustifyCenter /> centred</button>
+          <button onClick={() => align('after')} title="the whole transition after the cut (starts on the cut)"><L.AlignHorizontalJustifyStart /> starts at cut</button>
         </div>
-      </div>
+        <div className="hint">On the timeline: drag the band to move the cut, drag its ends to change each side (Shift = both sides at once, Alt = no snapping).</div>
+      </Section>
       {def.params.length ? (
-        <div className="isec open">
-          <div className="isec-h"><span><L.SlidersHorizontal /> {def.name}</span></div>
-          <div className="isec-b">
-            {def.params.map((d) => (
-              <ParamField key={d.key} def={d} raw={tp[d.key] as Prim} onChange={(v) => setParam(d.key)(v)} mergeKey={merge(d.key)} layerStart={to.start} layerEnd={to.end} />
-            ))}
-          </div>
-        </div>
+        <Section id="Cut settings" title={def.name} icon={<L.SlidersHorizontal />}>
+          {def.params.map((d) => (
+            <ParamField key={d.key} id={`cut.p.${d.key}`} def={d} raw={tp[d.key] as Prim} onChange={(v) => setParam(d.key)(v)} mergeKey={merge(d.key)} layerStart={to.start} layerEnd={to.end} />
+          ))}
+        </Section>
       ) : null}
       <div className="isec open">
         <div className="isec-b tp-actions">

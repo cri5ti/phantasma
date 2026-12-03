@@ -1,4 +1,5 @@
 // Tiny external store: project document with undo/redo + UI state.
+import type { KeyView } from '../comp/chromaKey';
 import { produce, type Draft } from 'immer';
 import { useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
@@ -10,18 +11,18 @@ import type { ActionEntry } from '../core/history';
 import type { Src } from './tracks';
 import { attribute } from './history/scopes';
 import { syncDawLyrics } from '../core/dawLyrics';
+import { syncMainSheet, syncSheetFromTimed } from '../core/lyricSync';
 
 /**
  * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
  * project before and after the edit and returns the project to keep. Pure functions (src/core).
  */
-const RULES: ((before: Project, after: Project) => Project)[] = [syncDawLyrics];
+const RULES: ((before: Project, after: Project) => Project)[] = [syncMainSheet, syncDawLyrics, syncSheetFromTimed];
 
 export interface Selection {
   layerId?: string;
   maskId?: string;
   section?: number;
-  shotId?: string;
   /** lyrics lane: a line, or one word of it */
   lyric?: { line: string; word?: number };
   /** extra selected layers (Ctrl/Shift+click) — layerId stays the primary one */
@@ -38,8 +39,9 @@ export interface KeyRef {
   t: number;
 }
 
-export type Mode = 'lyrics' | 'daw' | 'plan' | 'media' | 'edit' | 'story' | 'find' | 'render';
-export type SideTab = 'brief' | 'shot' | 'board' | 'ai';
+/** the stages, in top-bar order */
+export const MODES = ['plan', 'lyrics', 'daw', 'media', 'edit', 'render'] as const;
+export type Mode = (typeof MODES)[number];
 
 export interface UIState {
   project: Project;
@@ -64,14 +66,11 @@ export interface UIState {
   /** bumps whenever the action log changes (history panel) */
   histVer: number;
   taps: number[];
-  /** editor stage: storyboard (pre-production) or full timeline editing */
+  /** the open stage (top-bar tabs) */
   mode: Mode;
-  sideTab: SideTab;
-  /** draw the storyboard thumbs over the preview */
-  sbOverlay: boolean;
-  /** play candidate preview clips instead of stills in the overlay */
-  sbMotion: boolean;
-  /** long-running storyboard action (AI, search, download) */
+  /** Media stage sub-tab */
+  mediaTab: 'library' | 'stock';
+  /** long-running action (AI, search, download) */
   busy: string | null;
   /** run shown in the AI log tab (null = newest) */
   aiRun: string | null;
@@ -85,6 +84,8 @@ export interface UIState {
   footMenu: { x: number; y: number; ref: StockRef } | null;
   /** tracks expanded into dopesheet key rows */
   dope: string[];
+  /** params shown in the timeline's graph rows (dopesheet.ts graphId: track | param path) */
+  graph: string[];
   /** composition open in the timeline / player (null = the main one) */
   comp: string | null;
   /** how we got into the open comp: the compositions (and views) to go back to, outermost first */
@@ -105,12 +106,14 @@ export interface UIState {
   pcache: boolean;
   pcacheSecs: number;
   pcacheStatus: { phase: string; done: number; total: number; error: string } | null;
-  /** optical flow jobs (server) — see flowActions.ts */
-  flowJobs: import('./flowActions').FlowJobView[];
+  /** background jobs (server/jobs.ts) — see jobs.ts */
+  jobs: import('./jobs').JobView[];
   /** selected keyframes (dopesheet) */
   keySel: KeyRef[];
   /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
   meshEdit: 'off' | 'mesh' | 'animate';
+  /** green screen key on the player: picking the screen colour on a clip's raw footage, or looking at its matte */
+  keyView: KeyView | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
   meshRadius: number;
 }
@@ -162,10 +165,8 @@ class Store {
       canRedo: false,
       histVer: 0,
       taps: [],
-      mode: !project.audio ? 'lyrics' : project.storyboard?.shots.length && !project.layers.some((l) => l.shot) ? 'story' : 'edit',
-      sideTab: 'brief',
-      sbOverlay: true,
-      sbMotion: false,
+      mode: !project.audio ? 'lyrics' : 'edit',
+      mediaTab: 'library',
       busy: null,
       aiRun: null,
       hoverRef: null,
@@ -173,8 +174,10 @@ class Store {
       focusGroup: null,
       footMenu: null,
       meshEdit: 'off',
+      keyView: null,
       meshRadius: 120,
       dope: [],
+      graph: [],
       keySel: [],
       comp: null,
       compTrail: [],
@@ -182,7 +185,7 @@ class Store {
       placing: null,
       trackSel: null,
       scan: null,
-      flowJobs: [],
+      jobs: [],
       pcache: (() => { try { return localStorage.getItem('mv.pcache') === '1'; } catch { return false; } })(),
       pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs')) || 10; } catch { return 10; } })(),
       pcacheStatus: null,
@@ -203,7 +206,7 @@ class Store {
     // an undo (or a delete) can take away the open composition: fall back to the main timeline
     const c = this.state.comp;
     if (c && !this.state.project.comps?.some((x) => x.id === c)) {
-      this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [] };
+      this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [], graph: [] };
     }
     this.listeners.forEach((l) => l());
   }

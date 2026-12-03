@@ -1,15 +1,62 @@
 // One card on a Plan board: title, text (#tags, [[mentions]]) and its images (first big, the rest as thumbnails), plus the
 // editor that turns a pasted or dropped image into an inline `![](ideas/…)`. Images live in the text, so every card can hold several.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { cardImages, GROUP_W, imageUrl, inlineTags, plainText, segments, wOf } from '../../core/plan';
+import { cardImages, GROUP_W, imageUrl, isVideoSrc, inlineTags, plainText, segments, wOf } from '../../core/plan';
 import type { BoardItem, MediaItem } from '../../core/types';
 import { mediaRef } from '../../core/storyboard';
-import { RefThumb } from '../StoryPanel';
+import { RefThumb } from '../stock';
 import { isImageFile, uploadImage } from './actions';
 import { pl } from './state';
 
 /** an image from ideas/ — the dev server only starts serving a just-created folder a moment after the first file lands, so retry a few times */
-export const Img: React.FC<React.ImgHTMLAttributes<HTMLImageElement> & { src: string }> = ({ src, onError, ...p }) => {
+type PicProps = React.ImgHTMLAttributes<HTMLImageElement> & { src: string };
+/** `at` / `onAt`: only for video clips — the resting frame (0–1) and a way to set it */
+export const Img: React.FC<PicProps & { at?: number; onAt?: (f: number) => void }> = ({ at, onAt, ...p }) => (isVideoSrc(p.src) ? <Clip {...p} at={at} onAt={onAt} /> : <Pic {...p} />);
+
+/** a video clip in a picture slot: rests on its chosen frame; moving across it scrubs, and the thin tracker along the bottom sets the resting frame */
+const Clip: React.FC<PicProps & { at?: number; onAt?: (f: number) => void }> = ({ src, className, onLoad, onClick, onContextMenu, onError, at = 0, onAt }) => {
+  const [n, setN] = useState(0);
+  const [frac, setFrac] = useState<number | null>(null);
+  const [setting, setSetting] = useState(false);
+  const v = useRef<HTMLVideoElement>(null);
+  const seek = (f: number) => { const el = v.current; if (el?.duration) el.currentTime = f * Math.max(0, el.duration - 0.05); };
+  const fracOf = (e: { clientX: number }, el: HTMLElement) => { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))); };
+  useEffect(() => { if (frac == null) seek(at); }, [at, frac == null]);
+  const move = (e: React.MouseEvent<HTMLElement>) => {
+    if (setting) return;
+    const f = fracOf(e, e.currentTarget);
+    setFrac(f);
+    seek(f);
+  };
+  const track = (e: React.MouseEvent<HTMLElement>) => {
+    if (!onAt || e.button !== 0) return;
+    e.stopPropagation(); e.preventDefault();
+    const bar = e.currentTarget;
+    setSetting(true);
+    const set = (ev: { clientX: number }) => { const f = fracOf(ev, bar); setFrac(f); seek(f); onAt(f); };
+    set(e);
+    const up = () => { window.removeEventListener('mousemove', set); window.removeEventListener('mouseup', up); setSetting(false); };
+    window.addEventListener('mousemove', set);
+    window.addEventListener('mouseup', up);
+  };
+  return (
+    <span className={`bc-clip ${className ?? ''}`} onMouseMove={move} onMouseLeave={() => { if (!setting) setFrac(null); }} onClick={onClick as any} onContextMenu={onContextMenu as any}>
+      <video ref={v} src={`${src}${n ? `${src.includes('?') ? '&' : '?'}r=${n}` : ''}#t=0.001`} muted playsInline preload="auto" draggable={false}
+        onLoadedMetadata={(e) => { seek(at); onLoad?.(e as any); }} onError={(e) => { if (n < 4) setTimeout(() => setN(n + 1), 600 * (n + 1)); onError?.(e as any); }} />
+      <i className="bc-clip-line" style={{ left: `${(frac ?? 0) * 100}%`, opacity: frac == null ? 0 : 1 }} />
+      {onAt ? (
+        <>
+          <span className="bc-clip-track" onMouseDown={track} onClick={(e) => e.stopPropagation()} title="click or drag to set the frame this clip rests on">
+            <i style={{ left: `${at * 100}%` }} />
+          </span>
+        </>
+      ) : null}
+      <b className="bc-clip-tag">▶</b>
+    </span>
+  );
+};
+
+const Pic: React.FC<React.ImgHTMLAttributes<HTMLImageElement> & { src: string }> = ({ src, onError, ...p }) => {
   const [n, setN] = useState(0);
   return <img {...p} src={n ? `${src}${src.includes('?') ? '&' : '?'}r=${n}` : src} onError={(e) => { if (n < 4) setTimeout(() => setN(n + 1), 600 * (n + 1)); onError?.(e); }} />;
 };
@@ -116,7 +163,7 @@ export const TextEditor: React.FC<{
           e.stopPropagation();
           if (e.key === 'Tab' && hits.length) { e.preventDefault(); pick(hits[0]); }
           else if (e.key === 'Escape') { e.preventDefault(); (e.target as HTMLElement).blur(); }
-          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); (e.target as HTMLElement).blur(); }
+          else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); (e.target as HTMLElement).blur(); }
         }}
         {...img}
       />
@@ -146,13 +193,15 @@ export interface CardProps {
   onImageMenu: (e: React.MouseEvent, src: string) => void;
   onLoad: () => void;
   onImage: (src: string) => void;
+  /** edits that belong to this node itself rather than the card it shows (a reference's own resting video frame) */
+  onPatchOwn?: (fn: (x: BoardItem) => void) => void;
 }
 
 /** ask a card to show one of its pictures (after "make main") */
 export const showImage = (id: string, src: string) => window.dispatchEvent(new CustomEvent('mv-card-pick', { detail: { id, src } }));
 
 /** A card is a title (optional), text and pictures: the first picture big, the rest as thumbnails to switch between. A card with nothing but pictures is just the picture. Everything else is in the right-click menu. */
-export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage }) => {
+export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn }) => {
   const thumb = media?.thumb ? '/' + media.thumb.split('/').map(encodeURIComponent).join('/') : null;
   const imgs = cardImages(b);
   const [pickSrc, setPickSrc] = useState<string | undefined>();
@@ -176,7 +225,7 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
       onContextMenu={onContext}
       onDoubleClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('img, .bc-tag')) onEdit(true); }}
     >
-      {cur ? <Img className="bc-img main" src={imageUrl(cur)} alt={b.title ?? ''} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => { if (wasSel.current) onImage(cur); }} onContextMenu={(e) => onImageMenu(e, cur)} /> : null}
+      {cur ? <Img at={b.frames?.[cur]} onAt={(f) => (onPatchOwn ?? onPatch)((x) => { (x.frames ??= {})[cur] = f; })} className="bc-img main" src={imageUrl(cur)} alt={b.title ?? ''} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => { if (wasSel.current) onImage(cur); }} onContextMenu={(e) => onImageMenu(e, cur)} /> : null}
       {imgs.length > 1 ? (
         <div className="bc-thumbs">
           {imgs.map((src, i) => <Img key={src + i} className={src === cur ? 'on' : ''} src={imageUrl(src)} alt="" loading="lazy" draggable={false} onLoad={onLoad} onClick={() => setPickSrc(src)} onContextMenu={(e) => onImageMenu(e, src)} />)}
@@ -209,7 +258,7 @@ export const RefDot: React.FC<{ b: BoardItem; no: number; missing: boolean; titl
   </div>
 );
 
-/** A group: a border (and optional label) around cards that are laid out for you — vertical, horizontal, or wrapped inside its width. */
+/** A group: a border (and optional label) around cards that are laid out for you — vertical, horizontal, or a mosaic packed inside its width. */
 export const GroupView: React.FC<{
   b: BoardItem;
   selected: boolean;
@@ -221,8 +270,52 @@ export const GroupView: React.FC<{
   onPatch: (fn: (x: BoardItem) => void) => void;
   onResize: (e: React.MouseEvent) => void;
   onContext: (e: React.MouseEvent) => void;
-}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext }) => {
+  /** the mosaic moved cards around (so link lines and hit boxes can be re-measured) */
+  onLayout?: () => void;
+}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onLayout }) => {
   const layout = b.layout ?? 'v';
+  const body = useRef<HTMLDivElement>(null);
+  const last = useRef('');
+  // mosaic: cards keep their own size and are packed into the group's width, each into the highest gap it fits (skyline packing)
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (layout !== 'wrap' || !el) return;
+    const kids = () => [...el.children] as HTMLElement[];
+    const run = () => {
+      const U = 20, G = 20, n = Math.max(1, Math.floor((el.clientWidth + G) / U));
+      const sky = new Array<number>(n).fill(0);
+      const pos: string[] = [];
+      for (const k of kids()) {
+        k.style.position = 'absolute';
+        const w = Math.min(n, Math.ceil((k.offsetWidth + G) / U)), h = k.offsetHeight;
+        let bx = 0, by = Infinity;
+        for (let x = 0; x + w <= n; x++) {
+          let y = 0;
+          for (let i = x; i < x + w; i++) if (sky[i] > y) y = sky[i];
+          if (y < by) { by = y; bx = x; }
+        }
+        if (by === Infinity) { by = Math.max(...sky); bx = 0; }
+        for (let i = bx; i < Math.min(n, bx + w); i++) sky[i] = by + h + G;
+        const l = bx * U;
+        if (k.style.left !== `${l}px`) k.style.left = `${l}px`;
+        if (k.style.top !== `${by}px`) k.style.top = `${by}px`;
+        pos.push(`${l},${by}`);
+      }
+      const height = Math.max(0, ...sky) - (kids().length ? G : 0);
+      el.style.height = `${height}px`;
+      const sig = `${pos.join(';')}|${height}`;
+      if (sig !== last.current) { last.current = sig; onLayout?.(); }
+    };
+    run();
+    const ro = new ResizeObserver(run);
+    ro.observe(el);
+    kids().forEach((k) => ro.observe(k));
+    return () => {
+      ro.disconnect();
+      el.style.height = '';
+      kids().forEach((k) => { k.style.position = ''; k.style.left = ''; k.style.top = ''; });
+    };
+  });
   const own = (e: React.SyntheticEvent) => !(e.target as HTMLElement).closest('.bcard');
   return (
     <div
@@ -238,7 +331,7 @@ export const GroupView: React.FC<{
           onBlur={(e) => { onPatch((x) => { x.title = e.target.value.trim() || undefined; }); onEdit(false); }}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur(); }} />
       ) : b.title ? <div className="bg-label">{b.title}</div> : null}
-      <div className="bg-body">{children}</div>
+      <div className="bg-body" ref={body}>{children}</div>
       {!React.Children.count(children) ? <div className="bg-empty dim">empty — drag cards in</div> : null}
       {layout === 'wrap' ? <div className="bc-resize" title="drag to change the width" onMouseDown={onResize} /> : null}
     </div>

@@ -97,6 +97,9 @@ export const promptText = (text: string | undefined) =>
   plainText((text ?? '').replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').split('\n').map((l) => l.replace(/(?:^|[ \t]+)#[\p{L}][\p{L}\p{N}_/-]*(?:[ \t]+#[\p{L}][\p{L}\p{N}_/-]*)*[ \t.,;]*$/u, '')).join('\n'));
 
 export const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
+export const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
+/** a picture slot on a card can hold a video clip (shown with hover-scrub) */
+export const isVideoSrc = (src: string) => VIDEO_EXT.test(src.split(/[?#]/)[0]);
 
 // ---- geometry -------------------------------------------------------------------------------------------
 
@@ -118,7 +121,7 @@ export function bbox(items: (BoardItem & { h?: number })[], hs: Map<string, numb
 // ---- groups ---------------------------------------------------------------------------------------------------
 
 export const GROUP_W = 640;
-export const GROUP_LAYOUTS: { id: NonNullable<BoardItem['layout']>; label: string }[] = [{ id: 'v', label: 'Vertical' }, { id: 'h', label: 'Horizontal' }, { id: 'wrap', label: 'Wrap' }];
+export const GROUP_LAYOUTS: { id: NonNullable<BoardItem['layout']>; label: string }[] = [{ id: 'v', label: 'Vertical' }, { id: 'h', label: 'Horizontal' }, { id: 'wrap', label: 'Mosaic' }];
 /** member id → the group holding it */
 export function parentMap(cards: BoardItem[]): Map<string, string> {
   const m = new Map<string, string>();
@@ -181,6 +184,7 @@ export function refCards(pack: CardPack, at: { x: number; y: number }, board: st
   return src.map((c, i) => ({
     id: uid('b'), kind: 'ref', tags: [], x: snapTo(at.x + i * 40), y: snapTo(at.y), w: c.w,
     ref: c.kind === 'ref' && c.ref ? c.ref : { board: pack.board ?? board, id: c.id }, refView: 'index',
+    ...(c.frames ? { frames: { ...c.frames } } : {}), // a reference's resting video frames are its own, not shared with the source
   }));
 }
 

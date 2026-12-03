@@ -10,7 +10,7 @@ import { openMenu, askText } from '../lyrics/menus';
 import { store, useStore } from '../store';
 import { SCOPES, scopeById } from './scopes';
 import {
-  baseOf, deleteSnapshot, ensureBaseFp, forkSnapshot, getSnapshot, isDirty, listSnapshots, loadSnapshot, nextSnapshotName, onSnapshotsChanged,
+  baseOf, deleteSnapshot, ensureBaseFp, forkSnapshot, getSnapshot, isDirty, isOnMain, listSnapshots, loadSnapshot, mainOf, makeMain, nextSnapshotName, onSnapshotsChanged,
   patchSnapshot, saveSnapshot, startFresh,
 } from './snapshots';
 import './history.css';
@@ -110,6 +110,8 @@ const Snapshots: React.FC<{ scope: string }> = ({ scope }) => {
   const base = baseOf(scope);
   const cur = base?.id ?? null;
   const dirty = isDirty(scope);
+  const main = mainOf(scope);
+  const onMain = isOnMain(scope);
   const empty = sc.empty(sc.get(project));
   const act = (p: Promise<unknown>) => p.catch((e) => setErr(e.message));
 
@@ -144,11 +146,13 @@ const Snapshots: React.FC<{ scope: string }> = ({ scope }) => {
   return (
     <>
       <div className="hist-cur">
+        {sc.main && main ? <div className="dim">{onMain ? <><span className="main-tag">main</span> you are editing the main version</> : <>draft — the main version stays <b>{vs?.find((v) => v.id === main.id)?.name ?? main.name}</b></>}</div> : null}
         <div>working state{base ? <> of <b>{base.name}</b></> : <span className="dim"> · not saved yet (starts a new line)</span>}{dirty ? <span className="mod"> · modified</span> : null}</div>
         <div className="hist-row">
           <input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') void save(); }} placeholder="snapshot name" />
           <button className="accent" disabled={empty} onClick={() => void save()} title={cur ? 'saved as the next step after the snapshot you started from — if that one already has a successor, this starts a fork' : 'save the current state'}>Save snapshot</button>
-          {cur ? <button onClick={() => startFresh(scope)} title="forget which snapshot this came from: the next save starts a separate line — for a full rewrite">Start fresh</button> : null}
+          {sc.main && !onMain ? <button disabled={empty} onClick={() => void act(makeMain(scope))} title="save this draft and make it the main version">Make main</button> : null}
+          {cur ? <button onClick={() => void act(startFresh(scope))} title="forget which snapshot this came from: the next save starts a separate line — for a full rewrite">Start fresh</button> : null}
         </div>
         {autos ? <label className="chk dim" title="automatic snapshots kept before something replaced the working state (loading another, AI rewrites…)"><input type="checkbox" checked={showAuto} onChange={(e) => setShowAuto(e.target.checked)} /> show {autos} autosave{autos > 1 ? 's' : ''}</label> : null}
         {err ? <div className="err">{err}</div> : null}
@@ -192,13 +196,14 @@ const Snapshots: React.FC<{ scope: string }> = ({ scope }) => {
                   <input type="checkbox" checked={cmp.includes(v.id)} onChange={() => toggle(v.id)} title="pick two to compare" />
                   <div className="info">
                     <div className="nm" onDoubleClick={rename}>
-                      {v.starred ? <span className="star">★ </span> : null}{v.name}{n.kids > 1 ? <span className="fk" title={`${n.kids} snapshots continue from here`}> ⑂{n.kids}</span> : null}{ui?.badge?.(v)}
+                      {v.starred ? <span className="star">★ </span> : null}{v.name}{main?.id === v.id ? <span className="main-tag" title="the main version">main</span> : null}{n.kids > 1 ? <span className="fk" title={`${n.kids} snapshots continue from here`}> ⑂{n.kids}</span> : null}{ui?.badge?.(v)}
                     </div>
                     {ui?.row ? ui.row(v) : <div className="dim">{ago(v.at)} · {v.source}{v.summary ? ` · ${v.summary}` : ''}{v.note ? ` · ${v.note}` : ''}</div>}
                   </div>
                   <button onClick={() => void act(loadSnapshot(scope, v.id))} title="load it as the working state — unsaved changes are kept as an autosave first; the load itself can be undone">Load</button>
                   <button onClick={(e) => fork(v, e)} title="start a branch here: loads this snapshot and saves a new one under another name">Fork</button>
                   <button onClick={(e) => openMenu(e.clientX, e.clientY, [
+                    ...(sc.main ? [{ label: main?.id === v.id ? 'This is the main version' : 'Make this the main version', disabled: main?.id === v.id, on: () => void act(makeMain(scope, v.id)) }] : []),
                     { label: 'Rename…', on: () => rename(e) },
                     { label: 'Add a note…', on: () => askText(e.clientX, e.clientY, 'Note on this snapshot', v.note ?? '', (t) => void act(patchSnapshot(scope, v.id, { note: t.trim() }))) },
                     { label: v.starred ? 'Unstar' : 'Star (a stable one)', on: () => void act(patchSnapshot(scope, v.id, { starred: !v.starred })) },
@@ -206,7 +211,7 @@ const Snapshots: React.FC<{ scope: string }> = ({ scope }) => {
                     ...(pv ? [{ label: `Diff against “${pv.name}” (its parent)`, on: () => void compare([pv.id, v.id]) }] : []),
                     { label: 'Diff against the working state', on: () => void compare([v.id, WC]) },
                     '-',
-                    { label: 'Delete (children move up)', on: () => void act(deleteSnapshot(scope, v.id)) },
+                    { label: 'Delete (children move up)', disabled: main?.id === v.id, on: () => void act(deleteSnapshot(scope, v.id)) },
                   ])}>⋯</button>
                 </div>
               );

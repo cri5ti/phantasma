@@ -2,13 +2,15 @@
 (server/morphApi.ts) so the models stay loaded between requests: one JSON request per line on stdin, one JSON reply per
 line on stdout ({"id", "ok": true, …} or {"id", "error"}); the log goes to stderr.
 
-  cut      image, mask (the painted mask PNG: red = keep, green = drop), out, method ("sam" | "grabcut" | "matte"), edge (px)
-           → out: RGBA PNG, the layer's cut — straight alpha, edge colours cleaned of the background (blur-fusion).
-           The rough keep paint decides the object: SAM 2.1 gets its box + points sampled inside it (and in the drop
-           paint as negatives) + the paint as a mask prompt, and the candidate mask agreeing best with the paint wins —
-           missed painted parts are added as more points and it runs again. GrabCut needs no model; "matte" takes the
-           paint as the shape (careful paint / face parsing) and only mattes its edge. Then a band of
-           ±edge px around the edge is matted (ViTMatte) for soft hair / lash edges; drop paint always cuts.
+  cut      image, mask (the layer's mask PNG: red = its alpha now, rough or painted on), out,
+           method ("sam" | "grabcut" | "matte"), edge (px)
+           → out: RGBA PNG, the refined cut — straight alpha (the editor writes it back into the mask), edge colours
+           cleaned of the background (blur-fusion).
+           The mask (alpha > 0.5) roughly decides the object: SAM 2.1 gets its box + points sampled inside it + it as a
+           mask prompt, and the candidate agreeing best with it wins — missed parts of it are added as more points and it
+           runs again. GrabCut needs no model; "matte" takes the mask as the shape (careful paint / face parsing / a
+           touched-up cut) and only mattes its edge. Then a band of ±edge px around the edge is matted (ViTMatte) for
+           soft hair / lash edges.
   inpaint  image, mask (white = fill), out → out: the image with the masked part filled (LaMa)
   ping     → {"ok": true}
 
@@ -92,14 +94,12 @@ def read_rgb(path):
 
 
 def read_mask(path, shape):
-    """painted mask → keep, drop (float 0..1) at the picture's size"""
+    """the layer's mask → its alpha (float 0..1) at the picture's size"""
     m = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if m is None:
         raise RuntimeError(f"can't read {path}")
     m = cv2.resize(m, (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
-    if m.ndim == 2:
-        return m, np.zeros_like(m)
-    return m[..., 2], m[..., 1]  # BGR(A): red = keep, green = drop
+    return m if m.ndim == 2 else m[..., 2]  # BGR(A): red
 
 
 def disk(r):
@@ -137,7 +137,7 @@ def sample_points(b, k, rng):
 _emb = {}
 
 
-def sam_mask(path, img, keep, drop):
+def sam_mask(path, img, keep):
     t = torch()
     net, proc = model("sam")
     st = os.path.getmtime(path)
@@ -150,16 +150,14 @@ def sam_mask(path, img, keep, drop):
         _emb[key] = (emb, inp["original_sizes"])
     emb, sizes = _emb[key]
     h, w = keep.shape
-    kb, db = keep > 0.5, drop > 0.5
+    kb = keep > 0.5
     rng = np.random.default_rng(0)
     inner = cv2.erode(kb.astype(np.uint8), disk(0.01 * np.hypot(w, h))).astype(bool)
     pos = sample_points(inner if inner.sum() > 50 else kb, 6, rng)
-    neg = sample_points(db, 6, rng)
     x0, y0, x1, y1 = bbox(kb, int(0.02 * max(w, h)), (h, w))
     best = None
     for _ in range(3):
-        pts, lab = pos + neg, [1] * len(pos) + [0] * len(neg)
-        inp = proc(images=img, input_points=[[pts]], input_labels=[[lab]], input_boxes=[[[float(x0), float(y0), float(x1), float(y1)]]], return_tensors="pt")
+        inp = proc(images=img, input_points=[[pos]], input_labels=[[[1] * len(pos)]], input_boxes=[[[float(x0), float(y0), float(x1), float(y1)]]], return_tensors="pt")
         with t.no_grad():
             out = net(image_embeddings=emb, input_points=inp["input_points"].to(device()), input_labels=inp["input_labels"].to(device()),
                       input_boxes=inp["input_boxes"].to(device()), multimask_output=True)
@@ -168,8 +166,7 @@ def sam_mask(path, img, keep, drop):
         for i, m in enumerate(masks):
             inter = (m & kb).sum()
             agree = inter / max(1, (m | kb).sum())
-            bad = (m & db).sum() / max(1, m.sum())
-            score = agree - 2 * bad + 0.05 * float(ious[i])
+            score = agree + 0.05 * float(ious[i])
             if best is None or score > best[0]:
                 best = (score, m)
         # painted parts it missed: one more point in the biggest of them, then again
@@ -180,16 +177,15 @@ def sam_mask(path, img, keep, drop):
     return best[1]
 
 
-def grabcut_mask(img, keep, drop):
+def grabcut_mask(img, keep):
     h, w = keep.shape
-    kb, db = keep > 0.5, drop > 0.5
+    kb = keep > 0.5
     diag = np.hypot(w, h)
     x0, y0, x1, y1 = bbox(kb, int(0.08 * diag), (h, w))
     gc = np.full((h, w), cv2.GC_BGD, np.uint8)
     gc[y0:y1, x0:x1] = cv2.GC_PR_BGD
     gc[kb] = cv2.GC_PR_FGD
     gc[cv2.erode(kb.astype(np.uint8), disk(0.02 * diag)).astype(bool)] = cv2.GC_FGD
-    gc[db] = cv2.GC_BGD
     sub = gc[y0:y1, x0:x1].copy()
     bg, fg = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
     cv2.grabCut(cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_RGB2BGR), sub, None, bg, fg, 5, cv2.GC_INIT_WITH_MASK)
@@ -257,28 +253,25 @@ def blur_fusion(image, alpha, r):
 def cut(req):
     img = read_rgb(req["image"])
     h, w = img.shape[:2]
-    keep, drop = read_mask(req["mask"], (h, w))
-    db = drop > 0.5
+    keep = read_mask(req["mask"], (h, w))
     if (keep > 0.5).sum() < 16:
         coarse = np.zeros((h, w), bool)
     elif req.get("method") == "grabcut":
-        coarse = grabcut_mask(img, keep, drop)
+        coarse = grabcut_mask(img, keep)
     elif req.get("method") == "matte":
         coarse = keep > 0.5
     else:
-        coarse = sam_mask(req["image"], img, keep, drop)
-    coarse = tidy(coarse & ~db)
+        coarse = sam_mask(req["image"], img, keep)
+    coarse = tidy(coarse)
     edge = float(req.get("edge", 6))
     if coarse.any() and edge >= 1:
         k = coarse.astype(np.uint8)
         tri = np.full((h, w), 128, np.uint8)
         tri[~cv2.dilate(k, disk(edge)).astype(bool)] = 0
         tri[cv2.erode(k, disk(edge)).astype(bool)] = 255
-        tri[db] = 0
         alpha = vitmatte(img, tri)
     else:
         alpha = coarse.astype(np.float32)
-    alpha *= 1 - drop
     f = img.astype(np.float32) / 255
     F = blur_fusion(f, alpha, max(9, int(0.09 * max(w, h)))) if alpha.any() else f
     out = np.dstack([np.round(F * 255), np.round(alpha * 255)]).astype(np.uint8)

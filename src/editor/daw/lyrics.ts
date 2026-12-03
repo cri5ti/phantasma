@@ -1,17 +1,27 @@
 // DAW ↔ lyrics: the words live on a vocal stem (daw.lyrics, stem time) and the timeline lyrics are their projection
 // through the stem's blocks (core/dawLyrics.ts; kept in step by the store's rule). Follow a track (keeps lyrics
 // you already have), transcribe it (Whisper on the stem, aligned to the lyric sheet), or detach.
+import { feedsVideo } from '../../core/daw';
 import { adoptLyrics } from '../../core/dawLyrics';
 import type { DawTrack } from '../../core/types';
 import { lyricsStem, transcribe } from '../lyricsActions';
 import { store } from '../store';
 import { editDaw, session } from './state';
 
-/** the track that most likely carries the lead vocal */
+/** the lead vocal, by name: “Lead Vocals”, else a vocal track that isn't backing / choir */
+export function leadVocal(): DawTrack | undefined {
+  const ts = session().tracks.filter((t) => t.blocks.length);
+  return ts.find((t) => /lead/i.test(t.name) && /voc|vox/i.test(t.name)) ?? ts.find((t) => /voc|vox|sing/i.test(t.name) && !/back|bgv|choir|harmon/i.test(t.name));
+}
+
+/** the track that most likely carries the words */
 export function vocalTrack(): DawTrack | undefined {
   const ts = session().tracks;
-  return ts.find((t) => t.src === lyricsStem()) ?? ts.find((t) => /lead/i.test(t.name) && /voc|vox/i.test(t.name)) ?? ts.find((t) => /voc|vox|sing/i.test(t.name) && !/back|bgv|choir/i.test(t.name)) ?? ts.find((t) => /voc|vox/i.test(t.name));
+  return ts.find((t) => t.src === lyricsStem()) ?? leadVocal() ?? ts.find((t) => /voc|vox/i.test(t.name));
 }
+
+/** the DAW is the song and the lyrics don't follow a stem yet: the lead vocal a song transcription goes to */
+export const autoLead = () => (!lyricsStem() && feedsVideo(store.state.project) ? leadVocal() : undefined);
 
 /** the lyrics follow this track's stem from now on (lyrics already timed on the timeline are carried over) */
 export function followLyrics(t: DawTrack) {

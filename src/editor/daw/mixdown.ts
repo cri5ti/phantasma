@@ -6,9 +6,10 @@
 import { useSyncExternalStore } from 'react';
 import { loadAnalysis } from '../../core/audio';
 import { audible, DAW_DIR, DAW_GRID_LABEL, dawSections, feedsVideo, isDawTempo, mixHash } from '../../core/daw';
-import { analyzeMix, SR as AN_SR } from '../../core/mixAnalysis';
+import { SR as AN_SR } from '../../core/mixAnalysis';
 import type { DawSession } from '../../core/types';
 import { store } from '../store';
+import { analyzeInBackground } from './background';
 import { createFx, dbToGain } from './effects';
 import { engine, playBlock } from './engine';
 import { dawTempo, songLength, usesSongTempo } from './state';
@@ -148,7 +149,7 @@ async function monoForAnalysis(ch: Float32Array[], sr: number): Promise<Float32A
   src.buffer = buf;
   src.connect(ctx.destination); // stereo → mono downmix: (L + R) / 2
   src.start();
-  return (await ctx.startRendering()).getChannelData(0);
+  return (await ctx.startRendering()).getChannelData(0).slice();
 }
 
 async function put(name: string, body: BodyInit) {
@@ -186,10 +187,10 @@ export async function ensureMix(force = false) {
     const t1 = performance.now();
     const tempo = dawTempo();
     const grid = tempo.beatsBetween(0, len);
-    const an = await analyzeMix(await monoForAnalysis(ch, sr), {
+    const an = await analyzeInBackground(await monoForAnalysis(ch, sr), {
       beats: grid.map((b) => b.t), downbeats: grid.filter((b) => b.bar).map((b) => b.t), tempo: tempo.at(0).bpm,
       sections: tempo.sections.filter((x) => x.end > 0 && x.start < len).map((x) => ({ start: x.start, end: x.end, bpm: x.bpm, beatOffset: x.beatOffset })),
-    }, () => new Promise((r) => setTimeout(r)));
+    });
     await put('bands.u8', new Blob([an.bands as Uint8Array<ArrayBuffer>]));
     await put('scalars.u8', new Blob([an.scalars as Uint8Array<ArrayBuffer>]));
     await put('wave.i8', new Blob([an.wave as Int8Array<ArrayBuffer>]));
@@ -204,6 +205,7 @@ export async function ensureMix(force = false) {
   } catch (e: any) {
     console.error('daw mix', e);
     set({ phase: 'error', error: String(e?.message ?? e) });
+    store.set({ busy: `⚠ DAW mix failed (the video keeps the previous one): ${e?.message ?? e}` });
   } finally {
     running = false;
     if (again) void ensureMix();

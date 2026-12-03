@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { barOf, sorted } from '../../core/sheet';
 import { atMentions, cardLabel, KIND_COLORS, TEXT_KINDS } from '../../core/lyricBoard';
 import type { BoardItem } from '../../core/types';
-import { useLLM } from '../StoryPanel';
+import { useLLM } from '../usePersist';
 import { addAiCards, applyAlternative, applyProposal, snapshot, type Proposal } from './actions';
 import { lx, sheet, toast, useLx, useSheet } from './state';
 import { store, useStore } from '../store';
@@ -182,7 +182,7 @@ export const Chat: React.FC = () => {
   const [text, setText] = useState('');
   const [llm, setLLM] = useLLM();
   const [svc, setSvc] = useState<Record<Provider, { available: boolean; model: string; models?: string[]; why?: string }> | null>(null);
-  // the saved choice (shared with the Storyboard), or whichever provider has a key
+  // the saved choice (shared with the other AI panels), or whichever provider has a key
   const provider: Provider = svc && !svc[llm.provider]?.available && svc[llm.provider === 'claude' ? 'openai' : 'claude']?.available ? (llm.provider === 'claude' ? 'openai' : 'claude') : llm.provider;
   const status = svc ? { ok: svc[provider].available, model: svc[provider].model, why: svc[provider].why } : null;
   const wsel = useLx((x) => x.wsel);

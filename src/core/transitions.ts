@@ -37,10 +37,10 @@ export const TRANSITIONS: Record<TransitionType, TransDef> = {
     name: 'Morph',
     hint: 'two pictures warp into each other along a mesh of points you place in both (morph editor); without points they cross-dissolve. Other clips cross fade',
     params: [
-      { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth'], static: true, hint: 'easeInOut / smooth start and end the morph at rest (smooth = quintic, softest)' },
+      { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth'], static: true, hint: 'Ease in-out and Smooth start and end the morph at rest (Smooth = quintic, softest)' },
       { key: 'dissolve', label: 'Dissolve shaping', type: 'number', default: 1, min: 0, max: 1, step: 0.01, static: true, hint: '1 = the cross-dissolve eases in the middle of the morph, 0 = linear with the warp' },
       { key: 'faces', label: 'Face tools', type: 'bool', default: false, static: true, hint: 'face tracking in the morph editor: suggested points on the features, snapping to them, textures by what each picture sees (tracked once per picture, cached)' },
-      { key: 'rig', label: 'Mesh', type: 'text', default: 'main', static: true, hint: 'the mesh this morph uses (morph/<name>.json): morphs naming the same mesh share their points per picture, so a picture keeps its points in every morph; another name = a separate mesh' },
+      { key: 'rig', label: 'Shared mesh', type: 'text', default: '', static: true, hint: 'empty: this morph has its own mesh and layers (one per pair of pictures). A name: every morph naming it shares one mesh (morph/<name>.json), so a picture keeps its points in all of them' },
     ],
   },
 };
@@ -55,7 +55,11 @@ export function transDefaults(type: TransitionType): Record<string, Prim> {
 }
 
 /** a transition's settings with defaults filled in */
-export const transParams = (tr: Transition): Record<string, Prim> => ({ ...transDefaults(tr.type), ...(tr.params ?? {}) });
+export const transParams = (tr: Transition): Record<string, Prim> => {
+  const p: Record<string, Prim> = { ...transDefaults(tr.type), ...(tr.params ?? {}) };
+  if (p.rig === 'main') p.rig = ''; // what every morph used to be given: each has its own now
+  return p;
+};
 
 const smooth5 = (x: number) => x * x * x * (x * (x * 6 - 15) + 10);
 /** shaped progress 0..1 (crossfade opacity curve / morph easing) */

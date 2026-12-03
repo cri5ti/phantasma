@@ -600,6 +600,7 @@ const RawView: React.FC = () => {
 
 const Welcome: React.FC<{ hasSong: boolean }> = ({ hasSong }) => {
   const [text, setText] = useState('');
+  const hasTimed = useStore((x) => !!x.project.lyrics?.lines.length);
   const go = () => {
     if (!text.trim()) return;
     editSheet((d) => applyRawText(d as LyricSheet, text));
@@ -614,7 +615,8 @@ const Welcome: React.FC<{ hasSong: boolean }> = ({ hasSong }) => {
         <button className="accent" disabled={!text.trim()} onClick={go}>Parse lyrics</button>
         <span className="dim">or block out a structure first:</span>
         {TEMPLATES.map((t) => <button key={t.id} onClick={() => editSheet((d) => applyTemplate(d as LyricSheet, t))} title={t.parts.map(([n, b]) => `${n} ${b}`).join(' · ')}>{t.name}</button>)}
-        {hasSong ? <button onClick={() => seedFromSong('transcript').catch((e) => toast(e.message))} title="lines + blocks from the Whisper transcript of the song">Seed from song transcript</button> : null}
+        {hasTimed ? <button onClick={() => seedFromSong('aligned').catch((e) => toast(e.message))} title="lines + blocks from the timed lyrics (the transcription on the timeline), saved as the main version">Use the song’s lyrics</button>
+          : hasSong ? <button onClick={() => seedFromSong('transcript').catch((e) => toast(e.message))} title="lines + blocks from the Whisper transcript of the song">Seed from song transcript</button> : null}
       </div>
     </div>
   );

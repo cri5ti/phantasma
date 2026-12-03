@@ -7,13 +7,16 @@ import { lineKind, lineTimes, moveLine, sheetDuration, sorted, splitBlock } from
 import type { LyricSheet } from '../../core/types';
 import { Splitter, usePersistedSize } from '../Resizer';
 import { store, useStore } from '../store';
-import { importLegacyNotes, copyBlock, deleteBlock, duplicateBlock, gapAfter, markSaved, nextVersionName, pasteBlock, saveVersion, startClick, stopClick } from './actions';
+import { importLegacyNotes, seedFromTimed, copyBlock, deleteBlock, duplicateBlock, gapAfter, markSaved, nextVersionName, pasteBlock, saveVersion, startClick, stopClick } from './actions';
 import { Chat, cycleAlternative, focusChat } from './Chat';
 import { MenuHost } from './menus';
 import { Library } from './Graph';
 import { Board } from '../Board';
-import { ExportPanel, KeysPanel, SongMenuButton, TagBar, tagsMenu, templatesMenu } from './Panels';
+import { ExportPanel, SongMenuButton, TagBar, tagsMenu, templatesMenu } from './Panels';
+import { useZoomTarget } from '../viewZoom';
 import { SheetView } from './SheetView';
+import { isMainSheet } from '../../core/lyricSync';
+import { makeMain } from '../history/snapshots';
 import { clockOf, editSheet, lx, sheet, toast, useLx, useSheet, ZOOM_MAX, ZOOM_MIN } from './state';
 import { VTimeline } from './VTimeline';
 import { AnalysisPanel, ProfileCard, useSemSync } from './AnalysisPanel';
@@ -75,14 +78,40 @@ const Header: React.FC = () => {
         Analysis{warns ? <span className="n w">{warns}</span> : an.findings.length ? <span className="n">{an.findings.length}</span> : null}
       </button>
       <span className="grow" />
-      <button className={panel === 'board' ? 'on' : ''} onClick={() => lx.set({ panel: panel === 'board' ? null : 'board' })} title="the idea board (shared with the storyboard): ideas, styles, themes, references. Drag a card onto a block to attach it (B)">Board{notes ? <span className="n">{notes}</span> : null}</button>
+      <button className={panel === 'board' ? 'on' : ''} onClick={() => lx.set({ panel: panel === 'board' ? null : 'board' })} title="the Plan's main board: ideas, styles, themes, references. Drag a card onto a block to attach it (B)">Board{notes ? <span className="n">{notes}</span> : null}</button>
+      <MainTag />
       <button className={panel === 'library' ? 'on' : ''} onClick={() => lx.set({ panel: panel === 'library' ? null : 'library' })} title="version history: a graph of drafts and forks (H)">History{s.version ? <span className="dim"> · {s.version.name}</span> : null}</button>
       <button className="accent" onClick={() => lx.set({ panel: 'export' })} title="style + lyrics for the song generator (E)">Export</button>
-      <button onClick={() => lx.set({ panel: 'keys' })} title="keyboard shortcuts"><L.Keyboard /></button>
       {!chat ? <button onClick={() => lx.set({ chat: true })}>AI <L.ChevronRight /></button> : null}
     </div>
   );
 };
+
+/** main or draft: the main version's words and line breaks are the ones the video shows */
+const MainTag: React.FC = () => {
+  const draft = useStore((x) => !isMainSheet(x.project));
+  const tagged = useStore((x) => x.project.mainSheet?.name);
+  if (!tagged) return null;
+  if (!draft) return <span className="main-tag" title="main lyrics: typos fixed and line breaks changed here carry over to the timed lyrics on the timeline">main</span>;
+  return (
+    <>
+      <span className="dim" title={`the timed lyrics follow the main version ‘${tagged}’; load it from History to edit it`}>draft</span>
+      <button onClick={() => void makeMain('sheet').catch((e) => toast(e.message))} title="save this draft and make it the main lyrics — the timed lyrics take its words and line breaks">Make main</button>
+    </>
+  );
+};
+
+/** transcribed (or otherwise timed) lyrics with no sheet yet: write them out as the sheet, once per project */
+const seeded = new Set<string>();
+function useSeedFromTimed() {
+  const name = useStore((x) => x.project.name);
+  const wanted = useStore((x) => !x.project.sheet?.blocks.length && !x.project.mainSheet && !!x.project.lyrics?.lines.some((l) => l.words.length));
+  useEffect(() => {
+    if (!wanted || seeded.has(name)) return;
+    seeded.add(name);
+    void seedFromTimed().catch((e) => toast(`⚠ ${e.message}`));
+  }, [wanted, name]);
+}
 
 const StyleStrip: React.FC = () => {
   const s = useSheet();
@@ -154,7 +183,7 @@ function focusTo(block: string, line: string) {
 function useLyricsKeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (store.state.mode !== 'lyrics') return;
+      if (store.state.mode !== 'lyrics' || (window as any).__mvModalKeys) return;
       if ((e.target as HTMLElement).closest?.('.board-dock')) return; // the board has its own keys (Del, arrows, Ctrl+A…)
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -236,7 +265,6 @@ function useLyricsKeys() {
       if (k === 's') return lx.set({ sound: !st.sound });
       if (k === 'b' && !st.focus) return lx.set({ panel: st.panel === 'board' ? null : 'board' });
       if (k === 'h') return lx.set({ panel: st.panel === 'library' ? null : 'library' });
-      if (k === '?') return lx.set({ panel: 'keys' });
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -266,8 +294,10 @@ export const LyricsScreen: React.FC = () => {
   const [blocksW, setBlocksW] = usePersistedSize('lyrics-blocks', () => 126);
   const [chatW, setChatW] = usePersistedSize('lyrics-chat', () => Math.max(320, Math.round(window.innerWidth * 0.26)));
   useLyricsKeys();
+  useZoomTarget(true, { label: 'lyrics', zoomIn: () => zoomBy(1.4), zoomOut: () => zoomBy(1 / 1.4), fit: fitZoom });
   useFollowSong();
   useSemSync();
+  useSeedFromTimed();
   useEffect(() => { void loadDict(); void importLegacyNotes(); }, []);
   useEffect(() => { markSaved(); }, []);
   useEffect(() => () => stopClick(), []);
@@ -292,9 +322,8 @@ export const LyricsScreen: React.FC = () => {
         {chat ? <Chat /> : null}
       </div>
       {panel === 'library' ? <Library /> : null}
-      {panel === 'board' ? <div className="lx-drawer board-dock"><div className="lx-drawer-h"><b>Idea board</b><span className="dim">same board as the storyboard · drag a card onto a block to attach it</span><span className="grow" /><button onClick={() => lx.set({ panel: null })}><L.X /></button></div><Board /></div> : null}
+      {panel === 'board' ? <div className="lx-drawer board-dock"><div className="lx-drawer-h"><b>Idea board</b><span className="dim">the Plan’s main board · drag a card onto a block to attach it</span><span className="grow" /><button onClick={() => lx.set({ panel: null })}><L.X /></button></div><Board /></div> : null}
       {panel === 'export' ? <ExportPanel /> : null}
-      {panel === 'keys' ? <KeysPanel /> : null}
       {panel === 'analysis' ? <AnalysisPanel /> : null}
       <ProfileCard />
       <TagBar />

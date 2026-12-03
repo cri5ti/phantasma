@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { jobs } from './jobs';
 import { mediaFolders } from './mediaFolders';
 
 type Send = (res: any, code: number, body: unknown) => void;
@@ -82,26 +83,21 @@ export function morphApi(root: string, project: string) {
     fs.renameSync(out + '.tmp', out);
   };
 
-  /** run the steps one after the other, into the job's log */
-  const run = (j: Job, steps: { py: string; args: string[] }[]) => {
-    const next = () => {
-      const s = steps.shift();
-      if (!s) { j.running = false; j.code = 0; return; }
-      j.log.push(`$ ${path.basename(s.args[0])} …`);
-      const proc = spawn(s.py, s.args, { cwd: root });
-      const onData = (d: Buffer) => { for (const line of d.toString().split(/\r?\n/)) if (line.trim()) j.log.push(line.trim()); if (j.log.length > 300) j.log.splice(0, 100); };
-      proc.stdout.on('data', onData);
-      proc.stderr.on('data', onData);
-      proc.on('error', (err) => { j.log.push(String(err)); j.running = false; j.code = -1; });
-      proc.on('exit', (code) => { if (code) { j.running = false; j.code = code; } else next(); });
-    };
-    next();
+  /** the analysis steps as one job of the registry (queued behind other GPU jobs, progress / ETA / cancel in the Jobs panel);
+   *  `j` is the editor's own view of it (analysis.ts: running / log / code) */
+  const run = (j: Job, steps: { py: string; args: string[] }[], title: string) => {
+    jobs.spawn({
+      kind: 'analysis', lane: 'gpu', title, meta: {},
+      steps: steps.map((s) => ({ cmd: s.py, args: s.args, cwd: root, label: path.basename(s.args[0]) })),
+      onLine: (line) => { j.log.push(line); if (j.log.length > 300) j.log.splice(0, 100); },
+      onDone: (v) => { j.running = false; j.code = v.state === 'done' ? 0 : v.state === 'cancelled' ? 130 : 1; if (v.error) j.log.push(v.error); },
+    });
   };
 
   return async (req: any, res: any, u: URL, json: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = u.pathname;
     if (p === '/api/morph/ready' && req.method === 'GET') {
-      send(res, 200, { face: !!venv('.venv-face') && faceModel(), faceVenv: !!venv('.venv-face'), flow: !!venv('.venv-flow'), seg: !!venv('.venv-seg') });
+      send(res, 200, { face: !!venv('.venv-face') && faceModel(), faceVenv: !!venv('.venv-face'), flow: !!venv('.venv-flow'), seg: !!venv('.venv-seg'), ufm: !!venv('.venv-ufm') });
       return true;
     }
     if (p === '/api/morph/analyze' && req.method === 'GET') {
@@ -125,12 +121,14 @@ export function morphApi(root: string, project: string) {
         steps.push({ py, args: [path.join(root, 'analyze', 'faces.py'), project, ...faces, ...(o.force ? ['--force'] : [])] });
       }
       if (flows.length || layerFlows.length) {
-        const py = venv('.venv-flow');
+        // the flow engine: UFM (dense matching of two photos, .venv-ufm) when asked for and set up, else RAFT (.venv-flow)
+        const engine = o.engine === 'ufm' && venv('.venv-ufm') ? 'ufm' : 'raft';
+        const py = venv(engine === 'ufm' ? '.venv-ufm' : '.venv-flow');
         if (!py) { send(res, 400, { error: 'no .venv-flow yet: see the setup at the top of analyze/morph.py' }); return true; }
-        // a layer's matte: its cut where refined, else its painted mask, else none
+        // a layer's matte: its mask, else none
         const matteOf = (l: LayerFlow, src: string) => {
-          for (const f of [`${assetKey(src)}.cut.png`, `${assetKey(src)}.mask.png`]) { const abs = layerFile(l.rig, l.layer, f); if (fs.existsSync(abs)) return rel(abs); }
-          return '-';
+          const abs = layerFile(l.rig, l.layer, `${assetKey(src)}.mask.png`);
+          return fs.existsSync(abs) ? rel(abs) : '-';
         };
         // guides (points placed in both pictures, per pair / per layer flow) are too big for arguments: a jobs file
         const nums = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === 'number' && Number.isFinite(x)) ? v as number[] : null);
@@ -140,13 +138,21 @@ export function morphApi(root: string, project: string) {
           return [{ a: String(g.a), b: String(g.b), tag: g.tag ? String(g.tag) : '', pa, pb, tris, hash: String(g.hash ?? '') }];
         });
         const guideOf = (a: string, b: string, tag: string) => guides.find((g: any) => g.tag === tag && ((g.a === a && g.b === b) || (g.a === b && g.b === a))) ?? null;
+        // pictures with a green screen key: its matte (the editor uploaded it), so the screen doesn't count in the flow
+        const keys = new Map<string, { file: string; id: string }>();
+        for (const k of Array.isArray(o.keys) ? o.keys : []) {
+          const abs = inProject(k?.file);
+          if (!abs || !NAME.test(String(k.id))) { send(res, 400, { error: 'bad key matte' }); return true; }
+          keys.set(String(k.src), { file: rel(abs), id: String(k.id) });
+        }
+        const keyed = (a: string, b: string) => ({ ka: keys.get(a)?.file ?? '-', kb: keys.get(b)?.file ?? '-', keys: [keys.get(a)?.id ?? '', keys.get(b)?.id ?? ''] });
         const jobs = [
-          ...flows.map(([a, b]) => ({ a, b, guide: guideOf(a, b, '') })),
-          ...layerFlows.map((l) => { const tag = `${l.rig}.${l.layer}`; return { a: l.a, b: l.b, ma: matteOf(l, l.a), mb: matteOf(l, l.b), tag, guide: guideOf(l.a, l.b, tag) }; }),
+          ...flows.map(([a, b]) => ({ a, b, ...keyed(a, b), guide: guideOf(a, b, '') })),
+          ...layerFlows.map((l) => { const tag = `${l.rig}.${l.layer}`; return { a: l.a, b: l.b, ma: matteOf(l, l.a), mb: matteOf(l, l.b), ...keyed(l.a, l.b), tag, guide: guideOf(l.a, l.b, tag) }; }),
         ];
         const jf = path.join(project, '_phantasma', 'analysis', 'flow', 'jobs.json');
         writeAtomic(jf, JSON.stringify(jobs));
-        steps.push({ py, args: [path.join(root, 'analyze', 'pairflow.py'), project, '--jobs', jf, ...(o.force ? ['--force'] : [])] });
+        steps.push({ py, args: [path.join(root, 'analyze', 'pairflow.py'), project, '--jobs', jf, '--engine', engine, ...(o.force ? ['--force'] : [])] });
       }
       if (depth.length || parse.length) {
         const py = venv('.venv-seg');
@@ -155,7 +161,8 @@ export function morphApi(root: string, project: string) {
       }
       if (!steps.length) { send(res, 400, { error: 'nothing to analyse' }); return true; }
       job = { running: true, log: [], code: null, faces, flows, layerFlows, depth, parse };
-      run(job, steps);
+      const what = [faces.length && `${faces.length} face${faces.length > 1 ? 's' : ''}`, flows.length && `${flows.length} flow${flows.length > 1 ? 's' : ''}`, layerFlows.length && `${layerFlows.length} layer flow${layerFlows.length > 1 ? 's' : ''}`, depth.length && `${depth.length} depth`, parse.length && `${parse.length} parsing`].filter(Boolean).join(', ');
+      run(job, steps, `Analysis · ${what}`);
       send(res, 200, { ok: true });
       return true;
     }
@@ -167,7 +174,7 @@ export function morphApi(root: string, project: string) {
       return true;
     }
     if (p === '/api/morph/file' && (req.method === 'PUT' || req.method === 'DELETE')) {
-      // a layer file: own pixels (<key>.png), painted mask (<key>.mask.png), refined cut (<key>.cut.png)
+      // a layer file: own pixels (<key>.png), mask (<key>.mask.png), refine result (<key>.cut.png)
       const rig = u.searchParams.get('rig') ?? '', layer = u.searchParams.get('layer') ?? '', file = u.searchParams.get('file') ?? '';
       if (!NAME.test(rig) || !NAME.test(layer) || !FILE.test(file) || file.startsWith('.')) { send(res, 400, { error: 'bad mesh / layer / file name' }); return true; }
       const out = layerFile(rig, layer, file);
@@ -187,7 +194,7 @@ export function morphApi(root: string, project: string) {
     if (p === '/api/morph/seg' && req.method === 'POST') {
       const o = await json();
       if (o.op === 'cut') {
-        // refine a layer's painted mask of one picture into its cut
+        // refine a layer's mask of one picture (the editor takes the result's alpha into the mask)
         const rig = String(o.rig ?? ''), layer = String(o.layer ?? ''), img = inProject(o.src);
         if (!NAME.test(rig) || !NAME.test(layer) || !img) { send(res, 400, { error: 'bad mesh / layer / picture' }); return true; }
         const k = assetKey(String(o.src)), mask = layerFile(rig, layer, `${k}.mask.png`);

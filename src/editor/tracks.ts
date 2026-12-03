@@ -3,6 +3,7 @@
 import type { Draft } from 'immer';
 import { shiftKeys } from '../core/params';
 import { newCompLayer, newMediaLayer, uid } from '../core/project';
+import { isRemapped, sourceTime } from '../core/remap';
 import {
   canNest, compactTracks, compOffset, compUses, containerOf, newComp, newTrack, rippleDeleteShift, rippleSet, trackFree, type Container,
 } from '../core/timeline';
@@ -42,26 +43,7 @@ export function shiftClipKeys(l: { params: ParamMap; masks: { params: ParamMap }
  * - neither: on the selected clip's track (else the top one) when the span is free there, else a new track above it
  */
 export function placeClip(l: Layer, at: { track?: string; newTrackAt?: number } = {}) {
-  const pref = selTrack();
-  editCur((c) => {
-    if (at.newTrackAt !== undefined || !c.tracks.length) {
-      const t = newTrack(c);
-      c.tracks.splice(Math.max(0, Math.min(c.tracks.length, at.newTrackAt ?? c.tracks.length)), 0, t);
-      l.track = t.id;
-    } else if (at.track && c.tracks.some((t) => t.id === at.track)) {
-      l.track = at.track;
-    } else {
-      const base = pref && c.tracks.some((t) => t.id === pref) ? pref : c.tracks[c.tracks.length - 1].id;
-      if (trackFree(c as Container, base, l.start, l.end)) l.track = base;
-      else {
-        const t = newTrack(c);
-        c.tracks.splice(c.tracks.findIndex((x) => x.id === base) + 1, 0, t);
-        l.track = t.id;
-      }
-    }
-    c.layers.push(l as Draft<Layer>);
-  });
-  store.set({ sel: { layerId: l.id } });
+  placeClips([l], at);
 }
 
 // ---- edit modes ---------------------------------------------------------------------------------------------
@@ -69,6 +51,40 @@ export function placeClip(l: Layer, at: { track?: string; newTrackAt?: number } 
 export function setEditMode(m: 'normal' | 'ripple') {
   store.set({ editMode: m });
   try { localStorage.setItem('mv.tl.editMode', m); } catch { /* ignore */ }
+}
+
+/**
+ * Add a run of clips (made for one stretch of time) on a single track of composition `comp`, as one undo step.
+ * `at` as in placeClip; with neither, the targeted track is used only when it is free for the whole run.
+ * `comp` may no longer be the open one (the clips' files took a while to arrive): then the view is left alone.
+ */
+export function placeClips(ls: Layer[], at: { track?: string; newTrackAt?: number } = {}, comp: string | null = store.state.comp) {
+  if (!ls.length) return;
+  if (comp && !store.state.project.comps?.some((c) => c.id === comp)) return; // deleted meanwhile
+  const here = comp === store.state.comp;
+  const pref = here ? selTrack() : undefined;
+  const a = Math.min(...ls.map((l) => l.start)), b = Math.max(...ls.map((l) => l.end));
+  store.edit((p) => {
+    const c = containerOf(p, comp) as Draft<Container>;
+    let id: string;
+    if (at.newTrackAt !== undefined || !c.tracks.length) {
+      const t = newTrack(c);
+      c.tracks.splice(Math.max(0, Math.min(c.tracks.length, at.newTrackAt ?? c.tracks.length)), 0, t);
+      id = t.id;
+    } else if (at.track && c.tracks.some((t) => t.id === at.track)) {
+      id = at.track;
+    } else {
+      const base = pref && c.tracks.some((t) => t.id === pref) ? pref : c.tracks[c.tracks.length - 1].id;
+      if (trackFree(c as Container, base, a, b)) id = base;
+      else {
+        const t = newTrack(c);
+        c.tracks.splice(c.tracks.findIndex((x) => x.id === base) + 1, 0, t);
+        id = t.id;
+      }
+    }
+    for (const l of ls) { l.track = id; c.layers.push(l as Draft<Layer>); }
+  });
+  if (here) store.set({ sel: { layerId: ls[0].id, layerIds: ls.length > 1 ? ls.map((l) => l.id) : undefined } });
 }
 
 /** shift clips (and their keys) by dt inside an edit */
@@ -161,9 +177,9 @@ export const setDragSrc = (s: Src | null) => { dragSrc = s; };
 export const srcKey = (s: Src) => (s.kind === 'comp' ? `comp:${s.id}` : s.id);
 
 /** natural length of a source when dropped at t: a video / comp at its own length, an image to the section end (else 8 s) */
-export function srcSpan(src: Src, t: number): [number, number] {
+export function srcSpan(src: Src, t: number, comp: string | null = store.state.comp): [number, number] {
   const s = store.state, p = s.project;
-  const dur = cur(p).duration;
+  const dur = containerOf(p, comp).duration;
   if (src.kind === 'comp') {
     const c = p.comps?.find((x) => x.id === src.id);
     return [t, t + Math.max(0.1, c?.duration ?? 4)];
@@ -171,7 +187,7 @@ export function srcSpan(src: Src, t: number): [number, number] {
   const m = s.media.find((x) => x.id === src.id);
   if (m?.kind === 'video' && m.duration > 0) return [t, t + m.duration];
   // images: to the end of the song section under t (main timeline), else 8 s
-  const sec = !s.comp ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
+  const sec = !comp ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
   return [t, Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + 8)];
 }
 
@@ -292,9 +308,9 @@ export function openComp(id: string, from?: Layer) {
   const s = store.state;
   const c = s.project.comps?.find((x) => x.id === id);
   if (!c || s.comp === id) return;
-  const local = from ? Math.max(0, Math.min(c.duration, store.time - from.start + compOffset(from))) : 0;
+  const local = !from ? 0 : isRemapped(from) ? sourceTime(from, store.time, c.duration) : Math.max(0, Math.min(c.duration, store.time - from.start + compOffset(from)));
   const trail = [...s.compTrail, { comp: s.comp, t: store.time, zoom: s.zoom, scroll: s.scroll }];
-  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, mediaSel: `comp:${id}` });
+  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, mediaSel: `comp:${id}` });
   store.setTime(local);
   // the player picks up the new length on its next render
   setTimeout(() => store.seek(local), 0);
@@ -305,7 +321,7 @@ export function exitComp(i = store.state.compTrail.length - 1) {
   const s = store.state;
   const back = s.compTrail[i];
   if (!back) return;
-  store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
+  store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
   store.setTime(back.t);
   setTimeout(() => store.seek(back.t), 0);
 }
@@ -354,7 +370,7 @@ export function unnest(layerId: string) {
   const p = store.state.project;
   const l = findClip(layerId);
   const c = l?.kind === 'comp' ? p.comps?.find((x) => x.id === l.comp) : undefined;
-  if (!l || !c) return;
+  if (!l || !c || isRemapped(l)) return; // a remapped comp's timing can't be written into its clips
   const off = compOffset(l);
   const dt = l.start - off;
   // only what shows inside the clip's window comes out (trimmed to it)

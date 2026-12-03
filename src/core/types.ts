@@ -1,11 +1,16 @@
 // Project schema. Everything is serialisable JSON; times are in seconds.
 
-export type Easing = 'linear' | 'hold' | 'easeIn' | 'easeOut' | 'easeInOut' | 'expoOut' | 'backOut';
+export type Easing = 'linear' | 'bezier' | 'hold' | 'holdNext' | 'easeIn' | 'easeOut' | 'easeInOut' | 'expoIn' | 'expoOut' | 'backIn' | 'backOut';
 
 export interface Keyframe {
   t: number; // absolute song time (s)
   v: Prim;
   e?: Easing; // easing from this key to the next
+  /** bezier handles of a number key (curve.ts), in (seconds, value) from the key; absent = automatic (smooth) */
+  hi?: [number, number];
+  ho?: [number, number];
+  /** the two handles move on their own (else dragging one keeps the other in line) */
+  br?: boolean;
 }
 
 export type ModSource =
@@ -190,6 +195,8 @@ export interface Project {
   lyrics?: Lyrics;
   /** lyric sheet (writing stage): structure in bars, lyrics, arrangement layers, tags */
   sheet?: LyricSheet;
+  /** the sheet version tagged as the main lyrics (unset: the working sheet). Only the main one drives the timed lyrics */
+  mainSheet?: { id: string; name: string };
   /** precise sync points (right-click the timeline) */
   cues?: Cue[];
   /** project camera: pan / zoom / roll + slow drift + beat bounce; layers follow by their Parallax depth */
@@ -506,6 +513,8 @@ export interface BoardItem {
   w?: number;
   /** image kind: project-relative path inside ideas/ (pasted/dropped images are copied there) */
   image?: string;
+  /** video clips on this card: the frame (fraction 0–1 of the clip) shown when not hovered, by clip path */
+  frames?: Record<string, number>;
   /** shot kind: camera / lens / movement, appended to the composed prompt */
   camera?: string;
   /** shot kind: the prompt for the video model (built from the text + linked cards; editable) */
@@ -572,5 +581,5 @@ export interface MediaItem {
    * optical-flow interpolated copy (analyze/flow.py) of source seconds [from, to): `factor`× the frames, same timing;
    * clips with `flow` on play it while what they show lies inside that range
    */
-  flow?: { factor: number; src: string; proxy?: string; from?: number; to?: number };
+  flow?: { factor: number; src: string; proxy?: string; from?: number; to?: number; /** the settings it was made with (analyze/flow.py --help) */ params?: Record<string, string | number> };
 }

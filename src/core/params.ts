@@ -1,5 +1,6 @@
 // Parameter evaluation: keyframes + easing + audio/tempo modulation.
 import type { AudioData, ScalarName } from './audio';
+import { bezierSeg, isHandle, splitBezier } from './curve';
 import type { Tempo } from './tempo';
 import type { Animated, Easing, Keyframe, Modulation, ParamMap, ParamValue, Prim } from './types';
 
@@ -21,6 +22,10 @@ export interface ParamDef {
   media?: 'image' | 'video' | 'any';
   /** edited by a dedicated UI (e.g. the mesh overlay), not listed in the generic inspector groups */
   hidden?: boolean;
+  /** no audio / beat modulation (the value must be known from the keys alone) */
+  noMod?: boolean;
+  /** a new key takes the easing of the stretch it lands in (else linear), so adding one leaves the curve as it was */
+  inheritEase?: boolean;
 }
 
 export interface EvalCtx {
@@ -31,18 +36,48 @@ export interface EvalCtx {
   layerEnd: number;
 }
 
-export const EASINGS: Easing[] = ['linear', 'easeInOut', 'easeIn', 'easeOut', 'expoOut', 'backOut', 'hold'];
+/** the name a parameter is shown by: its label, else its key spelled out ("lineWidth" → "Line width", "colorA" → "Color A") */
+export function paramLabel(def: { key: string; label?: string }): string {
+  const s = def.label || def.key.replace(/_+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/ ([A-Z])(?=[a-z])/g, (_, c: string) => ` ${c.toLowerCase()}`).trim();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+export const EASINGS: Easing[] = ['linear', 'bezier', 'easeInOut', 'easeIn', 'easeOut', 'expoIn', 'expoOut', 'backIn', 'backOut', 'hold', 'holdNext'];
 
 export function ease(e: Easing | undefined, x: number): number {
   switch (e) {
     case 'hold': return 0;
+    case 'holdNext': return 1;
+    case 'bezier': return x * x * (3 - 2 * x); // a lone stretch; between keys the curve depends on the neighbours (curve.ts)
     case 'easeIn': return x * x * x;
     case 'easeOut': return 1 - (1 - x) ** 3;
     case 'easeInOut': return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+    case 'expoIn': return x <= 0 ? 0 : 2 ** (10 * (x - 1));
     case 'expoOut': return x >= 1 ? 1 : 1 - 2 ** (-10 * x);
+    case 'backIn': { const c = 1.70158; return (c + 1) * x ** 3 - c * x ** 2; }
     case 'backOut': { const c = 1.70158; return 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2; }
     default: return x;
   }
+}
+
+/** each easing played backwards: ease(mirrored(e), x) = 1 − ease(e, 1 − x) */
+const MIRRORED: Record<Easing, Easing> = {
+  linear: 'linear', bezier: 'bezier', easeInOut: 'easeInOut', easeIn: 'easeOut', easeOut: 'easeIn', expoIn: 'expoOut', expoOut: 'expoIn',
+  backIn: 'backOut', backOut: 'backIn', hold: 'holdNext', holdNext: 'hold',
+};
+
+/**
+ * Keyframes over 0..1 played backwards (t → 1 − t): each segment keeps its shape, so its easing moves to the key that
+ * now starts it, mirrored. (The unused easing of the last key goes round to the new last one: twice = as before.)
+ */
+export function mirrorKeys(keys: Keyframe[]): Keyframe[] {
+  const k = keys.slice().sort((x, y) => x.t - y.t), n = k.length;
+  return k.map((_, j) => {
+    const q = k[n - 1 - j], e = k[(2 * n - 2 - j) % n].e;
+    const flip = (h: unknown) => (isHandle(h) ? [-h[0], h[1]] as [number, number] : undefined);
+    const hi = flip(q.ho), ho = flip(q.hi);
+    return { t: +(1 - q.t).toFixed(6), v: q.v, ...(e ? { e: MIRRORED[e] } : { e: 'linear' as const }), ...(hi ? { hi } : {}), ...(ho ? { ho } : {}), ...(q.br ? { br: true } : {}) };
+  });
 }
 
 export function isAnimated(v: ParamValue | undefined): v is Animated {
@@ -124,11 +159,34 @@ export function baseAt(raw: ParamValue | undefined, t: number, fallback: Prim): 
   while (i < k.length - 1 && k[i + 1].t <= t) i++;
   const a = k[i];
   const b = k[i + 1];
+  if (a.e === 'bezier') return bezierAt(k, i, t);
   const x = ease(a.e, (t - a.t) / Math.max(1e-9, b.t - a.t));
   if (typeof a.v === 'number' && typeof b.v === 'number') return a.v + (b.v - a.v) * x;
   if (isColor(a.v) && isColor(b.v)) return mixColor(a.v as string, b.v as string, x);
   if (isVec(a.v) && isVec(b.v)) return mixVec(a.v, b.v, x);
   return x >= 1 ? b.v : a.v;
+}
+
+/** a bezier stretch (curve.ts): numbers follow their handles, colours and vectors the automatic curve per component */
+function bezierAt(k: Keyframe[], i: number, t: number): Prim {
+  const a = k[i], b = k[i + 1];
+  if (typeof a.v === 'number' && typeof b.v === 'number') return segNumber(k, i, t);
+  const read: ((v: Prim) => number[]) | null = isColor(a.v) && isColor(b.v) ? (v) => (isColor(v) ? parseColor(v as string) : [])
+    : isVec(a.v) && isVec(b.v) ? (v) => (isVec(v) ? parseVec(v) : []) : null;
+  if (!read) return t >= b.t ? b.v : a.v;
+  const at = new Map<number, number[]>();
+  const comps = (j: number) => { let c = at.get(j); if (!c) at.set(j, (c = k[j] ? read(k[j].v) : [])); return c; };
+  const n = Math.max(comps(i).length, comps(i + 1).length);
+  const out = Array.from({ length: n }, (_, c) => bezierSeg(k, i, t, (j) => { const x = comps(j); return x.length ? x[c] ?? 0 : NaN; }, false));
+  if (isVec(a.v)) return fmtVec(out);
+  return rgba(out.map((x, c) => Math.max(0, Math.min(c < 3 ? 255 : 1, x))) as RGBA);
+}
+
+/** the value at time t on the stretch from key i to key i + 1 of a sorted number curve */
+export function segNumber(k: Keyframe[], i: number, t: number): number {
+  const a = k[i], b = k[i + 1];
+  if (a.e === 'bezier') return bezierSeg(k, i, t, (j) => (typeof k[j]?.v === 'number' ? (k[j].v as number) : NaN));
+  return Number(a.v) + (Number(b.v) - Number(a.v)) * ease(a.e, Math.max(0, Math.min(1, (t - a.t) / Math.max(1e-9, b.t - a.t))));
 }
 
 export function modSource(m: Modulation, ctx: EvalCtx): number {
@@ -188,9 +246,25 @@ export function setKey(raw: ParamValue | undefined, t: number, v: Prim, e?: Easi
   const a: Animated = isAnimated(raw) ? { ...raw } : { v: raw };
   const ks = (a.$k ?? []).filter((k) => Math.abs(k.t - t) >= EPS);
   const prev = a.$k?.find((k) => Math.abs(k.t - t) < EPS);
-  ks.push({ t, v, e: e ?? prev?.e ?? 'easeInOut' });
+  // a new key on a bezier curve belongs to it: the key before it (else the one after) decides
+  const byTime = ks.slice().sort((x, y) => x.t - y.t);
+  const near = byTime.filter((k) => k.t < t).pop() ?? byTime[0];
+  ks.push({ ...prev, t, v, e: e ?? prev?.e ?? (near?.e === 'bezier' ? 'bezier' : 'easeInOut') });
   a.$k = ks.sort((x, y) => x.t - y.t);
   return a;
+}
+
+/**
+ * Add a key at time t where the param already is. On a hand-shaped bezier the curve stays exactly as it was; an
+ * automatic one stays automatic (the new key re-smooths as it is moved).
+ */
+export function insertKey(raw: ParamValue | undefined, t: number, fallback: Prim): Animated {
+  const k = isAnimated(raw) ? sortedKeys(raw) : [];
+  const i = k.findIndex((a, j) => j < k.length - 1 && a.t < t - EPS && k[j + 1].t > t + EPS);
+  if (i >= 0 && k[i].e === 'bezier' && (k[i].ho || k[i + 1].hi) && typeof k[i].v === 'number' && typeof k[i + 1].v === 'number') {
+    return { ...(raw as Animated), $k: splitBezier(k, i, t) };
+  }
+  return setKey(raw, t, baseAt(raw, t, fallback), i >= 0 ? k[i].e : undefined);
 }
 
 export function removeKey(raw: ParamValue | undefined, t: number): ParamValue | undefined {
@@ -199,13 +273,20 @@ export function removeKey(raw: ParamValue | undefined, t: number): ParamValue | 
   return simplify({ ...raw, $k: ks, v: ks.length ? raw.v : raw.$k.find((k) => Math.abs(k.t - t) < EPS)?.v ?? raw.v });
 }
 
+/** the easing to give a key set at t (undefined = setKey's own: what the key there has, else easeInOut) */
+export function easeForKey(def: ParamDef, raw: ParamValue | undefined, t: number): Easing | undefined {
+  if (!def.inheritEase || keyAt(raw, t)) return undefined;
+  const before = isAnimated(raw) ? sortedKeys(raw).filter((k) => k.t < t).pop() : undefined;
+  return before?.e ?? 'linear';
+}
+
 /** Set the value at time t: updates the key under the playhead if animated, else the static value. */
-export function setValue(raw: ParamValue | undefined, t: number, v: Prim, autoKey: boolean): ParamValue {
+export function setValue(raw: ParamValue | undefined, t: number, v: Prim, autoKey: boolean, e?: Easing): ParamValue {
   if (isAnimated(raw)) {
-    if (raw.$k?.length) return setKey(raw, t, v);
+    if (raw.$k?.length) return setKey(raw, t, v, e);
     return { ...raw, v };
   }
-  return autoKey ? setKey(raw, t, v) : v;
+  return autoKey ? setKey(raw, t, v, e) : v;
 }
 
 /** Collapse an Animated with no keys and no mods back to a primitive. */

@@ -1,12 +1,14 @@
 // Transition editing: add (last used type + settings), change, remove, roll the cut; converting self-sequencing layers
 // (background fade) into clips with transitions.
 import type { Draft } from 'immer';
+import { isRemapped } from '../core/remap';
 import { rippleClamp, rippleSet, type Container } from '../core/timeline';
 import { bgFadeToClips, JOIN, knownTrans, nextClip, prevClip, transDefaults, transParams } from '../core/transitions';
 import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
+import { reverseKeyed, rigIdOf, saveRig, type MorphPair } from '../gen/morph';
 import { store } from './store';
-import { cur, editCur, shiftClips } from './tracks';
+import { cur, editCur, shiftClipKeys, shiftClips } from './tracks';
 
 // ---- the last used transition (new ones start from it) ------------------------------------------------------------
 
@@ -87,6 +89,46 @@ export function setTransType(id: string, type: TransitionType) {
   });
 }
 
+/** is there a morph (other than the cuts touching `skip`) going from picture `a` to picture `b` with mesh `rig`? */
+function otherMorph(rig: string, a: string, b: string, skip: Set<string>): boolean {
+  const { project, media } = store.state;
+  const src = (l: Layer) => (l.kind === 'image' ? media.find((m) => m.id === l.media)?.src : undefined);
+  return [project, ...(project.comps ?? [])].some((c) => c.layers.some((to) => {
+    const from = to.trans?.type === 'morph' ? prevClip(c.layers, to) : undefined;
+    return !!from && !skip.has(to.id) && !skip.has(from.id) && src(from) === a && src(to) === b && rigIdOf(transParams(to.trans!), a, b) === rig;
+  }));
+}
+
+/**
+ * Swap the two pictures of the morph into clip `id` (P = the pair as it is now): the clips trade what they show — the
+ * picture with its name, settings, masks and keyframes — while their places on the timeline and the transitions stay.
+ * The mesh is kept per picture, so points, mattes, holes, depth etc. go along; its keyframes over the morph are mirrored.
+ */
+export function flipMorph(id: string, P: MorphPair) {
+  const layers = cur().layers;
+  const to = layers.find((l) => l.id === id);
+  const from = to && prevClip(layers, to);
+  if (!to || !from) return;
+  const [a, b] = [P.pics[0].src, P.pics[1].src];
+  const keep = otherMorph(P.D.id, b, a, new Set([from.id, to.id]));
+  if (reverseKeyed(P, keep)) void saveRig(P.D).catch((e) => alert(`The mirrored morph keyframes could not be saved: ${e}`));
+  const content = (l: Layer, at: number) => {
+    const c = JSON.parse(JSON.stringify({ name: l.name, media: l.media, color: l.color, blend: l.blend, params: l.params, masks: l.masks })) as Pick<Layer, 'name' | 'media' | 'color' | 'blend' | 'params' | 'masks'>;
+    shiftClipKeys(c, at - l.start);
+    return c;
+  };
+  const toFrom = content(to, from.start), toTo = content(from, to.start);
+  editCur((d) => {
+    const A = findIn(d, from.id), B = findIn(d, id);
+    if (!A || !B) return;
+    for (const [l, c] of [[A, toFrom], [B, toTo]] as const) {
+      Object.assign(l, c);
+      if (c.color === undefined) delete l.color;
+    }
+  });
+  store.set({ keySel: [] });
+}
+
 /**
  * Roll the cut of the transition into `id` to time `cut`: the outgoing clip's end and the incoming clip's start move
  * together (footage / comps keep their picture in place: the in-point follows). Clamped so both clips keep their
@@ -113,8 +155,8 @@ export function rollCut(id: string, cut: number, merge?: string) {
     // butted clips stay butted; an overlap keeps its length
     A.end = r3(A.end + d0);
     B.start = c;
-    if (B.kind === 'video' || B.kind === 'comp') {
-      const sp = B.kind === 'video' && typeof B.params.speed === 'number' ? Math.max(0.05, B.params.speed) : 1;
+    if ((B.kind === 'video' || B.kind === 'comp') && !isRemapped(B)) {
+      const sp = B.kind === 'video' && typeof B.params.speed === 'number' ? Math.max(0, B.params.speed) : 1;
       const off = typeof B.params.offset === 'number' ? B.params.offset : 0;
       B.params.offset = r3(Math.max(0, off + d0 * sp));
     }

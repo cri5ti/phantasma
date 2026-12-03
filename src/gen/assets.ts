@@ -1,6 +1,7 @@
 // Images used by generators (scene textures, the image generator), shared by the editor and the render.
 // The composition configures the resolver every frame; loads are async and announced through `onAssets`.
 // Remotion renders preload everything a project references (see preloadGenAssets) so `draw` never waits.
+import { loadStarted } from '../core/loading';
 import type { MediaItem } from '../core/types';
 
 let assetFn: (p: string) => string = (p) => '/' + p;
@@ -43,6 +44,20 @@ export function bump() {
   listeners.forEach((f) => f());
 }
 
+let batchMs = 0;
+let batched: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Editor only: announce finished loads together, at most every `ms`. A project's pictures, meshes and flows arrive by
+ * the dozen, and one announcement redraws the player and the timeline. A render keeps it off: it must redraw before the
+ * frame is taken.
+ */
+export const batchLoadNotices = (ms: number) => { batchMs = ms; };
+/** something finished loading */
+export function bumpLoaded() {
+  if (!batchMs) return bump();
+  batched ??= setTimeout(() => { batched = null; bump(); }, batchMs);
+}
+
 function load(url: string): Entry {
   let e = images.get(url);
   if (e) return e;
@@ -50,16 +65,19 @@ function load(url: string): Entry {
   img.decoding = 'async';
   img.crossOrigin = 'anonymous';
   const entry: Entry = { img, ready: false } as Entry;
+  const end = loadStarted('pictures');
   entry.p = new Promise<void>((res) => {
     img.onload = () => {
       entry.ready = true;
-      bump();
+      end();
+      bumpLoaded();
       res();
     };
     img.onerror = () => {
       entry.error = `could not load ${url}`;
       console.error(`[mvgen] ${entry.error}`);
-      bump();
+      end();
+      bumpLoaded();
       res();
     };
   });

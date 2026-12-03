@@ -245,9 +245,6 @@ code { background: var(--bg-3); padding: 0 4px; border-radius: 3px; font-size: 1
 .del { color: #ff9a9a; background: #ff6b6b14; } .ins { color: #9ff0c6; background: #3ddc9714; }
 .lx-modal-bg { position: fixed; inset: 0; z-index: 70; background: #0009; display: flex; align-items: center; justify-content: center; }
 .lx-modal { width: min(920px, 92vw); max-height: 88vh; background: var(--bg-1); border: 1px solid #3a4158; border-radius: 8px; display: flex; flex-direction: column; min-height: 0; }
-.lx-modal.keys { width: min(620px, 92vw); }
-.lx-modal.keys table { margin: 8px 12px 14px; border-collapse: collapse; font-size: 12px; }
-.lx-modal.keys td { padding: 3px 8px; vertical-align: top; }
 kbd { background: var(--bg-3); border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; font: 11px ui-monospace, monospace; white-space: nowrap; }
 .lx-modal .opts { flex-wrap: wrap; align-items: center; font-size: 12px; }
 .lx-modal .opts input[type='number'] { width: 64px; }

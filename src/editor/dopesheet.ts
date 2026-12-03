@@ -3,8 +3,11 @@
 // its time: "p.<key>" (layer param) or "m.<maskId>.<key>" (mask param). Clips are looked up in the open composition.
 import type { Draft } from 'immer';
 import { COMMON_PARAMS, MEDIA_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS } from '../comp/common';
-import { isAnimated, setKey, type ParamDef } from '../core/params';
+import { handlesAt, type Handle } from '../core/curve';
+import { isAnimated, paramLabel, setKey, type ParamDef } from '../core/params';
+import { KEY_PARAMS } from '../comp/chromaKey';
 import { COMP_PARAMS, GRADE_PARAMS } from '../comp/common';
+import { isRemapped, timeDef } from '../core/remap';
 import { containerOf } from '../core/timeline';
 import type { Easing, Keyframe, Layer, ParamMap, Project } from '../core/types';
 import { getGen } from '../gen/registry';
@@ -27,7 +30,9 @@ const EPS = 1e-4;
 
 export function layerDefs(l: Layer): ParamDef[] {
   const typed = l.kind === 'gen' ? [...(getGen(l.gen)?.params ?? []), ...TRAIL_PARAMS] : l.kind === 'video' ? VIDEO_PARAMS : l.kind === 'comp' ? COMP_PARAMS : MEDIA_PARAMS;
-  return [...typed, ...COMMON_PARAMS, ...GRADE_PARAMS];
+  const key = l.kind === 'video' || l.kind === 'image' ? KEY_PARAMS : [];
+  const time = isRemapped(l) ? [timeDef(l, null)] : [];
+  return [...time, ...typed, ...key, ...COMMON_PARAMS, ...GRADE_PARAMS];
 }
 
 /** keyframed params of a layer (and its masks), in inspector order */
@@ -44,7 +49,7 @@ export function layerTracks(l: Layer): KeyTrack[] {
       const v = map[k];
       if (!isAnimated(v) || !v.$k?.length) continue;
       const d = ds.find((x) => x.key === k);
-      out.push({ path, label: d?.label ?? k, group: group ?? d?.group ?? 'Params', keys: [...v.$k].sort((a, b) => a.t - b.t) });
+      out.push({ path, label: paramLabel(d ?? { key: k }), group: group ?? d?.group ?? 'Params', keys: [...v.$k].sort((a, b) => a.t - b.t) });
     }
   };
   add(l.params, 'p.', defs);
@@ -183,7 +188,11 @@ export function pasteKeys(t: number): boolean {
       // skip params the target layer doesn't have (e.g. gen-specific ones)
       if (layerId !== c.layer && !(key in map) && !layerDefs(l as Layer).some((d) => d.key === key)) continue;
       const nt = Math.max(0, +(t + c.dt).toFixed(4));
-      map[key] = setKey(map[key] as any, nt, c.k.v, c.k.e) as any;
+      const a = setKey(map[key] as any, nt, c.k.v, c.k.e);
+      const k = a.$k!.find((x) => Math.abs(x.t - nt) < EPS)!;
+      delete k.hi; delete k.ho; delete k.br;
+      Object.assign(k, c.k.hi ? { hi: [...c.k.hi] } : {}, c.k.ho ? { ho: [...c.k.ho] } : {}, c.k.br ? { br: true } : {});
+      map[key] = a as any;
       pasted.push({ layer: layerId, path: c.path, t: nt });
     }
   });
@@ -196,3 +205,70 @@ export function toggleDope(trackId: string) {
   const d = store.state.dope;
   store.set({ dope: d.includes(trackId) ? d.filter((x) => x !== trackId) : [...d, trackId] });
 }
+
+// ---- bezier handles ----------------------------------------------------------------------------
+
+/** how the curve runs through a key: smooth by itself, handles kept in line, handles on their own, or level */
+export type HandleMode = 'auto' | 'aligned' | 'free' | 'flat';
+
+/** make the curve a bezier through these keys (both sides of each) and give them that kind of handles */
+export function setHandles(refs: KeyRef[], mode: HandleMode) {
+  store.edit((p) => {
+    const byParam = new Map<Draft<Keyframe>[], number[]>();
+    for (const r of refs) {
+      const ks = keysOf(p, r);
+      const i = ks?.findIndex((x) => Math.abs(x.t - r.t) < EPS) ?? -1;
+      if (!ks || i < 0) continue;
+      ks[i].e = 'bezier';
+      if (i > 0) ks[i - 1].e = 'bezier';
+      const list = byParam.get(ks);
+      if (list) list.push(i); else byParam.set(ks, [i]);
+    }
+    for (const [ks, at] of byParam) {
+      for (const i of at) {
+        const k = ks[i];
+        if (mode === 'auto') { delete k.hi; delete k.ho; delete k.br; continue; }
+        if (typeof k.v !== 'number') continue; // colours and vectors have automatic handles only
+        const h = handlesAt(ks as Keyframe[], i);
+        let { hi, ho } = h;
+        if (mode === 'flat') { hi = hi && [hi[0], 0]; ho = ho && [ho[0], 0]; }
+        // back in line: both take the outgoing speed
+        else if (mode === 'aligned' && hi && ho && ho[0] > 0) hi = [hi[0], (hi[0] * ho[1]) / ho[0]] as Handle;
+        if (hi) k.hi = [+hi[0].toFixed(6), +hi[1].toFixed(6)];
+        if (ho) k.ho = [+ho[0].toFixed(6), +ho[1].toFixed(6)];
+        if (mode === 'free') k.br = true; else delete k.br;
+      }
+    }
+  });
+}
+
+/** the keys of one param of a clip, as stored (sorted by time) */
+export function paramKeys(layer: string, path: string): Keyframe[] {
+  const ks = keysOf(store.state.project as Draft<Project>, { layer, path, t: 0 });
+  return ks ? [...ks].sort((a, b) => a.t - b.t) : [];
+}
+
+/** replace the keys of params (the graph's drags and added keys: each writes whole lists made from the ones it began with) */
+export function writeKeys(lists: { layer: string; path: string; keys: Keyframe[] }[], merge?: string) {
+  store.edit((p) => {
+    for (const w of lists) {
+      const l = clipsOf(p).find((x) => x.id === w.layer);
+      const v = l && paramMap(l, w.path)?.[paramKey(w.path)];
+      if (isAnimated(v)) v.$k = w.keys.map((k) => ({ ...k })) as any;
+    }
+  }, merge);
+}
+
+/** the definition of a param path of a clip (range, step), if its generator still has it */
+export function pathDef(l: Layer, path: string): ParamDef | undefined {
+  if (path.startsWith('p.')) return layerDefs(l).find((d) => d.key === paramKey(path));
+  const m = l.masks.find((x) => x.id === path.split('.')[1]);
+  return m && getGen(m.gen)?.params.find((d) => d.key === paramKey(path));
+}
+
+// ---- graph view ---------------------------------------------------------------------------------
+
+/** a param shown in a track's graph */
+export const graphId = (track: string, path: string) => `${track}|${path}`;
+/** only numbers have a value axis */
+export const isNumberRow = (r: KeyRow) => r.keys.every((x) => typeof x.k.v === 'number');

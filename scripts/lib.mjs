@@ -48,10 +48,13 @@ export function probe(file) {
   const j = JSON.parse(r.stdout);
   const v = j.streams.find((s) => s.codec_type === 'video');
   const [n, d] = (v?.r_frame_rate ?? '0/1').split('/').map(Number);
+  // phone footage is often stored sideways with a rotation flag: report the size it displays at
+  const rot = Number(v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0);
+  const turned = Math.abs(rot) % 180 === 90;
   return {
     duration: Number(j.format.duration ?? 0),
-    width: v?.width ?? 0,
-    height: v?.height ?? 0,
+    width: (turned ? v?.height : v?.width) ?? 0,
+    height: (turned ? v?.width : v?.height) ?? 0,
     fps: d ? n / d : 0,
     hasAudio: j.streams.some((s) => s.codec_type === 'audio'),
   };

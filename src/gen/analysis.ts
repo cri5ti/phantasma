@@ -7,7 +7,9 @@
 //   parse/<key>.png             face parsing of a picture (analyze/maps.py; label per pixel in red) — the face preset
 // Analysis is per picture (flow: per pair), so a picture used by several morphs is analysed once. Loads are async and
 // announced through the asset bus (bump → onAssets), like images.
-import { assetUrl, bump } from './assets';
+import type { KeyFile } from './keyedPicture';
+import { loadStarted } from '../core/loading';
+import { assetUrl, bump, bumpLoaded } from './assets';
 
 /** a picture's analysis file name (mirrors asset_key in analyze/faces.py + pairflow.py) */
 export const assetKey = (src: string) => src.replace(/\//g, '__').replace(/[^A-Za-z0-9._-]/g, '_');
@@ -33,6 +35,7 @@ const faces = new Map<string, { st: FaceStatus; f?: FaceInfo }>();
 
 function loadFace(src: string) {
   faces.set(src, { st: 'loading' });
+  const end = loadStarted('face landmarks');
   void fetch(assetUrl(`_phantasma/analysis/faces/${assetKey(src)}.json`), { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
     .then((j) => {
@@ -45,7 +48,7 @@ function loadFace(src: string) {
       });
     })
     .catch(() => faces.set(src, { st: 'missing' }))
-    .finally(bump);
+    .finally(() => { end(); bumpLoaded(); });
 }
 
 export function faceStatus(src: string): FaceStatus {
@@ -65,12 +68,16 @@ export interface FlowGrid { w: number; h: number; gw: number; gh: number; unit: 
 /** both directions: [0] = out of the first picture asked for, [1] = out of the second */
 export type PairFlow = [FlowGrid, FlowGrid];
 
-/** f: the two grids; guide: the hash of the placed points it was computed with (null = unguided) */
-const flows = new Map<string, { st: 'ok' | 'missing' | 'loading'; f?: [FlowGrid, FlowGrid]; guide?: string | null }>();
+/** f: the two grids; guide: the hash of the placed points it was computed with (null = unguided); keys: per picture the
+ * green screen key matte it used */
+const flows = new Map<string, { st: 'ok' | 'missing' | 'loading'; f?: [FlowGrid, FlowGrid]; guide?: string | null; engine?: FlowEngine; keys?: Record<string, string> }>();
+/** what computes a flow: UFM (dense matching of two photos) or RAFT (video optical flow) */
+export type FlowEngine = 'ufm' | 'raft';
 const flowKey = (a: string, b: string, tag?: string) => { const ka = assetKey(a), kb = assetKey(b); return (ka < kb ? `${ka}--${kb}` : `${kb}--${ka}`) + (tag ? `.${tag}` : ''); };
 
 function loadFlow(k: string) {
   flows.set(k, { st: 'loading' });
+  const end = loadStarted('optical flow');
   void (async () => {
     try {
       const r = await fetch(assetUrl(`_phantasma/analysis/flow/${k}.json`), { cache: 'no-store' });
@@ -83,8 +90,9 @@ function loadFlow(k: string) {
       const cf = j.conf ? new Uint8Array(buf, (na + nb) * 2) : null;
       const g = (m: any, off: number, n: number, coff: number): FlowGrid =>
         ({ w: m.w, h: m.h, gw: m.gw, gh: m.gh, unit: j.unit ?? 16, data: all.subarray(off, off + n), conf: cf ? cf.subarray(coff, coff + n / 2) : null });
-      flows.set(k, { st: 'ok', f: [g(j.a, 0, na, 0), g(j.b, na, nb, na / 2)], guide: typeof j.guide === 'string' ? j.guide : null });
-    } catch { flows.set(k, { st: 'missing' }); } finally { bump(); }
+      const keys = Object.fromEntries([j.a, j.b].flatMap((m: any, i: number) => (typeof j.keys?.[i] === 'string' && j.keys[i] ? [[m.src, j.keys[i]]] : [])));
+      flows.set(k, { st: 'ok', f: [g(j.a, 0, na, 0), g(j.b, na, nb, na / 2)], guide: typeof j.guide === 'string' ? j.guide : null, engine: j.engine === 'ufm' ? 'ufm' : 'raft', keys });
+    } catch { flows.set(k, { st: 'missing' }); } finally { end(); bumpLoaded(); }
   })();
 }
 
@@ -107,6 +115,17 @@ export const flowStatus = (a: string, b: string, tag?: string): 'ok' | 'missing'
 export const flowGuideHash = (a: string, b: string, tag?: string): string | null | undefined => {
   const e = flows.get(flowKey(a, b, tag));
   return e?.st === 'ok' ? e.guide ?? null : undefined;
+};
+/** per picture the id of the key matte a computed flow used (a picture without one is missing; undefined = none computed
+ * / loading) */
+export const flowKeyIds = (a: string, b: string, tag?: string): Record<string, string> | undefined => {
+  const e = flows.get(flowKey(a, b, tag));
+  return e?.st === 'ok' ? e.keys ?? {} : undefined;
+};
+/** the engine a computed flow came from (undefined = none computed / loading) */
+export const flowEngineOf = (a: string, b: string, tag?: string): FlowEngine | undefined => {
+  const e = flows.get(flowKey(a, b, tag));
+  return e?.st === 'ok' ? e.engine : undefined;
 };
 /** how much to trust the flow at (x, y): 0..1 (1 without a confidence grid) */
 export function confAt(G: FlowGrid | null | undefined, x: number, y: number): number {
@@ -180,7 +199,7 @@ export interface AnalysisJob {
   running: boolean; log: string[]; code: number | null; faces: string[]; flows: [string, string][];
   layerFlows?: LayerFlowReq[]; depth?: string[]; parse?: string[];
 }
-export interface AnalysisReady { face: boolean; faceVenv: boolean; flow: boolean; seg: boolean }
+export interface AnalysisReady { face: boolean; faceVenv: boolean; flow: boolean; seg: boolean; ufm: boolean }
 
 let job: AnalysisJob | null = null;
 let ready: AnalysisReady | null = null;
@@ -189,7 +208,7 @@ let polling = 0;
 /** what the server can analyse (fetched once) */
 export function analysisReady(): AnalysisReady | null {
   if (!ready) {
-    ready = { face: false, faceVenv: false, flow: false, seg: false };
+    ready = { face: false, faceVenv: false, flow: false, seg: false, ufm: false };
     fetch('/api/morph/ready').then((r) => r.json()).then((j) => { ready = j; bump(); }).catch(() => {});
   }
   return ready;
@@ -218,10 +237,11 @@ function poll() {
 }
 
 /** analyse faces / depth / face parts of these pictures and / or the flow of these pairs (cached results are skipped unless force) */
-export async function runAnalysis(req: { faces?: string[]; flows?: [string, string][]; layerFlows?: LayerFlowReq[]; guides?: FlowGuide[]; depth?: string[]; parse?: string[]; force?: boolean }): Promise<string | null> {
+export async function runAnalysis(req: { faces?: string[]; flows?: [string, string][]; layerFlows?: LayerFlowReq[]; guides?: FlowGuide[]; engine?: FlowEngine; keys?: KeyFile[]; depth?: string[]; parse?: string[]; force?: boolean }): Promise<string | null> {
   const r = await fetch('/api/morph/analyze', { method: 'POST', body: JSON.stringify(req) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) return j.error ?? 'failed';
+  window.dispatchEvent(new Event('mv-jobs-kick')); // the Jobs panel looks now
   job = { running: true, log: [], code: null, faces: req.faces ?? [], flows: req.flows ?? [], layerFlows: req.layerFlows, depth: req.depth, parse: req.parse };
   bump();
   poll();

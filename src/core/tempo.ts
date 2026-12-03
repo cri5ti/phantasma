@@ -35,6 +35,7 @@ export class Tempo {
         this.fallbackBeats.map((b) => b - dt),
         this.duration - dt,
       );
+      if (m.size >= 500) m.clear(); // a time-remapped comp asks for a new shift every frame
       m.set(k, s);
     }
     return s;

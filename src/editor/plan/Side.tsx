@@ -63,7 +63,7 @@ export const PlanSide: React.FC = () => {
           </div>
         ))}
       </div>
-      {cur.id === MAIN ? <div className="ps-note dim">“{cur.name}” is the board the Storyboard and Lyrics stages share.</div> : null}
+      {cur.id === MAIN ? <div className="ps-note dim">“{cur.name}” is the main board: the Lyrics stage shows it too.</div> : null}
 
       <div className="ps-h"><b>Tags</b><span className="grow" />
         {fTags.length ? <button onClick={() => pl.set({ tags: [] })} title="clear the filter">clear</button> : null}

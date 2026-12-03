@@ -1,5 +1,6 @@
 // /api/story/* and /api/stock/* — storyboard stage endpoints, mounted by vite.config.ts.
 import { flowApi } from './flowApi';
+import { jobs } from './jobs';
 import { previewCacheApi } from './previewCache';
 import { DEFAULT_MEDIA_FOLDERS, mediaFolders, mediaOnDisk, projectFolders, stockDir } from './mediaFolders';
 import fs from 'node:fs';
@@ -11,6 +12,8 @@ import { loadEnv } from './env';
 import { lyricsApi } from './lyrics';
 import { sheetApi } from './sheetApi';
 import { historyApi } from './historyApi';
+import { ideasChatApi } from './ideasChat';
+import { imageApi } from './imageApi';
 import { planApi } from './planApi';
 import { Downloader, initSearchCache, providerStatus, RateLimitError, search } from './stock';
 import type { StockProvider } from '../src/core/types';
@@ -25,6 +28,7 @@ export function storyApi(root: string, project: string) {
     new Promise<void>((resolve, reject) => {
       scanState = { running: true, phase: 'start', done: 0, total: 0, file: '', at: Date.now() };
       const p = spawn(process.execPath, [path.join(root, 'scripts', 'media.mjs'), project], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+      const tr = jobs.track({ kind: 'scan', title: 'Media scan', cancel: () => p.kill() });
       let buf = '';
       p.stdout.on('data', (d: Buffer) => {
         buf += d.toString();
@@ -32,12 +36,13 @@ export function storyApi(root: string, project: string) {
         buf = lines.pop() ?? '';
         for (const line of lines) {
           const m = line.match(/^@progress (\S+) (\d+) (\d+) ?(.*)$/);
-          if (m) scanState = { running: true, phase: m[1], done: Number(m[2]), total: Number(m[3]), file: m[4], at: Date.now() };
+          if (m) { scanState = { running: true, phase: m[1], done: Number(m[2]), total: Number(m[3]), file: m[4], at: Date.now() }; tr.update({ done: scanState.done, total: scanState.total, detail: `${m[1]} ${path.basename(m[4])}` }); }
           else process.stdout.write(line + '\n');
         }
       });
       p.on('exit', (code) => {
         scanState = { ...scanState, running: false, at: Date.now() };
+        tr.finish(code === 0 || code === null ? undefined : `media scan exited ${code}`);
         code === 0 ? resolve() : reject(new Error(`media scan exited ${code}`));
       });
     });
@@ -54,6 +59,8 @@ export function storyApi(root: string, project: string) {
   const lyrics = lyricsApi(root, project, ai);
   const hist = historyApi(project);
   const plan = planApi(project);
+  const image = imageApi(root, project);
+  const ideasChat = ideasChatApi(project, ai);
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
   const pcache = previewCacheApi(root, project);
@@ -63,6 +70,8 @@ export function storyApi(root: string, project: string) {
     if (p.startsWith('/api/lyrics/')) return lyrics(req, res, url, body, send);
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
     if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
+    if (p.startsWith('/api/plan/ai/')) return ideasChat(req, res, url, body, send);
+    if (p === '/api/plan/generate' || p.startsWith('/api/plan/generate/')) return image(req, res, url, body, send);
     if (p.startsWith('/api/plan/')) return plan(req, res, url, body, send);
     if (p.startsWith('/api/sheet/')) return sheet(req, res, url, body, send);
     if (p.startsWith('/api/history/')) return hist.handler(req, res, url, body, send);

@@ -34,7 +34,7 @@ export interface LxState {
   brush: string | null;
   raw: boolean;
   chat: boolean;
-  panel: 'library' | 'board' | 'export' | 'keys' | 'analysis' | null;
+  panel: 'library' | 'board' | 'export' | 'analysis' | null;
   /** tab of the analysis drawer */
   atab: 'findings' | 'profile' | 'shape' | 'targets' | 'song';
   showStyle: boolean;

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { storyApi } from './server/storyApi';
 import { morphApi } from './server/morphApi';
+import { jobs, jobsApi } from './server/jobs';
 
 const ROOT = __dirname;
 const PROJECT = path.resolve(process.env.MV_PROJECT ?? process.cwd());
@@ -34,6 +35,13 @@ interface RenderJob {
   cancelled?: boolean;
 }
 let job: RenderJob | null = null;
+/** stop the running render (it spawns headless browsers + ffmpeg: on Windows the whole tree goes, not just node) */
+function killRender() {
+  const pid = job?.proc?.pid;
+  if (job) job.cancelled = true;
+  if (pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F']);
+  else job?.proc?.kill();
+}
 
 function api(): Plugin {
   const readBody = (req: any) =>
@@ -74,6 +82,7 @@ function api(): Plugin {
         try {
           const u = new URL(url, 'http://x');
           const json = async () => JSON.parse((await readBody(req)) || '{}');
+          if (await jobsApi(req, res, u, json, send)) return;
           if (await story(req, res, u, json, send)) return;
           if (await morph(req, res, u, json, send)) return;
           if (url === '/api/info') {
@@ -214,6 +223,9 @@ function api(): Plugin {
             const proc = spawn(process.execPath, args, { cwd: ROOT });
             const j: RenderJob = { proc, running: true, progress: 0, log: [], startedAt: Date.now(), opts, phase: opts.still ? 'still' : 'bundling' };
             job = j;
+            // the Jobs panel follows (and can stop) the render too
+            const tr = jobs.track({ kind: 'render', title: opts.still ? 'Render still' : `Render${opts.preview ? ' preview' : opts.draft ? ' draft' : ''}`, cancel: () => killRender() });
+            tr.update({ detail: j.phase });
             const onData = (d: Buffer) => {
               for (const line of d.toString().split(/\r?\n/)) {
                 const clean = line.replace(/\x1b\[[0-9;]*m/g, '').trim();
@@ -224,9 +236,10 @@ function api(): Plugin {
                   j.done = Number(m[1]);
                   j.total = Number(m[2]);
                   if (j.done > 0 && !j.renderStartedAt) j.renderStartedAt = Date.now();
+                  tr.update({ done: j.done, total: j.total, detail: j.phase });
                 }
                 const ph = clean.match(/^phase: (\w+)$/);
-                if (ph) j.phase = ph[1];
+                if (ph) { j.phase = ph[1]; tr.update({ detail: j.phase }); }
                 const sm = clean.match(/^\d+ frames in \d+s .*/);
                 if (sm) j.summary = sm[0];
                 const w = clean.match(/^wrote (.+)$/);
@@ -243,15 +256,12 @@ function api(): Plugin {
               j.finishedAt = Date.now();
               if (code !== 0 && !j.cancelled) j.error = `render exited with code ${code}`;
               j.phase = j.cancelled ? 'cancelled' : code === 0 ? 'done' : 'failed';
+              tr.finish(code !== 0 && !j.cancelled ? j.error : undefined);
             });
             return send(res, 200, { ok: true });
           }
           if (url === '/api/render' && req.method === 'DELETE') {
-            const pid = job?.proc?.pid;
-            if (job) job.cancelled = true;
-            // the render spawns headless browsers + ffmpeg: take the whole tree down, not just node
-            if (pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F']);
-            else job?.proc?.kill();
+            killRender();
             return send(res, 200, { ok: true });
           }
           send(res, 404, { error: 'unknown endpoint' });

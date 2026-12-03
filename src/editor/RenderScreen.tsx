@@ -2,8 +2,9 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { downloadPicks, streamedInTimeline } from './storyActions';
-import { usePersist } from './StoryPanel';
-import { fmtTime, store, useStore } from './store';
+import { usePersist } from './usePersist';
+import { kickJobs } from './jobs';
+import { fmtTime, store, useStore, type Mode } from './store';
 
 // ---- shared job state (topbar status + this screen) --------------------------------------------------
 interface Job {
@@ -72,15 +73,16 @@ export async function startRender(opts: Record<string, unknown>) {
   await store.save();
   const r = await fetch('/api/render', { method: 'POST', body: JSON.stringify(opts) });
   if (!r.ok) alert((await r.json()).error);
+  kickJobs();
   await poll();
   loop();
 }
 export const cancelRender = () => fetch('/api/render', { method: 'DELETE' }).then(poll);
 
-let returnMode: 'edit' | 'story' = 'edit';
+let returnMode: Mode = 'edit';
 export function openRender() {
   const m = store.state.mode;
-  if (m === 'edit' || m === 'story') returnMode = m;
+  if (m !== 'render') returnMode = m;
   store.set({ mode: 'render' });
 }
 export const closeRender = () => store.set({ mode: returnMode });

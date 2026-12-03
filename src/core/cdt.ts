@@ -57,8 +57,54 @@ function crosses(P: ArrayLike<number>, a: number, b: number, c: number, d: numbe
   return o1 * o2 < 0 && o3 * o4 < 0;
 }
 
+/** how many pairs of constraints cross each other in this shape */
+export function crossingCount(pts: ArrayLike<number>, constraints: [number, number][]): number {
+  let n = 0;
+  for (let i = 0; i < constraints.length; i++)
+    for (let j = i + 1; j < constraints.length; j++) if (crosses(pts, constraints[i][0], constraints[i][1], constraints[j][0], constraints[j][1])) n++;
+  return n;
+}
+
+/** a vertex made where constraint i (at t along it) crosses constraint j (at s) */
+export interface Crossing { x: number; y: number; i: number; t: number; j: number; s: number }
+
 /**
- * Delaunay + constraint edges forced in by flipping. A constraint that crosses an earlier one (or a point) is skipped.
+ * Constraints that cross each other (or run through a point) cut into pieces that don't: every crossing gets a vertex
+ * (index n, n + 1 …; one within `tol` of a point takes that point). `chains[i]` = constraint i as the vertices along it,
+ * from its one end to the other.
+ */
+export function planarize(pts: ArrayLike<number>, constraints: [number, number][], tol = 0.5): { added: Crossing[]; chains: number[][] } {
+  const n = pts.length / 2, P = Array.from(pts), added: Crossing[] = [];
+  const cuts: [number, number][][] = constraints.map(() => []); // per constraint: [t, vertex]
+  constraints.forEach(([a, b], i) => {
+    const dx = P[b * 2] - P[a * 2], dy = P[b * 2 + 1] - P[a * 2 + 1], l2 = dx * dx + dy * dy;
+    if (!l2) return;
+    for (let v = 0; v < n; v++) {
+      if (v === a || v === b) continue;
+      const t = ((P[v * 2] - P[a * 2]) * dx + (P[v * 2 + 1] - P[a * 2 + 1]) * dy) / l2;
+      if (t > 1e-6 && t < 1 - 1e-6 && Math.abs((P[v * 2] - P[a * 2]) * dy - (P[v * 2 + 1] - P[a * 2 + 1]) * dx) / l2 < 1e-6) cuts[i].push([t, v]);
+    }
+  });
+  const side = (a: number, b: number, c: number) => orient(P[a * 2], P[a * 2 + 1], P[b * 2], P[b * 2 + 1], P[c * 2], P[c * 2 + 1]);
+  for (let i = 0; i < constraints.length; i++)
+    for (let j = i + 1; j < constraints.length; j++) {
+      const [a, b] = constraints[i], [c, d] = constraints[j];
+      if (!crosses(P, a, b, c, d)) continue;
+      const t = side(c, d, a) / (side(c, d, a) - side(c, d, b)), s = side(a, b, c) / (side(a, b, c) - side(a, b, d));
+      const x = P[a * 2] + (P[b * 2] - P[a * 2]) * t, y = P[a * 2 + 1] + (P[b * 2 + 1] - P[a * 2 + 1]) * t;
+      let v = 0;
+      while (v < P.length / 2 && Math.hypot(P[v * 2] - x, P[v * 2 + 1] - y) > tol) v++;
+      if (v === P.length / 2) { P.push(x, y); added.push({ x, y, i, t, j, s }); }
+      if (v !== a && v !== b) cuts[i].push([t, v]);
+      if (v !== c && v !== d) cuts[j].push([s, v]);
+    }
+  const chains = constraints.map(([a, b], i) => [a, ...cuts[i].sort((p, q) => p[0] - q[0]).map((c) => c[1]), b].filter((v, k, all) => !k || v !== all[k - 1]));
+  return { added, chains };
+}
+
+/**
+ * Delaunay + constraint edges forced in by flipping. A constraint that crosses an earlier one (or a point) is skipped
+ * (cut them up with `planarize` first to keep them all).
  * Returns the triangles and the constraints that made it in.
  */
 export function cdt(pts: ArrayLike<number>, constraints: [number, number][]): { tris: Tri[]; edges: [number, number][] } {
@@ -70,9 +116,9 @@ export function cdt(pts: ArrayLike<number>, constraints: [number, number][]): { 
     tris.forEach((t, i) => { for (const [u, v] of [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]]) { const k = ek(u, v); (m.get(k) ?? m.set(k, []).get(k)!).push(i); } });
     return m;
   };
+  let m = edgeTris(); // rebuilt after flips only
   for (const [a, b] of constraints) {
     if (a === b) continue;
-    let m = edgeTris();
     if (!m.has(ek(a, b))) {
       // the edges crossing a→b, in a queue: flip a convex one; if its new diagonal still crosses, it goes to the back
       const queue: [number, number][] = [];

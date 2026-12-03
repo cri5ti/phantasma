@@ -16,7 +16,7 @@ import { clockOf, editSheet, lx, sheet, useLx, useSheet, ZOOM_MAX, ZOOM_MIN, typ
 import { ruleTh } from '../../core/lyricMetrics';
 import type { AudioData } from '../../core/audio';
 import { loudness } from './sound';
-import { useLLM } from '../StoryPanel';
+import { useLLM } from '../usePersist';
 import { densityColor, runMeaning, useAnalysis, useMeaningBusy, valenceColor } from './analysis';
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));

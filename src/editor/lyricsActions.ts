@@ -4,6 +4,7 @@ import { uid } from '../core/project';
 import type { Draft } from 'immer';
 import type { Cue, Lyrics, Project } from '../core/types';
 import { feedsVideo } from '../core/daw';
+import { kickJobs } from './jobs';
 import { sb, task } from './storyActions';
 import { store } from './store';
 
@@ -36,6 +37,7 @@ async function post(url: string, body: unknown): Promise<{ runId: string }> {
   const r = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error ?? r.statusText);
+  kickJobs(); // show it in the Jobs panel right away
   return j;
 }
 
@@ -72,12 +74,24 @@ export async function alignStored() {
 }
 
 export async function transcribe(opts: { useVocals: boolean; language?: string }) {
-  return task('Transcribing vocals', async () => {
-    // lyrics following a DAW stem: transcribe that stem (cleaner than the mix, and in its own time)
-    const src = lyricsStem() ?? undefined;
-    const { runId } = await post('/api/lyrics/transcribe', { ...opts, src, prompt: userLyrics().replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim() });
-    await waitRun(runId);
-  }).then(() => alignBest());
+  let error: unknown;
+  const ok = await task('Transcribing vocals', async () => {
+    try {
+      // lyrics following a DAW stem: transcribe that stem (cleaner than the mix, and in its own time).
+      // DAW song with no stem followed yet: only its lead vocal
+      const daw = await import('./daw/lyrics');
+      const lead = daw.autoLead();
+      const src = lyricsStem() ?? lead?.src;
+      const { runId } = await post('/api/lyrics/transcribe', { ...opts, language: opts.language ?? (lyricsLang() || undefined), src, prompt: userLyrics().replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim() });
+      await waitRun(runId);
+      // the words go on that stem from here (only once there's a transcript: a failed run leaves the project alone)
+      if (lead) daw.followLyrics(lead);
+      return true;
+    } catch (e) { error = e; throw e; }
+  });
+  // stop here: aligning anyway would bury the real error under “transcribe first” (or silently use an old transcript)
+  if (!ok) throw error;
+  return alignBest();
 }
 
 /** align the stored transcript: to the lyric sheet when there is one (keeps its line links), else to the brief text */
@@ -87,7 +101,10 @@ export async function alignBest() {
     const { alignSheet } = await import('./lyrics/actions');
     return task('Aligning lyrics', () => alignSheet({ adopt: false }));
   }
-  return alignStored();
+  const l = await alignStored();
+  // nothing written yet: the words become the lyric sheet (the Lyrics tab), as its main version
+  if (!store.state.project.sheet?.blocks.length && !store.state.project.mainSheet) await task('Writing the lyric sheet', async () => (await import('./lyrics/actions')).seedFromTimed());
+  return l;
 }
 
 export async function separateVocals() {
@@ -114,13 +131,6 @@ export async function refineTiming() {
   });
 }
 
-/** Timed lines → the storyboard brief (LRC), so the AI plans against real timings. */
-export function lyricsToBrief() {
-  const l = store.state.project.lyrics;
-  if (!l?.lines.length) return;
-  store.editSB((d) => { d.brief.lyrics = toLRC(l); });
-}
-
 // ---- cues -------------------------------------------------------------------------------------------
 
 export function addCue(t: number, label?: string) {
@@ -135,13 +145,23 @@ export const renameCue = (id: string, label: string) => store.edit((d) => { cons
 export const moveCue = (id: string, t: number) =>
   store.edit((d) => { const c = d.cues?.find((x) => x.id === id); if (c) c.t = +Math.max(0, Math.min(d.duration, t)).toFixed(3); d.cues?.sort((a, b) => a.t - b.t); }, `cue-move-${id}`);
 
-/** Download the timed lyrics as an .srt subtitle file (one cue per line). */
-export function downloadSRT() {
-  const l = store.state.project.lyrics;
-  if (!l?.lines.length) return;
-  const url = URL.createObjectURL(new Blob([toSRT(l)], { type: 'application/x-subrip;charset=utf-8' }));
+function download(text: string, name: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
   const a = document.createElement('a');
-  a.href = url; a.download = 'lyrics.srt';
+  a.href = url; a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** Download the timed lyrics as subtitles: .srt (one cue per line) or .lrc. */
+export function downloadTimed(format: 'srt' | 'lrc') {
+  const l = store.state.project.lyrics;
+  if (l?.lines.length) download(format === 'srt' ? toSRT(l) : toLRC(l), `lyrics.${format}`);
+}
+
+// ---- transcription language ----------------------------------------------------------------------
+
+/** ISO code that helps Whisper ('' = let it detect); a per-browser choice */
+export const lyricsLang = () => { try { return localStorage.getItem('mv.lyrics.lang') ?? ''; } catch { return ''; } };
+export const setLyricsLang = (v: string) => { try { localStorage.setItem('mv.lyrics.lang', v.trim()); } catch { /* ignore */ } };
+

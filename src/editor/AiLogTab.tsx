@@ -64,7 +64,7 @@ export const AiLogTab: React.FC = () => {
             <span className="dim">{dur(r)}</span>
           </div>
         ))}
-        {!runs.length ? <div className="hint pad">No AI runs yet. Every request (Suggest ideas, Plan storyboard, re-plans) shows up here with its prompt, the model's thinking summary and the raw response. Files: <code>_phantasma/ai-log/</code>.</div> : null}
+        {!runs.length ? <div className="hint pad">No AI runs yet. Every request (card generation, lyrics chat, transcription) shows up here with its prompt, the model's thinking summary and the raw response. Files: <code>_phantasma/ai-log/</code>.</div> : null}
       </div>
       {run && run.id === id ? (
         <div className="ai-detail">

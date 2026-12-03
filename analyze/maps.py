@@ -68,7 +68,8 @@ def main():
         from transformers import AutoImageProcessor, AutoModelForDepthEstimation
         proc = AutoImageProcessor.from_pretrained(DEPTH_ID)
         net = AutoModelForDepthEstimation.from_pretrained(DEPTH_ID).eval().to(dev)
-        for s, out in todo:
+        for ti, (s, out) in enumerate(todo):
+            print(f"@progress depth {ti} {len(todo)} {s}", flush=True)
             t0 = time.time()
             img = read_rgb(os.path.join(a.project, s))
             h, w = img.shape[:2]
@@ -90,7 +91,8 @@ def main():
         from transformers import SegformerForSemanticSegmentation, SegformerImageProcessor
         proc = SegformerImageProcessor.from_pretrained(PARSE_ID)
         net = SegformerForSemanticSegmentation.from_pretrained(PARSE_ID).eval().to(dev)
-        for s, out in todo:
+        for ti, (s, out) in enumerate(todo):
+            print(f"@progress parse {ti} {len(todo)} {s}", flush=True)
             t0 = time.time()
             img = read_rgb(os.path.join(a.project, s))
             h, w = img.shape[:2]

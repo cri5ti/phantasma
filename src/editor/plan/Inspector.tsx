@@ -2,13 +2,13 @@
 // prompt for the video model (composed from the shot + the characters, locations and styles it links to) with its
 // reference images, timing and a one-click copy.
 import * as L from 'lucide-react';
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { cardLabel, outgoing } from '../../core/lyricBoard';
 import { refTarget, boardCards, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, defaultDur, fmt, imageUrl, inlineTags, promptPack, slotted } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { useStore } from '../store';
 import { Img, TextEditor } from './Card';
-import { editBoard } from './actions';
+import { editBoard, generateImage, genInfo, type GenInfo } from './actions';
 import { pl, usePlan } from './state';
 
 const NO_ITEMS: BoardItem[] = [];
@@ -47,7 +47,7 @@ const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[] }> = ({ cards
         <div className="pi-tips dim">
           <p><b>Cards and tags:</b> double-click the canvas for a card, paste text or images, type <code>#tags</code> in the text and filter by them on the left.</p>
           <p><b>Links:</b> link a card to the cards it builds on (right-click → Link, or type <code>[[Name]]</code>) — their text and pictures are folded into its prompt, so a described character or place stays the same in every shot.</p>
-          <p><b>Plan ahead:</b> select cards, hover the timeline below and click where they go (or press its + button), then send them to the Storyboard.</p>
+          <p><b>Plan ahead:</b> select cards, hover the timeline below and click where they go (or press its + button).</p>
           <p><b>Copy / paste:</b> pasting cards asks: a copy, a reference (a numbered dot; right-click → show as card to edit the original from there) or a link (to the selected cards).</p>
           <p><b>Tidy up:</b> right-click cards to group, combine, link, tag or send them to another board.</p>
         </div>
@@ -85,9 +85,41 @@ const GroupPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }
           {GROUP_LAYOUTS.map((l) => <button key={l.id} className={(b.layout ?? 'v') === l.id ? 'on' : ''} onClick={() => edit((x) => { x.layout = l.id; if (l.id === 'wrap' && !x.w) x.w = GROUP_W; })}>{l.label}</button>)}
         </div>
         {(b.layout ?? 'v') === 'wrap' ? <div className="pi-row"><label>width</label><input type="number" min={240} step={20} value={b.w ?? GROUP_W} onChange={(e) => edit((x) => { x.w = Math.max(240, Number(e.target.value) || GROUP_W); })} onKeyDown={(e) => e.stopPropagation()} /></div> : null}
-        <div className="dim">{b.members?.length ?? 0} card(s). Drag cards in or out; vertical and horizontal groups size themselves to their cards, wrap uses its width.</div>
+        <div className="dim">{b.members?.length ?? 0} card(s). Drag cards in or out; vertical and horizontal groups size themselves to their cards, mosaic packs them into its width, filling the gaps.</div>
       </div>
     </div>
+  );
+};
+
+/** local image generation for a card: DreamLite Mobile (4 steps), a few seconds a picture once the model is warm */
+const GenerateImage: React.FC<{ b: BoardItem; boardId: string; prompt: string }> = ({ b, boardId, prompt }) => {
+  const [info, setInfo] = useState<GenInfo | null>(null);
+  const [size, setSize] = useState(() => localStorage.getItem('mv.imgsize') ?? '1024');
+  const [busy, setBusy] = useState(0);
+  useEffect(() => { void genInfo().then(setInfo).catch(() => setInfo(null)); }, []);
+  if (!info) return null;
+  const sz = info.sizes.find((s) => s.id === size) ?? info.sizes.find((s) => s.id === '1024') ?? info.sizes[0];
+  const go = (n: number) => {
+    setBusy((v) => v + n);
+    for (let i = 0; i < n; i++) {
+      const t0 = Date.now();
+      generateImage(boardId, b.id, prompt, sz).then(() => pl.toast(`image ready · ${((Date.now() - t0) / 1000).toFixed(1)} s`), (e) => pl.toast(`generate failed: ${e instanceof Error ? e.message : e}`)).finally(() => setBusy((v) => v - 1));
+    }
+  };
+  return (
+    <>
+      <div className="pi-sec">Generate image <span className="dim">local · DreamLite Mobile</span></div>
+      {info.ready ? (
+        <div className="pi-row">
+          <select value={sz.id} onChange={(e) => { setSize(e.target.value); localStorage.setItem('mv.imgsize', e.target.value); }} title="smaller is faster">
+            {info.sizes.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
+          <button onClick={() => go(1)} disabled={!prompt.trim()}><L.Sparkles /> Generate{busy ? ` (${busy})` : ''}</button>
+          <button onClick={() => go(4)} disabled={!prompt.trim()} title="four variations (random seeds)">×4</button>
+          {!info.loaded ? <span className="dim">first one loads the model</span> : null}
+        </div>
+      ) : <div className="dim">needs the MFLUX env — setup at the top of analyze/imgworker.py</div>}
+    </>
   );
 };
 
@@ -158,6 +190,7 @@ const CardPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }>
               {b.prompt !== undefined ? <button onClick={() => edit((x) => { delete x.prompt; })} title="forget the edits; compose it again from the shot and its links"><L.RotateCcw /> recompose</button> : <span className="dim">composed · edit to keep your wording</span>}
             </div>
             {comp.used.length ? <div className="dim pi-from">built from: {comp.used.map((c) => cardLabel(c)).join(' · ')}</div> : <div className="dim pi-from">link the cards it builds on (a character, a place, a look) to add their descriptions here.</div>}
+            <GenerateImage b={b} boardId={boardId} prompt={prompt} />
             <div className="pi-sec">Reference images <span className="dim">{comp.refs.length}</span></div>
             <div className="pi-refs">
               {comp.refs.length ? comp.refs.map((r) => <a key={r.src} href={imageUrl(r.src)} target="_blank" rel="noreferrer" title={`${r.src} — from ${r.from}`}><Img src={imageUrl(r.src)} loading="lazy" /><span>{r.from}</span></a>) : <span className="dim">paste images into this card or the cards it links to — they gather here, ready to attach to the model.</span>}

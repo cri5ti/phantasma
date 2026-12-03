@@ -1,14 +1,17 @@
-// Lyrics stage panels: word-tag toolbar, library (versions), export, keyboard help, template + song menus.
-import { hasSongAudio } from '../lyricsActions';
+// Lyrics stage panels: word-tag toolbar, library (versions), export, template + song menus.
+import { downloadTimed, hasSongAudio, lyricsLang, lyricsStem, lyricsTools, refineTiming, separateVocals, setLyricsLang } from '../lyricsActions';
+import { autoLead } from '../daw/lyrics';
+import { stemName } from '../../core/daw';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { applyTemplate, compileExport, diffLines, lineTimes, sheetToText, sid, structureText, TEMPLATES, EXPORT_DEFAULTS } from '../../core/sheet';
+import { parseLRC } from '../../core/storyboard';
+import { applyRawText, applyTemplate, blocksFromTimed, compileExport, diffLines, lineTimes, lyricWords, sheetToText, sid, structureText, TEMPLATES, EXPORT_DEFAULTS } from '../../core/sheet';
 import type { LyricSheet, WordTag } from '../../core/types';
-import { useStore } from '../store';
+import { store, useStore } from '../store';
 import { useDismiss } from '../useDismiss';
 import { adoptSongTiming, alignSheet, seedFromSong, takeSongTempo, transcript } from './actions';
 import { focusChat } from './Chat';
-import { askText, openMenu } from './menus';
+import { askText, openMenu, type MenuItem } from './menus';
 import { editSheet, lx, sheet, toast, useLx, useSheet } from './state';
 
 // ---- word tags ----------------------------------------------------------------------------------
@@ -128,28 +131,6 @@ export const ExportPanel: React.FC = () => {
   );
 };
 
-// ---- keyboard help ------------------------------------------------------------------------------
-
-const KEYS: [string, string][] = [
-  ['Space', 'play / pause (the song, or the click track before there is one)'], ['↑ ↓', 'move the focus line'], ['Enter', 'edit the focused line'],
-  ['Esc', 'finish editing / clear the selection'], ['Alt+↑ ↓', 'move the focused line (across blocks too)'], ['B', 'split the block at the focused line'],
-  ['G / Shift+G', 'add / remove a bar of pause after the block'], ['[ ]', 'previous / next block'], ['Ctrl+C / V', 'copy / paste block'],
-  ['Ctrl+Shift+V', 'paste linked (shares lines with the original)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / duplicate linked'], ['Del', 'delete the selected block, span or tempo change'],
-  ['+ − 0', 'zoom in / out / fit'], ['Ctrl+wheel', 'zoom (timeline: around the pointer)'], ['/', 'ask the AI'], ['Alt+[ ]', 'cycle the AI’s alternatives'],
-  ['R', 'raw text view'], ['E', 'export'], ['F', 'analysis: findings, profile, shape, targets'], ['S', 'sound view (rhyme families)'], ['B', 'AI board (notes)'], ['H', 'history graph (versions, forks)'], ['Ctrl+S', 'save a version'], ['Ctrl+Z / Y', 'undo / redo'],
-  ['drag block', 'move (later blocks follow) · Alt: only this one'], ['drag track', 'paint the brush label · Alt: erase · Ctrl: paint over spans'],
-];
-export const KeysPanel: React.FC = () => {
-  const ref = useRef<HTMLDivElement>(null);
-  useDismiss(ref, () => lx.set({ panel: null }));
-  return (
-    <div className="lx-modal-bg"><div className="lx-modal keys" ref={ref}>
-      <div className="lx-drawer-h"><b>Keyboard</b><span className="grow" /><button onClick={() => lx.set({ panel: null })}><L.X /></button></div>
-      <table><tbody>{KEYS.map(([k, d]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{d}</td></tr>)}</tbody></table>
-    </div></div>
-  );
-};
-
 // ---- menus --------------------------------------------------------------------------------------
 
 export function templatesMenu(x: number, y: number) {
@@ -161,6 +142,35 @@ export function templatesMenu(x: number, y: number) {
 }
 
 import { energyFromSound } from './sound';
+/** a .txt replaces the sheet's text (blocks matched by name); an .lrc also places the blocks at its timestamps */
+function loadLyricsFile() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.txt,.lrc,text/plain';
+  input.onchange = () => void input.files?.[0]?.text().then((text) => {
+    if (sheet().blocks.some((b) => b.lines.length) && !confirm('Replace the lyric sheet with this file? (Ctrl+Z undoes it)')) return;
+    const lrc = parseLRC(text);
+    const timed = lrc?.map((l, i) => ({ text: l.text, t: l.t, e: Math.min(lrc[i + 1]?.t ?? l.t + 4, l.t + 8) })).filter((l) => l.text);
+    editSheet((d) => {
+      const s = d as LyricSheet;
+      if (!timed?.length) return applyRawText(s, text);
+      s.blocks = blocksFromTimed(s, timed);
+      s.tags = [];
+      delete s.version;
+    });
+    toast(timed?.length ? `loaded ${timed.length} timed lines` : 'lyrics loaded');
+  });
+  input.click();
+}
+
+/** how the timed words got their times */
+function timingSummary() {
+  const words = store.state.project.lyrics?.lines.flatMap((l) => l.words) ?? [];
+  if (!words.length) return null;
+  const n = (src: string) => words.filter((w) => (w.src ?? 'asr') === src).length;
+  return `${words.length} words: ${n('asr')} transcript · ${n('interp')} guessed · ${n('aligned')} refined · ${n('manual')} hand-set`;
+}
+
 export const SongMenuButton: React.FC = () => {
   const hasSong = useStore((x) => hasSongAudio(x.project));
   const aligned = useStore((x) => !!x.project.lyrics?.lines.some((l) => l.sheet));
@@ -172,24 +182,46 @@ export const SongMenuButton: React.FC = () => {
   };
   const open = async (e: React.MouseEvent) => {
     const x = e.clientX, y = e.clientY;
-    const tr = hasSong ? await transcript().catch(() => null) : null;
+    const [tr, tools] = await Promise.all([hasSong ? transcript().catch(() => null) : null, lyricsTools().catch(() => null)]);
+    const stem = lyricsStem() ?? autoLead()?.src;
+    const timing = timingSummary();
+    const lang = lyricsLang();
+    const files: MenuItem[] = [
+      { label: 'Load .txt / .lrc…', hint: 'replace the sheet', on: loadLyricsFile },
+      { label: 'Download timed lyrics (.srt)', disabled: !timing, on: () => downloadTimed('srt') },
+      { label: 'Download timed lyrics (.lrc)', disabled: !timing, on: () => downloadTimed('lrc') },
+    ];
     openMenu(x, y, hasSong ? [
       { head: 'Produced song' },
-      { label: 'Transcribe + align', hint: 'Whisper', on: run('Transcribing the song', async () => {
+      { label: 'Transcribe + align', disabled: !!tools && !tools.openai, hint: tools && !tools.openai ? 'needs OPENAI_API_KEY' : stem ? `Whisper on ${stemName(stem)}` : tools?.vocals ? 'Whisper on the vocal stem' : 'Whisper', on: run('Transcribing the song', async () => {
         const { transcribe } = await import('../lyricsActions');
-        await transcribe({ useVocals: false });
-        await alignSheet();
+        await transcribe({ useVocals: true }); // the isolated vocal stem when there is one (a DAW stem wins)
+        if (sheet().blocks.some((b) => b.lines.some((l) => lyricWords(l.text).length))) await alignSheet();
+        else toast('transcribed — the sheet is empty: Song ▸ New lyrics from the transcript fills it');
       }) },
       { label: 'Re-align (stored transcript)', disabled: !tr, on: run('Aligning', () => alignSheet()) },
+      { label: `Language: ${lang || 'auto'}…`, hint: 'helps Whisper', on: () => askText(x, y, 'Song language (ISO code, empty = auto)', lang, setLyricsLang, { placeholder: 'en' }) },
+      '-',
+      { head: 'Word timing' },
+      ...(timing ? [{ label: timing, disabled: true } as MenuItem] : []),
+      { label: tools?.vocals ? 'Isolate vocals again' : 'Isolate vocals', disabled: !tools?.demucs, hint: tools?.demucs ? 'local Demucs, a few minutes' : 'needs demucs', on: () => void separateVocals() },
+      { label: 'Refine word timing', disabled: !tools?.torchaudio || !timing, hint: tools?.torchaudio ? 'local forced alignment' : 'needs torchaudio', on: () => void refineTiming() },
+      ...(tools && (!tools.demucs || !tools.torchaudio) ? [{ label: 'Copy the install command', hint: 'for the local tools', on: () => { void navigator.clipboard?.writeText(tools.install); toast(tools.install); } } as MenuItem] : []),
+      '-',
+      { head: 'Sheet' },
       { label: 'Adopt song timing', hint: 'blocks → where they’re sung', disabled: !aligned, on: () => adoptSongTiming() },
       { label: 'Set energy from the sound', hint: 'loudness → energy curve', on: () => { try { toast(energyFromSound()); } catch (e: any) { toast(`⚠ ${e?.message ?? e}`); } } },
       { label: songTempo ? 'Song tempo (re-apply)' : 'Use song tempo', on: () => takeSongTempo() },
       '-',
       { label: 'New lyrics from the transcript', disabled: !tr, on: run('Seeding', () => seedFromSong('transcript')) },
-      { label: 'New lyrics from aligned lyrics', disabled: !hasLyrics, on: run('Seeding', () => seedFromSong('aligned')) },
+      { label: 'New main lyrics from the timed lyrics', disabled: !hasLyrics, on: run('Seeding', () => seedFromSong('aligned')) },
+      '-',
+      ...files,
     ] : [
       { head: 'No song yet' },
       { label: 'Drop the produced song (wav/mp3) into the project folder and restart the editor — then align the sheet to it here.', disabled: true },
+      '-',
+      ...files,
     ]);
   };
   return <button onClick={open} title="align the sheet to the produced song, or seed it from the Whisper transcript">Song <L.ChevronDown /></button>;

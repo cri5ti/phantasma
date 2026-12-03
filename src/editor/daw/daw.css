@@ -114,10 +114,7 @@ body.dw-dragging-v, body.dw-dragging-v * { cursor: ns-resize !important; user-se
 .dw-empty > svg.lucide { width: 42px; height: 42px; }
 .dw-empty h3 { margin: 0; color: var(--fg); }
 .dw-empty p { max-width: 420px; margin: 0; }
-.dw-help { position: absolute; right: 16px; top: 52px; z-index: 5; background: var(--bg-2); border: 1px solid #3a4158; border-radius: 8px; padding: 10px 14px; box-shadow: 0 8px 28px #000a; display: grid; gap: 3px; max-height: calc(100% - 70px); overflow-y: auto; }
-.dw-help h4 { margin: 0 0 4px; }
-.dw-help div { display: flex; gap: 10px; }
-.dw-help kbd { min-width: 150px; font: 11px ui-monospace, monospace; color: var(--key); }
 .dw-tb.loop.on { background: #4a3a1c; border-color: #ffb547; color: #ffb547; }
 .dw-lyr { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .dw-lyr .dim { font-size: 11px; }
+.dawscreen.no-side .dw-body { grid-template-columns: var(--dw-left) minmax(200px, 1fr); }

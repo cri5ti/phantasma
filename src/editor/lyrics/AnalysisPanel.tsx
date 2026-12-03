@@ -8,7 +8,7 @@ import {
 } from '../../core/lyricMetrics';
 import { sid, sheetEnd, normalize } from '../../core/sheet';
 import type { BlockKind, LyricSheet, SectionTarget, SheetBlock } from '../../core/types';
-import { useLLM } from '../StoryPanel';
+import { useLLM } from '../usePersist';
 import { useStore } from '../store';
 import { useDismiss } from '../useDismiss';
 import { runMeaning, staleMeaning, syncSem, useAnalysis, useDictState, useMeaningBusy, useSem, valenceColor } from './analysis';

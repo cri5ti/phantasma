@@ -125,7 +125,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   }, [project.layers, project.comps]);
 
   const needle = q.trim().toLowerCase();
-  // streamed storyboard picks aren't footage on disk; they show on the storyboard, not here
+  // streamed stock picks aren't footage on disk
   const onDisk = media.filter((m) => !m.remote);
   const usedCount = onDisk.filter((m) => uses.has(m.id)).length;
   const inDir = (m: MediaItem) => dir === null || (recursive ? m.src.startsWith(dir + '/') : m.src.slice(0, m.src.lastIndexOf('/')) === dir);
@@ -216,7 +216,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     e.preventDefault();
   };
 
-  // rewrite the footage id in every clip / storyboard pick / board card of the project
+  // rewrite the footage id in every clip / stock pick / board card of the project
   const renameRefs = (from: string, to: string) => store.edit((p) => {
     const visit = (v: any) => {
       if (Array.isArray(v)) v.forEach(visit);
@@ -402,7 +402,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
           <span className="dim">{selItem.kind} · {selItem.width}×{selItem.height}{selItem.kind === 'video' ? ` · ${selItem.duration.toFixed(2)}s · ${selItem.fps}fps` : ''} · used {uses.get(selItem.id) ?? 0}×{selItem.outside ? ' · outside the media folders (kept: it is used)' : ''}</span>
         </>
           : selComp ? <><b><L.SquareStack /> {selComp.name}</b><span className="dim">{fmtTime(selComp.duration)} · {selComp.tracks.length} tracks · {selComp.layers.length} clips · used {compUses(project, selComp.id).length}×</span></>
-            : <span className="dim">drag onto a track · between tracks = new track · Alt+drop on a clip = replace its source · Ctrl+V = paste a picture / video as new footage</span>}
+            : <span className="dim">drag onto a track · between tracks = new track · Alt+drop on a clip = replace its source · files from outside: drop on the timeline, or Ctrl+V = clip at the playhead</span>}
       </div>
       {menu ? <MediaMenu {...menu} close={() => setMenu(null)} rename={(id) => setRenaming(id)} split={setTiles} del={deleteKeys} renameFile={renameItem} /> : null}
       {rubber ? <div className="mp-rubber" style={{ left: rubber.x, top: rubber.y, width: rubber.w, height: rubber.h }} /> : null}
@@ -589,7 +589,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     onDragStart: (e: React.DragEvent) => { hoverEnd(); onDragIds(m.id); startDrag(e, src, m.id); if ((dragIds?.length ?? 0) > 1) multiDragImage(e, dragIds!.length); },
     onDragEnd: endDrag,
     onClick: (e: React.MouseEvent) => onPick(src, e),
-    onDoubleClick: () => { hoverEnd(); const mode = store.state.mode; store.set({ placing: src, mode: mode === 'story' ? 'story' : 'edit' }); }, // → place it on the timeline (Esc cancels)
+    onDoubleClick: () => { hoverEnd(); store.set({ placing: src, mode: 'edit' }); }, // → place it on the timeline (Esc cancels)
     onContextMenu: (e: React.MouseEvent) => { hoverEnd(); onCtx(e, src); },
     onMouseMove: (e: React.MouseEvent<HTMLDivElement>) => hoverMove(e, m),
     onMouseLeave: hoverEnd,
@@ -669,7 +669,7 @@ const MediaMenu: React.FC<{ x: number; y: number; src: Src; keys: string[]; clos
       {m?.kind === 'image' && !m.remote ? <button onClick={act(() => split(m))} title="cut a sheet / grid of pictures into new pictures (cols × rows), next to it"><L.Grid3x3 /> Split into tiles…</button> : null}
       {m && !m.remote ? <button onClick={act(() => renameFile(m.id))}><L.Pencil /> Rename… <i>F2</i></button> : null}
       {m && !m.remote ? <button className="danger" onClick={act(() => del([m.id]))}><L.Trash2 /> Delete file… <i>Del</i></button> : null}
-      {m ? <button onClick={act(() => store.set({ footMenu: { x, y, ref: mediaRef(m) } }))}><L.Lightbulb /> Idea board…</button> : null}
+      {m ? <button onClick={act(() => store.set({ footMenu: { x, y, ref: mediaRef(m) } }))}><L.Lightbulb /> Plan board…</button> : null}
     </div>
   );
 };

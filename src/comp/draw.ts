@@ -27,6 +27,11 @@ export interface Env {
    * are placed with it, so no Sequence nesting is needed
    */
   f0?: number;
+  /**
+   * inside a time-remapped composition: how fast `t` runs against the video's clock (negative = backwards). Footage
+   * then takes its source second from `t` itself instead of playing along in a Sequence
+   */
+  warp?: number;
 }
 
 export const evalCtx = (env: Env, layer: Layer): EvalCtx => ({
@@ -127,7 +132,7 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, layer: Layer, env:
   ctx.save();
   applyTransform(ctx, c, env.W, env.H);
   ctx.fillStyle = '#fff';
-  ctx.fillRect(Math.max(0, r.x), Math.max(0, r.y), Math.min(env.W, r.w), Math.min(env.H, r.h));
+  ctx.fillRect(m.flipX ? env.W - r.x - r.w : r.x, r.y, r.w, r.h);
   ctx.restore();
 }
 

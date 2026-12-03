@@ -165,7 +165,8 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     reg, edges = regions()
     det = None
-    for src in a.pictures:
+    for si, src in enumerate(a.pictures):
+        print(f"@progress faces {si} {len(a.pictures)} {src}", flush=True)
         path = os.path.join(a.project, src)
         out = os.path.join(out_dir, asset_key(src) + ".json")
         mtime = os.path.getmtime(path)

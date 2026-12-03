@@ -208,7 +208,8 @@ export function cachedBitmap(f: number): ImageBitmap | null {
 }
 
 /** composition prop: skip the live render while playing through decoded cached frames (the overlay shows them) */
-export const skipLive = (frame: number) => store.state.pcache && store.state.playing && !!cachedBitmap(frame);
+// (not while looking at a key: the cache holds the finished picture)
+export const skipLive = (frame: number) => store.state.pcache && store.state.playing && !store.state.keyView && !!cachedBitmap(frame);
 
 // ---- wiring -----------------------------------------------------------------------------------------------------
 

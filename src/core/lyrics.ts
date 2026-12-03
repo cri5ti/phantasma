@@ -50,7 +50,7 @@ function sim(a: string, b: string): number {
  * Global alignment (Needleman–Wunsch) of lyric tokens against transcript tokens. Returns for each lyric token the
  * index of the matched transcript word (or -1) and the match similarity.
  */
-function alignTokens(lyr: string[], asr: string[]): { j: number; s: number }[] {
+export function alignTokens(lyr: string[], asr: string[]): { j: number; s: number }[] {
   const m = lyr.length, n = asr.length;
   const GAP = 0.6;
   // cost of pairing: near-free for exact/close matches, more than two gaps for unrelated words

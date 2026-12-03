@@ -8,6 +8,8 @@ import type { DawBlock, DawLyrics, DawSession, LyricLine, LyricWord, Lyrics } fr
 /** where a projected word came from: its block, source line and word index */
 export interface WordRef { block: DawBlock; li: number; k: number }
 
+/** the least of a word a block must play for it to count as sung there, when it doesn't hold the word's middle (s) */
+const EDGE = 0.12;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 /** the blocks that play the lyrics' stem, in timeline order */
 export const lyricBlocks = (s: DawSession, src = s.lyrics?.src) =>
@@ -20,7 +22,8 @@ export const toStem = (b: DawBlock, t: number) => r3(Math.max(b.offset, Math.min
 
 /**
  * The timeline lyrics: every source line through every block whose window holds its words (a word belongs to the
- * block holding its middle). A line cut by a plain split continues seamlessly and stays one line; a line played by
+ * block holding its middle; a word no block holds that way — transcripts stretch phrase edges over the silence the
+ * blocks leave out — goes to the block it overlaps most). A line cut by a plain split continues seamlessly and stays one line; a line played by
  * two separate blocks (a duplicated chorus) appears twice. Line ids are `<line>@<block>`.
  */
 export function projectLyrics(s: DawSession): { lyrics: Lyrics; refs: Map<string, WordRef[]> } {
@@ -29,10 +32,16 @@ export function projectLyrics(s: DawSession): { lyrics: Lyrics; refs: Map<string
   if (!L) return { lyrics: { lines: [] }, refs };
   const blocks = lyricBlocks(s);
   const pieces: { line: LyricLine; refs: WordRef[]; li: number }[] = [];
+  const holds = (b: DawBlock, w: LyricWord) => { const m = (w.t + w.e) / 2; return m >= b.offset && m < b.offset + b.dur; };
+  const overlap = (b: DawBlock, w: LyricWord) => Math.min(w.e, b.offset + b.dur) - Math.max(w.t, b.offset);
+  /** the block an edge word spills out of */
+  const edge = (w: LyricWord) => (blocks.some((b) => holds(b, w)) ? undefined
+    : blocks.reduce<DawBlock | undefined>((best, b) => (overlap(b, w) >= Math.max(EDGE, best ? overlap(best, w) : 0) ? b : best), undefined));
   L.lines.forEach((l, li) => {
+    const spill = l.words.map(edge);
     for (const b of blocks) {
       const ks: number[] = [];
-      l.words.forEach((w, k) => { const m = (w.t + w.e) / 2; if (m >= b.offset && m < b.offset + b.dur) ks.push(k); });
+      l.words.forEach((w, k) => { if (holds(b, w) || spill[k] === b) ks.push(k); });
       if (!ks.length) continue;
       const words: LyricWord[] = ks.map((k) => ({ ...l.words[k], t: toTimeline(b, l.words[k].t), e: toTimeline(b, l.words[k].e) }));
       pieces.push({ li, refs: ks.map((k) => ({ block: b, li, k })), line: { ...l, id: `${l.id}@${b.id}`, words } });

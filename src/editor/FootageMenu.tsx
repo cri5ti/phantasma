@@ -1,11 +1,12 @@
-// Right-click on any footage thumbnail (stock search, candidates, board, local footage): send it to the idea board —
+// Right-click on any footage thumbnail (stock search, board, local footage): send it to the Plan's main board —
 // as a plain card, under a song section (the section heading card is created when missing), with an optional note.
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { uid } from '../core/project';
-import { refKey } from '../core/storyboard';
+import { refKey, refMediaId } from '../core/storyboard';
 import type { BoardItem, StockRef } from '../core/types';
-import { applyToShot } from './Board';
+import { placeOnTimeline } from './StockBrowser';
+import { downloadPicks } from './storyActions';
 import { store, useStore } from './store';
 
 const W = 210, GRID = 20, GAP = 20;
@@ -47,7 +48,7 @@ export function addUnderSection(section: string, ref: StockRef, note = '', tags:
 
 export const FootageMenu: React.FC = () => {
   const m = useStore((s) => s.footMenu);
-  const shotId = useStore((s) => s.sel.shotId);
+  const local = useStore((s) => !!s.footMenu && s.media.some((x) => x.id === (s.footMenu!.ref.media ?? refMediaId(s.footMenu!.ref))));
   const project = useStore((s) => s.project);
   const ref = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState('');
@@ -85,7 +86,7 @@ export const FootageMenu: React.FC = () => {
 
   return (
     <div className="popover ctxmenu footmenu" ref={ref} style={{ left, top, maxHeight: window.innerHeight - top - 8 }} onContextMenu={(e) => e.preventDefault()}>
-      <div className="cat">{r.provider === 'local' ? `footage ${r.id}` : `${r.provider} ${r.id}`} → idea board</div>
+      <div className="cat">{r.provider === 'local' ? `footage ${r.id}` : `${r.provider} ${r.id}`} → Plan board</div>
       <textarea rows={2} value={note} autoFocus placeholder="note (optional) — e.g. “great light leak for the bridge”" onChange={(e) => setNote(e.target.value)} />
       <input value={tags} placeholder="tags, comma separated" onChange={(e) => setTags(e.target.value)} />
       <button onClick={() => { addToBoard(r, note, tagList); ok('added to the board'); }}><L.Plus /> Add as card</button>
@@ -103,7 +104,8 @@ export const FootageMenu: React.FC = () => {
         <button disabled={!custom.trim()} onClick={() => { addUnderSection(custom, r, note, tagList); ok(`added under “${custom.trim()}”`); }}>Add</button>
       </div>
       <div className="sep" />
-      {shotId ? <button onClick={() => { applyToShot(shotId, { kind: 'stock', tags: tagList, stock: r, text: note || undefined }); ok('set as the shot’s pick'); }}>Use for selected shot</button> : null}
+      {local ? <button onClick={() => { close(); placeOnTimeline(r); }}><L.ArrowDownToLine /> Place on the timeline</button>
+        : r.provider !== 'local' ? <button onClick={() => { close(); void downloadPicks([r]); }}><L.Download /> Download into the project</button> : null}
       <button onClick={() => { store.set({ peek: r, footMenu: null }); }}><L.Maximize2 /> Preview big</button>
       {done ? <div className="done"><L.Check /> {done}</div> : null}
     </div>

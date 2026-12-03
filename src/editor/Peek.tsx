@@ -1,11 +1,11 @@
-// Clip previews: an enlarged floating preview on hover, and a big view over the player (⤢ on any thumbnail).
+// Clip previews: an enlarged floating preview on hover, and a big view (⤢ on any thumbnail).
 // Both play the CDN preview files — no API calls involved.
 import * as L from 'lucide-react';
 import React from 'react';
-import { refKey, refMediaId } from '../core/storyboard';
-import type { Shot, StockRef } from '../core/types';
+import { refMediaId } from '../core/storyboard';
+import type { StockRef } from '../core/types';
 import { downloadPicks } from './storyActions';
-import { refThumb } from './StoryPanel';
+import { refThumb } from './stock';
 import { store, useStore } from './store';
 
 const W = 440;
@@ -28,8 +28,8 @@ export const HoverPeek: React.FC = () => {
   const ar = r.width && r.height ? r.height / r.width : 9 / 16;
   const mh = Math.min(W * ar, window.innerHeight * 0.6);
   const mw = Math.min(W, mh / ar);
-  // to the left of the thumbnail (thumbs live in the right pane), clamped on screen
-  const left = Math.max(8, h.x - mw - 12);
+  // to the left of the thumbnail, clamped on screen
+  const left = h.x - mw - 12 >= 8 ? h.x - mw - 12 : Math.min(window.innerWidth - mw - 8, h.x + h.w + 12);
   const top = Math.min(window.innerHeight - mh - 40, Math.max(8, h.y + h.h / 2 - mh / 2));
   const src = r.kind === 'video' ? r.preview ?? r.previewHd : undefined;
   return (
@@ -44,22 +44,10 @@ export const HoverPeek: React.FC = () => {
 };
 
 export const PeekOverlay: React.FC<{ r: StockRef }> = ({ r }) => {
-  const shotId = useStore((s) => s.sel.shotId);
   const local = useStore((s) => s.media.find((m) => m.id === (r.media ?? refMediaId(r))));
   const src = local
     ? '/' + (local.proxy ?? local.src).split('/').map(encodeURIComponent).join('/')
     : r.kind === 'video' ? r.previewHd ?? r.preview : undefined;
-  const use = () => {
-    if (!shotId) return;
-    store.editSB((d) => {
-      const s = d.shots.find((x) => x.id === shotId) as Shot | undefined;
-      if (!s) return;
-      let k = s.candidates.findIndex((c) => refKey(c) === refKey(r));
-      if (k < 0) { s.candidates.push(r); k = s.candidates.length - 1; }
-      s.pick = k;
-      s.source = 'footage';
-    });
-  };
   return (
     <div className="peek" onClick={(e) => e.target === e.currentTarget && store.set({ peek: null })}>
       <div className="media" onClick={(e) => e.target === e.currentTarget && store.set({ peek: null })}>
@@ -70,7 +58,6 @@ export const PeekOverlay: React.FC<{ r: StockRef }> = ({ r }) => {
         {local ? <span><L.Check /> local</span> : <span>streaming preview</span>}
         {r.page ? <a href={r.page} target="_blank" rel="noreferrer">source page <L.ExternalLink /></a> : null}
         <span className="grow" />
-        {shotId ? <button onClick={use}>Use for selected shot</button> : null}
         {!local && r.provider !== 'local' ? <button onClick={() => downloadPicks([r])}><L.Download /> Download</button> : null}
         <button onClick={() => store.set({ peek: null })}><L.X /> Close (Esc)</button>
       </div>

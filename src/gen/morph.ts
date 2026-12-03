@@ -3,27 +3,40 @@
 // faces — face tracking only suggests points (morphFaces.ts). Optical flow (analysis.ts), once computed for the pair,
 // moves the pixels inside each triangle.
 //
-// A mesh ("rig") lives in morph/<id>.json (user content, next to its layer files in morph/<id>/) and is shared by every
-// transition that names it (param `rig`). Points are kept per picture (project path), so the points of a picture carry
-// over to every morph it takes part in. See design/morph.md.
+// A mesh ("rig") lives in morph/<id>.json (user content, next to its layer files in morph/<id>/). Every pair of pictures
+// has its own (layers, points, everything), the same one for both directions; transitions naming a mesh (param `rig`)
+// share that one instead. Points are kept per picture (project path). See design/morph.md.
 //  layers    bottom → top (per picture a depth `z` can reorder them; the order is interpolated through the morph).
 //            Every layer has its own points + mesh, an optional outline (the mesh stays inside it; none = the whole
-//            frame, anchored at the picture edges), seams (forced edges), optionally its own pixels per picture
+//            frame, anchored at the picture edges), holes (loops cut out of it: an eye, a mouth — what's behind shows
+//            through), seams (forced edges), optionally its own pixels per picture
 //            (painted / pasted / reconstructed; else the picture itself) and optionally mattes (gen/morphMask.ts:
-//            painted keep / drop / hidden masks, refined cuts) — a matted layer's alpha is its matte, not its outline.
+//            an alpha map painted with keep / drop and rewritten by an AI refine, + hidden paint) — a matted layer's alpha is
+//            its matte, not its outline.
+//            Layer opacity, each hole's opacity (how much it cuts) and its feather (soft edge) can be keyframed over
+//            the morph, per pair.
 //            A layer may have a parent: its points are suggested through the parent's warp first (children follow).
 //            A layer with no points and no matte in a pair is left out of that pair (the bottom layer always draws).
+//  z-index   per picture every triangle has a level (default 0); higher levels are in front, across layers too (same
+//            level: the layer order). The level is interpolated A → B, so a part can go behind another during the morph.
+//            A triangle off level 0 keeps its edges in the mesh; a new point inside it splits it into pieces on its
+//            level.
+//  edges     outline, hole and seam edges may cross (something folding behind): the mesh is triangulated in whichever
+//            shape has the fewest crossings; what still crosses there is joined at a vertex.
 //  points    per picture a position + whether it was placed by hand there (1) or suggested (0)
 //  texture   per pair, per triangle / edge / point: both pictures (A → B cross-dissolve, default) or one of them only (the
 //            side of a face that turns away keeps its own pixels instead of fading into what's behind it)
 //  inside    a triangle the pixels follow the optical flow (layer option, when computed), corrected so the corners land
 //            exactly on the points; without flow a triangle is a plain affine warp.
 // The two pictures may differ in size: positions are in each picture's own px.
-import { cdt } from '../core/cdt';
-import { ease } from '../core/params';
+import { cdt, crossingCount, planarize, type Crossing } from '../core/cdt';
+import { tracked } from '../core/loading';
+import { baseAt, ease, EASINGS, mirrorKeys } from '../core/params';
+import type { Easing, Keyframe, ParamValue, Prim } from '../core/types';
 import { assetKey, confAt, flowAt, flowOf, preloadFlows, type FlowGrid, type FlowGuide } from './analysis';
-import { assetUrl, bump, imageFor, preloadImages } from './assets';
-import { layerMasked, layerTex, preloadMattes } from './morphMask';
+import { assetUrl, bump, bumpLoaded, imageFor, preloadImages } from './assets';
+import { keyedPicture, type MorphKeys, type PicKey } from './keyedPicture';
+import { copyMattes, fileUrl, layerMasked, layerTex, preloadMattes, putFile, readFile, type LayerTex } from './morphMask';
 
 /** a mesh point: per picture its spot + placed by hand (1) / suggested (0); lm = follows a face landmark; auto = made by "mesh from matte" (replaced when it runs again) */
 export interface RigPt { id: number; layer: string; at: Record<string, [number, number, number]>; lm?: number; auto?: 1 }
@@ -34,6 +47,10 @@ export interface RigLayer {
   flow: boolean;
   /** point ids, a closed loop: the layer's shape (fewer than 3 = the whole frame) */
   outline: number[];
+  /** loops cut out of the layer */
+  holes: RigHole[];
+  /** the layer's opacity over the morph (0..1, default 1) */
+  op: Keyed;
   /** forced mesh edges (point ids; -1 … -16 = the picture-edge anchors of a layer without an outline) */
   seams: [number, number][];
   /** seams the warp keeps straight (key: the two point ids, sorted "a,b"); vertical / horizontal also keep their two
@@ -45,20 +62,41 @@ export interface RigLayer {
   parent?: string;
   /** per picture: depth rank (higher = in front); missing = the stack position */
   z: Record<string, number>;
-  /** pictures with a painted mask (morph/<rig>/<layer>/<key>.mask.png) + each one's revision (bumps per edit) */
+  /** pictures with a mask (morph/<rig>/<layer>/<key>.mask.png: the layer's alpha + hidden paint) + each one's
+   * revision (bumps per edit) */
   mask: string[];
   mrev: Record<string, number>;
-  /** pictures with a refined cut (<key>.cut.png): the mask revision it was made from + a stamp (cache key) */
-  cut: Record<string, { rev: number; t: number }>;
-  /** how masks are refined: an AI cut (SAM 2 + matting), GrabCut, or the paint as it is; edge band (px) */
-  refine: { method: RefineMethod; edge: number; auto: boolean };
+  /** pictures with a refine result (<key>.cut.png: edge-cleaned colours + the alpha they were made for): a stamp
+   * (cache key) */
+  cut: Record<string, { t: number }>;
+  /** how masks are refined: an AI cut (SAM 2 + matting), GrabCut, or only their edge matted; edge band (px) */
+  refine: { method: RefineMethod; edge: number };
   /** use this layer's own optical flow (computed on its mattes), when there is one */
   lflow: boolean;
+  /** leave the clips' green screen key off this layer (e.g. one with a pasted background of its own) */
+  noKey?: boolean;
+  /** the triangles put on a z-index level */
+  faces: RigFace[];
 }
+/** a triangle on a z-index level: its three vertex ids (points, edge anchors, crossings) + the level per picture
+ * (missing = 0) */
+export interface RigFace { pts: number[]; z: Record<string, number> }
+/** z-index levels run from −Z_MAX (furthest back) to +Z_MAX (front) */
+export const Z_MAX = 5;
+const clampZ = (v: number) => Math.max(-Z_MAX, Math.min(Z_MAX, Math.round(v)));
+/** vertex ids below this: edge anchors are −1 … −16, vertices made where edges cross are ≤ CROSS */
+export const CROSS = -100;
+/** a loop cut out of a layer: point ids, closed (fewer than 3 = not cutting yet); op = how much it cuts (default 1:
+ * all the way through, 0: filled); feather = the width of its soft edge, centred on the loop, in picture A px
+ * (default 0: hard) */
+export interface RigHole { pts: number[]; op: Keyed; feather: Keyed }
+/** a value over a morph, per directed pair (animKey: "srcA>srcB"): a number, or keyframes whose t is the transition's
+ * progress 0..1 */
+export type Keyed = Record<string, ParamValue>;
 /** a seam kept straight through the warp (no flow bending it), optionally also vertical / horizontal */
 export type LineKind = 'straight' | 'vertical' | 'horizontal';
 /** how a painted mask becomes the layer's matte: AI cut (SAM 2), GrabCut, the paint as the shape with a matted edge, the paint as it is */
-export type RefineMethod = 'sam' | 'grabcut' | 'matte' | 'paint';
+export type RefineMethod = 'sam' | 'grabcut' | 'matte';
 export interface Rig {
   next: number;
   layers: RigLayer[];
@@ -68,15 +106,24 @@ export interface Rig {
 }
 /** a loaded mesh: `ver` bumps with every edit (caches key on it) */
 export interface RigDoc { id: string; rig: Rig; ver: number }
-export interface Pic { src: string; w: number; h: number }
+/** a picture of a pair: `key` = its clip's green screen key */
+export interface Pic { src: string; w: number; h: number; key?: PicKey }
 /** a mesh applied to two pictures: side 0 = A (outgoing), 1 = B (incoming) */
 export interface MorphPair { D: RigDoc; pics: [Pic, Pic] }
 export type Side = 0 | 1;
 
-export const RIG_DEFAULT = 'main';
 const NAME = /^[\w-]+$/;
-/** the mesh a transition uses (its `rig` param; transitions naming the same one share it) */
-export const rigIdOf = (tp: Record<string, unknown>) => { const s = String(tp.rig ?? '').trim(); return NAME.test(s) ? s : RIG_DEFAULT; };
+/** the mesh of a pair of pictures (project paths, either way round): their names + a hash of the two paths */
+export function pairRigId(a: string, b: string): string {
+  const [x, y] = [a, b].sort();
+  let h = 0x811c9dc5;
+  for (const c of `${x}\n${y}`) { h ^= c.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  const short = (s: string) => (s.split('/').pop() ?? '').replace(/\.\w+$/, '').replace(/[^\w-]+/g, '_').slice(-24);
+  return `${short(x)}--${short(y)}-${h.toString(36)}`;
+}
+/** the mesh a transition between pictures a and b uses: the one it names (param `rig`, shared by all that do), else the
+ * pair's own */
+export const rigIdOf = (tp: Record<string, unknown>, a: string, b: string) => { const s = String(tp.rig ?? '').trim(); return NAME.test(s) ? s : pairRigId(a, b); };
 const r2 = (v: number) => +v.toFixed(2);
 const ek = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
 
@@ -93,21 +140,35 @@ function normalize(j: any): Rig {
   const ids = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is number => typeof x === 'number') : []);
   const strs = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []);
   const nums = (o: unknown) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>;
+  const keyed = (o: unknown): Keyed => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).flatMap(([k, v]: [string, any]): [string, ParamValue][] => {
+    if (Number.isFinite(v)) return [[k, v as number]];
+    const keys: Keyframe[] = (Array.isArray(v?.$k) ? v.$k : []).filter((q: any) => Number.isFinite(q?.t) && Number.isFinite(q.v))
+      .map((q: any) => ({ t: q.t, v: q.v, ...(EASINGS.includes(q.e) ? { e: q.e as Easing } : {}) })).sort((x: Keyframe, y: Keyframe) => x.t - y.t);
+    if (keys.length) return [[k, { $k: keys }]];
+    return Number.isFinite(v?.v) ? [[k, v.v as number]] : [];
+  }));
   for (const l of Array.isArray(j.layers) ? j.layers : []) {
     if (!l || typeof l.id !== 'string' || !NAME.test(l.id)) continue;
     R.layers.push({
       id: l.id, name: typeof l.name === 'string' ? l.name : l.id, flow: l.flow !== false, outline: ids(l.outline),
+      holes: (Array.isArray(l.holes) ? l.holes : []).map((h: any) => ({ pts: ids(Array.isArray(h) ? h : h?.pts), op: keyed(h?.op), feather: keyed(h?.feather) })).filter((h: RigHole) => h.pts.length),
+      op: keyed(l.op),
       seams: (Array.isArray(l.seams) ? l.seams : []).filter((s: unknown) => Array.isArray(s) && s.length === 2 && s.every((x) => typeof x === 'number')),
       pix: strs(l.pix),
       lines: Object.fromEntries(Object.entries(l.lines && typeof l.lines === 'object' ? l.lines : {}).filter(([k, v]) => /^-?\d+,-?\d+$/.test(k) && ['straight', 'vertical', 'horizontal'].includes(v as string))) as Record<string, LineKind>,
       ...(typeof l.parent === 'string' && NAME.test(l.parent) ? { parent: l.parent } : {}),
       z: nums(l.z), mask: strs(l.mask), mrev: nums(l.mrev),
-      cut: Object.fromEntries(Object.entries(l.cut && typeof l.cut === 'object' ? l.cut : {}).filter(([, v]: [string, any]) => v && typeof v.rev === 'number' && typeof v.t === 'number').map(([k, v]: [string, any]) => [k, { rev: v.rev, t: v.t }])),
+      cut: Object.fromEntries(Object.entries(l.cut && typeof l.cut === 'object' ? l.cut : {}).filter(([, v]: [string, any]) => v && typeof v.t === 'number').map(([k, v]: [string, any]) => [k, { t: v.t }])),
       refine: {
-        method: ['sam', 'grabcut', 'matte', 'paint'].includes(l.refine?.method) ? l.refine.method : 'sam',
-        edge: num(l.refine?.edge, 6), auto: l.refine?.auto === true,
+        method: ['sam', 'grabcut', 'matte'].includes(l.refine?.method) ? l.refine.method : 'sam',
+        edge: num(l.refine?.edge, 6),
       },
       lflow: l.lflow === true,
+      ...(l.noKey === true ? { noKey: true } : {}),
+      faces: (Array.isArray(l.faces) ? l.faces : []).flatMap((f: any): RigFace[] => {
+        const pts = ids(f?.pts), z = Object.fromEntries(Object.entries(nums(f?.z)).map(([k, v]) => [k, clampZ(v)] as const).filter(([, v]) => v));
+        return pts.length === 3 && Object.keys(z).length ? [{ pts, z }] : [];
+      }),
     });
   }
   for (const p of Array.isArray(j.pts) ? j.pts : []) {
@@ -130,9 +191,10 @@ function loadDoc(id: string): Promise<RigDoc> {
       .then((j) => {
         const D: RigDoc = { id, rig: normalize(j), ver: 0 };
         docs.set(id, D);
-        bump();
+        bumpLoaded();
         return D;
       });
+    tracked('morph meshes', p);
     loading.set(id, p);
   }
   return p;
@@ -145,7 +207,7 @@ export function rigDoc(id: string): RigDoc | null {
 }
 
 export const newLayer = (id: string, name: string): RigLayer =>
-  ({ id, name, flow: true, outline: [], seams: [], lines: {}, pix: [], z: {}, mask: [], mrev: {}, cut: {}, refine: { method: 'sam', edge: 6, auto: false }, lflow: false });
+  ({ id, name, flow: true, outline: [], holes: [], op: {}, seams: [], lines: {}, pix: [], z: {}, mask: [], mrev: {}, cut: {}, refine: { method: 'sam', edge: 6 }, lflow: false, faces: [] });
 /** the rig with its bottom layer guaranteed */
 export function rigOf(D: RigDoc): Rig {
   const R = D.rig;
@@ -163,15 +225,19 @@ export async function saveRig(D: RigDoc) {
 // ---- pairs ------------------------------------------------------------------------------------------------------------
 
 const pairs = new Map<string, MorphPair>();
-/** the mesh `rigId` applied to two pictures (project paths); null while the mesh or a picture loads */
-export function morphPair(rigId: string, srcA: string, srcB: string): MorphPair | null {
+/** pairs kept (each combination of key settings makes one) */
+const PAIRS = 200;
+/** the mesh `rigId` applied to two pictures (project paths), each with its clip's key; null while the mesh or a picture loads */
+export function morphPair(rigId: string, srcA: string, srcB: string, keys?: MorphKeys): MorphPair | null {
   const D = rigDoc(rigId), ia = imageFor(srcA), ib = imageFor(srcB);
   if (!D || !ia || !ib || !ia.naturalWidth || !ib.naturalWidth) return null;
-  const k = `${rigId}|${srcA}|${srcB}`;
+  const k = `${rigId}|${srcA}|${srcB}|${keys?.[0]?.id ?? ''}|${keys?.[1]?.id ?? ''}`;
   const have = pairs.get(k);
   if (have && have.D === D && have.pics[0].w === ia.naturalWidth && have.pics[1].w === ib.naturalWidth) return have;
-  const P: MorphPair = { D, pics: [{ src: srcA, w: ia.naturalWidth, h: ia.naturalHeight }, { src: srcB, w: ib.naturalWidth, h: ib.naturalHeight }] };
+  const pic = (src: string, i: HTMLImageElement, key?: PicKey): Pic => ({ src, w: i.naturalWidth, h: i.naturalHeight, ...(key ? { key } : {}) });
+  const P: MorphPair = { D, pics: [pic(srcA, ia, keys?.[0]), pic(srcB, ib, keys?.[1])] };
   pairs.set(k, P);
+  while (pairs.size > PAIRS) pairs.delete(pairs.keys().next().value!);
   return P;
 }
 export const srcOf = (P: MorphPair, s: Side) => P.pics[s].src;
@@ -191,7 +257,10 @@ export function flowGuide(P: MorphPair, L: RigLayer, tag?: string): FlowGuide | 
     pa.push(qa[0], qa[1]); pb.push(qb[0], qb[1]); n++;
   }
   if (!n) return null;
-  if (!outlined(P, L)) { pa.push(...borders(P.pics[0])); pb.push(...borders(P.pics[1])); }
+  if (!outlined(P, L)) {
+    const ba = borders(P.pics[0]), bb = borders(P.pics[1]), ma = pa.slice(), mb = pb.slice();
+    for (let i = 0; i < ba.length / 2; i++) if (onAnchor(ma, mb, ba, bb, i) < 0) { pa.push(ba[i * 2], ba[i * 2 + 1]); pb.push(bb[i * 2], bb[i * 2 + 1]); }
+  }
   if (pa.length < 6) return null;
   const F = fitBA(P), q = new DOMPoint(), mid: number[] = [];
   for (let i = 0; i < pa.length; i += 2) { q.x = pb[i]; q.y = pb[i + 1]; const r = F.transformPoint(q); mid.push(0.5 * (pa[i] + r.x), 0.5 * (pa[i + 1] + r.y)); }
@@ -202,6 +271,54 @@ export function flowGuide(P: MorphPair, L: RigLayer, tag?: string): FlowGuide | 
   let h = 0x811c9dc5;
   for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return { a: fa, b: fb, ...(tag ? { tag } : {}), pa: pa.map(r1), pb: pb.map(r1), tris, n, hash: h.toString(36) };
+}
+/** is a flow computed with guide hash `had` guided by the points as they are (computed for either direction)? */
+export function guideCurrent(P: MorphPair, L: RigLayer, had: string | null | undefined, tag?: string): boolean {
+  const g = flowGuide(P, L, tag);
+  if (had === (g?.hash ?? null)) return true;
+  return !!g && had === flowGuide({ D: P.D, pics: [P.pics[1], P.pics[0]] }, L, tag)?.hash;
+}
+/** the key of this morph's keyframes (directed: t = 0 is picture A) */
+export const animKey = (P: MorphPair) => `${P.pics[0].src}>${P.pics[1].src}`;
+/** a keyed value at progress x of the morph, kept within min..max (`def` when there is none) */
+export function keyedAt(P: MorphPair, o: Keyed, x: number, def: number, min: number, max: number): number {
+  const v = Number(baseAt(o[animKey(P)], x, def));
+  return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : def;
+}
+export const opacityAt = (P: MorphPair, o: Keyed, x: number) => keyedAt(P, o, x, 1, 0, 1);
+/** the widest feather (picture A px) */
+export const FEATHER_MAX = 200;
+export const featherAt = (P: MorphPair, h: RigHole, x: number) => keyedAt(P, h.feather, x, 0, 0, FEATHER_MAX);
+/** replace a keyed value / its keys for this morph (undefined, or the plain default, drops it) */
+export function setKeyed(P: MorphPair, o: Keyed, v: ParamValue | undefined, def: number) {
+  if (v === undefined || v === def) delete o[animKey(P)]; else o[animKey(P)] = v;
+  markChanged(P.D);
+}
+/**
+ * The keyed values of morph A → B written as those of B → A, played backwards (keyframes mirrored in time; feathers
+ * into the new picture A's px) — for swapping the two pictures of a transition. Everything else in a mesh is kept per
+ * picture and needs nothing. A → B is left as it is, so undoing the swap finds it again. `keep`: B → A belongs to
+ * another transition, don't write over what it has. Returns whether the mesh changed.
+ */
+export function reverseKeyed(P: MorphPair, keep = false): boolean {
+  const [A, B] = P.pics, from = animKey(P), to = `${B.src}>${A.src}`;
+  // picture B px per picture A px, as the two fits (fitBA either way round) see it; exactly inverse for the way back
+  const px = Math.sqrt(Math.min(B.w / A.w, B.h / A.h) / Math.min(A.w / B.w, A.h / B.h));
+  const scaled = (v: ParamValue, k: number): ParamValue => {
+    const s = (x: Prim) => +(Number(x) * k).toFixed(6);
+    return typeof v !== 'object' ? s(v) : { ...v, $k: mirrorKeys(v.$k ?? []).map((q) => ({ ...q, v: s(q.v) })) };
+  };
+  const todo = rigOf(P.D).layers.flatMap((L): [Keyed, number][] => [[L.op, 1], ...L.holes.flatMap((h): [Keyed, number][] => [[h.op, 1], [h.feather, px]])]);
+  let changed = false;
+  // all read before any write (a picture morphing into itself: A → B and B → A are the same key)
+  for (const [o, next] of todo.map(([o, k]) => [o, o[from] === undefined ? undefined : scaled(o[from]!, k)] as const)) {
+    if (keep && o[to] !== undefined) continue;
+    if (JSON.stringify(o[to]) === JSON.stringify(next)) continue;
+    if (next === undefined) delete o[to]; else o[to] = next;
+    changed = true;
+  }
+  if (changed) markChanged(P.D);
+  return changed;
 }
 /** a layer's own flow (computed on its mattes): the tag of its files */
 export const layerFlowTag = (D: RigDoc, L: RigLayer) => `${D.id}.${L.id}`;
@@ -253,6 +370,49 @@ export function deleteLayer(D: RigDoc, id: string) {
   // its edited pixels stay in memory (undo brings the layer back with them); save skips layers that are gone
   markChanged(D);
 }
+/**
+ * A copy of layer `id` right above it: its points (new ids), outline, holes, seams, lines, texture modes, depth, parent,
+ * own pixels and mattes (every picture of the mesh, not only this pair). Its own flow isn't copied (computed per layer).
+ * The saved layer files are copied first; `before` runs just before the rig changes (the undo checkpoint).
+ */
+export async function duplicateLayer(D: RigDoc, id: string, before: () => void): Promise<RigLayer | null> {
+  const src = rigOf(D).layers.find((l) => l.id === id);
+  if (!src) return null;
+  // never a name used before: a deleted layer's files stay on disk until its undo is gone
+  const nid = `l${Date.now().toString(36)}`;
+  const finishPix = await copyPix(D, src, nid), finishMattes = await copyMattes(D, src, nid);
+  const R = rigOf(D), at = R.layers.findIndex((l) => l.id === id);
+  if (at < 0) return null;
+  before();
+  const from = R.layers[at];
+  const L: RigLayer = { ...(JSON.parse(JSON.stringify(from)) as RigLayer), id: nid, name: `${from.name} copy`, lflow: false };
+  // new point ids in the old ones' order (aligned lines: the lower id leads); the picture-edge anchors stay
+  const ids = new Map<number, number>();
+  const own = R.pts.filter((p) => p.layer === id);
+  for (const p of [...own].sort((a, b) => a.id - b.id)) ids.set(p.id, R.next++);
+  const m = (i: number) => ids.get(i) ?? i;
+  const key = (k: string) => k.split(',').map((v) => m(Number(v))).sort((a, b) => a - b).join(',');
+  R.pts.push(...own.map((p) => ({ ...(JSON.parse(JSON.stringify(p)) as RigPt), id: m(p.id), layer: nid })));
+  L.outline = L.outline.map(m);
+  L.holes = L.holes.map((h) => ({ ...h, pts: h.pts.map(m) }));
+  L.seams = L.seams.map(([a, b]) => [m(a), m(b)]);
+  L.lines = Object.fromEntries(Object.entries(L.lines).map(([k, v]) => [key(k), v]));
+  // faces on a level follow their points; one with a vertex where edges cross takes that vertex's new id
+  const crossed = new Map<number, number>();
+  if (L.faces.some((f) => f.pts.some((i) => i <= CROSS))) {
+    const loops = [from.outline, ...from.holes.map((h) => h.pts), ...from.faces.map((f) => f.pts)];
+    const edges = [...loops.flatMap((l) => l.map((v, k) => [v, l[(k + 1) % l.length]])), ...from.seams];
+    for (const a of edges) for (const b of edges) crossed.set(crossId(a, b), crossId(a.map(m), b.map(m)));
+  }
+  L.faces = L.faces.map((f) => ({ ...f, pts: f.pts.map((i) => crossed.get(i) ?? m(i)) }));
+  for (const t of Object.values(R.tex))
+    for (const [k, v] of Object.entries(t)) if (k.startsWith(`${id}:`)) t[`${nid}:${key(k.slice(id.length + 1))}`] = v;
+  R.layers.splice(at + 1, 0, L);
+  finishPix();
+  finishMattes();
+  markChanged(D);
+  return L;
+}
 /** move a layer up (+1) / down (−1) in the stack */
 export function moveLayer(D: RigDoc, id: string, d: number) {
   const R = rigOf(D);
@@ -261,7 +421,7 @@ export function moveLayer(D: RigDoc, id: string, d: number) {
   [R.layers[i], R.layers[j]] = [R.layers[j], R.layers[i]];
   markChanged(D);
 }
-export function setLayer(D: RigDoc, id: string, patch: Partial<Pick<RigLayer, 'name' | 'flow' | 'refine' | 'lflow'>>) {
+export function setLayer(D: RigDoc, id: string, patch: Partial<Pick<RigLayer, 'name' | 'flow' | 'refine' | 'lflow' | 'noKey'>>) {
   Object.assign(layerOf(D, id), patch);
   markChanged(D);
 }
@@ -324,6 +484,13 @@ function borders(p: Pic): number[] {
   for (let i = 0; i < K; i++) o.push((p.w * i) / K, 0, p.w, (p.h * i) / K, p.w - (p.w * i) / K, p.h, 0, p.h - (p.h * i) / K);
   return o;
 }
+/** which of the points (flat x, y per picture) sits right on anchor i in both pictures (-1: none): one snapped onto a
+ * corner takes the anchor's place, two vertices on one spot would break the triangles */
+function onAnchor(pa: number[], pb: number[], ba: number[], bb: number[], i: number): number {
+  const at = (p: number[], b: number[], k: number) => Math.abs(p[k * 2] - b[i * 2]) < 0.5 && Math.abs(p[k * 2 + 1] - b[i * 2 + 1]) < 0.5;
+  for (let k = 0; k < pa.length / 2; k++) if (at(pa, ba, k) && at(pb, bb, k)) return k;
+  return -1;
+}
 
 export interface LayerMesh {
   /** vertex point ids (negative = picture-edge anchor) */
@@ -332,12 +499,29 @@ export interface LayerMesh {
   posA: Float32Array;
   posB: Float32Array;
   tris: Uint32Array;
-  /** seams + outline edges that made it in (vertex index pairs) */
+  /** seams that made it in (vertex index pairs; not the outline's or a hole's edges); a seam crossed by another edge is
+   * in as its pieces */
   seams: [number, number][];
+  /** per entry of `seams`: the two point ids of the seam it is (a piece of) */
+  seamIds: [number, number][];
   /** the outline loop (vertex indices), when the layer has one */
   outline: number[];
-  /** outline edges that couldn't be forced into the mesh (the outline crosses itself / a seam) */
+  /** the hole loops (vertex indices, in the layer's order); those of 3 or more are cut out of the triangles */
+  holes: number[][];
+  /** the triangles inside holes (not part of `tris`: only the drawing uses them, which then cuts the holes per pixel)
+   * and their straight edges (bits as `fade`) */
+  holeTris: Uint32Array;
+  /** every triangle, `tris` then `holeTris`: what the editor shows and sets texture modes on (a hole that isn't fully
+   * open shows what's in it) */
+  all: Uint32Array;
+  holeFade: Uint8Array;
+  /** outline / hole edges that couldn't be forced into the mesh (points on top of each other) */
   broken: number;
+  /** the z-index level per triangle of `all`, in picture A / B */
+  fz: [Int8Array, Int8Array];
+  /** per triangle of `all`: the stored face its level comes from (null: level 0), and every one that reaches into it */
+  face: (RigFace | null)[];
+  cover: RigFace[][];
   /** has points of its own in this pair (not only the edge anchors) */
   own: boolean;
   /** per triangle, bits 0 / 1 / 2: the edge opposite that corner keeps straight (the mesh's boundary, a straight line):
@@ -348,16 +532,46 @@ export interface LayerMesh {
 }
 const meshes = new WeakMap<MorphPair, { ver: number; m: Map<string, LayerMesh> }>();
 
+/** inside a loop (non-zero winding: a loop that overlaps itself is inside all over) */
 function inPoly(P: ArrayLike<number>, loop: number[], x: number, y: number) {
-  let ins = false;
+  let wind = 0;
   for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
     const xi = P[loop[i] * 2], yi = P[loop[i] * 2 + 1], xj = P[loop[j] * 2], yj = P[loop[j] * 2 + 1];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) ins = !ins;
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) wind += yi > yj ? 1 : -1;
   }
-  return ins;
+  return wind !== 0;
 }
 
-/** a layer's mesh for the pair: its points placed in both pictures, triangulated (constrained Delaunay halfway between) */
+/** a stored face's / triangle's ids in a fixed order */
+const faceId = (pts: number[]) => [...pts].sort((x, y) => x - y).join(',');
+/** the id of the vertex where edges a and b (point id pairs) cross */
+function crossId(a: number[], b: number[]): number {
+  let h = 0x811c9dc5;
+  for (const ch of [a, b].map((e) => [...e].sort().join()).sort().join('|')) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return CROSS - (h % 1e9);
+}
+/** twice the signed area of triangle t (vertex indices) in shape P */
+const area2 = (P: ArrayLike<number>, t: number[]) => (P[t[1] * 2] - P[t[0] * 2]) * (P[t[2] * 2 + 1] - P[t[0] * 2 + 1]) - (P[t[1] * 2 + 1] - P[t[0] * 2 + 1]) * (P[t[2] * 2] - P[t[0] * 2]);
+function inTri(P: ArrayLike<number>, t: number[], x: number, y: number): boolean {
+  const side = (i: number, j: number) => (P[j * 2] - P[i * 2]) * (y - P[i * 2 + 1]) - (P[j * 2 + 1] - P[i * 2 + 1]) * (x - P[i * 2]);
+  const a = side(t[0], t[1]), b = side(t[1], t[2]), c = side(t[2], t[0]);
+  return (a > 0 && b > 0 && c > 0) || (a < 0 && b < 0 && c < 0);
+}
+
+/** where a crossing sits in a picture's shape P: where its two edges cross there, else halfway between the spot on each */
+function crossSpot(P: number[], cons: [number, number][], c: Crossing): [number, number] {
+  const [a, b] = cons[c.i], [d, e] = cons[c.j];
+  const rx = P[b * 2] - P[a * 2], ry = P[b * 2 + 1] - P[a * 2 + 1], qx = P[e * 2] - P[d * 2], qy = P[e * 2 + 1] - P[d * 2 + 1];
+  const den = rx * qy - ry * qx;
+  if (Math.abs(den) > 1e-9) {
+    const wx = P[d * 2] - P[a * 2], wy = P[d * 2 + 1] - P[a * 2 + 1], t = (wx * qy - wy * qx) / den, s = (wx * ry - wy * rx) / den;
+    if (t >= 0 && t <= 1 && s >= 0 && s <= 1) return [P[a * 2] + rx * t, P[a * 2 + 1] + ry * t];
+  }
+  return [(P[a * 2] + rx * c.t + P[d * 2] + qx * c.s) / 2, (P[a * 2 + 1] + ry * c.t + P[d * 2 + 1] + qy * c.s) / 2];
+}
+
+/** a layer's mesh for the pair: its points placed in both pictures, triangulated (constrained Delaunay, halfway between
+ * the two shapes unless edges cross or triangles turn inside out there) */
 export function layerMesh(P: MorphPair, L: RigLayer): LayerMesh {
   let c = meshes.get(P);
   if (!c || c.ver !== P.D.ver) meshes.set(P, (c = { ver: P.D.ver, m: new Map() }));
@@ -365,21 +579,23 @@ export function layerMesh(P: MorphPair, L: RigLayer): LayerMesh {
   if (hit) return hit;
   const R = rigOf(P.D), fa = P.pics[0].src, fb = P.pics[1].src;
   const ids: number[] = [], pa: number[] = [], pb: number[] = [];
+  const mine = R.pts.filter((p) => p.layer === L.id && p.at[fa] && p.at[fb]), own = mine.length > 0;
+  /** anchors a point stands in for: anchor id → point id */
+  const stand: [number, number][] = [];
   if (!outlined(P, L)) {
     // no outline: the whole frame (anchored at the picture edges)
-    const ba = borders(P.pics[0]), bb = borders(P.pics[1]);
-    for (let i = 0; i < ba.length / 2; i++) { ids.push(-1 - i); pa.push(ba[i * 2], ba[i * 2 + 1]); pb.push(bb[i * 2], bb[i * 2 + 1]); }
+    const ba = borders(P.pics[0]), bb = borders(P.pics[1]), ma = mine.flatMap((p) => p.at[fa].slice(0, 2)), mb = mine.flatMap((p) => p.at[fb].slice(0, 2));
+    for (let i = 0; i < ba.length / 2; i++) {
+      const k = onAnchor(ma, mb, ba, bb, i);
+      if (k >= 0) stand.push([-1 - i, mine[k].id]);
+      else { ids.push(-1 - i); pa.push(ba[i * 2], ba[i * 2 + 1]); pb.push(bb[i * 2], bb[i * 2 + 1]); }
+    }
   }
-  let own = false;
-  for (const p of R.pts) {
-    if (p.layer !== L.id) continue;
-    const qa = p.at[fa], qb = p.at[fb];
-    if (!qa || !qb) continue;
-    own = true;
-    ids.push(p.id); pa.push(qa[0], qa[1]); pb.push(qb[0], qb[1]);
-  }
+  for (const p of mine) { ids.push(p.id); pa.push(p.at[fa][0], p.at[fa][1]); pb.push(p.at[fb][0], p.at[fb][1]); }
   const ix = new Map(ids.map((id, i) => [id, i]));
-  const outline = L.outline.map((id) => ix.get(id)).filter((i): i is number => i !== undefined);
+  for (const [anchor, id] of stand) ix.set(anchor, ix.get(id)!);
+  const loop = (a: number[]) => a.map((id) => ix.get(id)).filter((i): i is number => i !== undefined);
+  const outline = loop(L.outline), holes = L.holes.map((h) => loop(h.pts));
   // vertical / horizontal lines: their two points aligned (they're kept so when moved; this catches the rest — an
   // anchor leads, else the lower id)
   for (const [k, kind] of Object.entries(L.lines)) {
@@ -389,37 +605,120 @@ export function layerMesh(P: MorphPair, L: RigLayer): LayerMesh {
     const [lead, fol] = x < 0 || (y >= 0 && x < y) ? [i, j] : [j, i], c = kind === 'vertical' ? 0 : 1;
     pa[fol * 2 + c] = pa[lead * 2 + c]; pb[fol * 2 + c] = pb[lead * 2 + c];
   }
-  const out: LayerMesh = { ids, posA: Float32Array.from(pa), posB: Float32Array.from(pb), tris: new Uint32Array(0), seams: [], outline, broken: 0, own, fade: new Uint8Array(0), lines: [] };
+  // the forced edges: the loops', the seams, then those of the faces on a z-index level (so they stay triangles)
+  const cons: [number, number][] = [];
+  for (const l of [outline, ...holes]) if (l.length >= 3) l.forEach((v, k) => cons.push([v, l[(k + 1) % l.length]]));
+  const nLoop = cons.length;
+  for (const [x, y] of L.seams) { const i = ix.get(x), j = ix.get(y); if (i !== undefined && j !== undefined && i !== j) cons.push([i, j]); }
+  const nUser = cons.length;
+  const raised = L.faces.filter((f) => f.z[fa] || f.z[fb]);
+  const forced = new Set(cons.map(([i, j]) => ek(i, j)));
+  for (const f of raised) {
+    const v = loop(f.pts);
+    if (v.length === 3) v.forEach((i, k) => { const j = v[(k + 1) % 3]; if (!forced.has(ek(i, j))) { forced.add(ek(i, j)); cons.push([i, j]); } });
+  }
+  const F = fitBA(P), q = new DOMPoint();
+  const inA: number[] = new Array(pb.length), mid: number[] = new Array(pa.length);
+  for (let i = 0; i < pa.length; i += 2) {
+    q.x = pb[i]; q.y = pb[i + 1];
+    const r = F.transformPoint(q);
+    inA[i] = r.x; inA[i + 1] = r.y;
+    mid[i] = 0.5 * (pa[i] + r.x); mid[i + 1] = 0.5 * (pa[i + 1] + r.y);
+  }
+  /** the mesh as triangulated in one shape. Edges that cross there are joined: a vertex of their own at each crossing */
+  const build = (shape: number[]) => {
+    const cut = planarize(shape, cons);
+    const ref = shape.concat(cut.added.flatMap((x) => [x.x, x.y]));
+    const a = pa.concat(cut.added.flatMap((x) => crossSpot(pa, cons, x))), b = pb.concat(cut.added.flatMap((x) => crossSpot(pb, cons, x)));
+    // the loops as they run through the crossings
+    let at = 0;
+    const through = (l: number[]) => { if (l.length < 3) return l; const o = l.flatMap((_, k) => cut.chains[at + k].slice(0, -1)); at += l.length; return o; };
+    const o = through(outline), h = holes.map(through);
+    const pieces: [number, number][] = [], from: number[] = [];
+    cut.chains.forEach((chain, i) => { for (let k = 1; k < chain.length; k++) { pieces.push([chain[k - 1], chain[k]]); from.push(i); } });
+    const T = ref.length >= 6 ? cdt(ref, pieces) : { tris: [], edges: [] };
+    // inside the outline; the ones inside a hole apart
+    const outer: number[][] = [], inner: number[][] = [];
+    for (const t of T.tris) {
+      const x = (ref[t[0] * 2] + ref[t[1] * 2] + ref[t[2] * 2]) / 3, y = (ref[t[0] * 2 + 1] + ref[t[1] * 2 + 1] + ref[t[2] * 2 + 1]) / 3;
+      if (o.length >= 3 && !inPoly(ref, o, x, y)) continue;
+      (h.some((l) => l.length >= 3 && inPoly(ref, l, x, y)) ? inner : outer).push(t);
+    }
+    const kept = [...outer, ...inner];
+    // seams and faces on a level that aren't in the triangles (a point across an edge can put them outside the outline,
+    // or inside the triangle), and triangles turned inside out in a picture
+    const edges = new Set(kept.flatMap((t) => [ek(t[0], t[1]), ek(t[1], t[2]), ek(t[2], t[0])])), tris = new Set(kept.map(faceId));
+    const lost = pieces.filter(([i, j], n) => from[n] >= nLoop && from[n] < nUser && !edges.has(ek(i, j))).length
+      + raised.filter((f) => { const v = loop(f.pts); return v.length === 3 && !tris.has(faceId(v)); }).length;
+    let turned = 0;
+    for (const t of kept) turned += Number(area2(a, t) < -1) + Number(area2(b, t) < -1);
+    return { cut, ref, a, b, outline: o, holes: h, pieces, from, T, outer, inner, score: [crossingCount(shape, cons), lost, turned] };
+  };
+  // halfway between the two shapes (B laid into A's frame), else A's, else B's: the one where the fewest edges cross,
+  // then the fewest seams / faces on a level are lost, then the fewest triangles are inside out — what folds over in one
+  // picture only is then simply an overlap there
+  let best = build(mid);
+  for (const shape of [pa, inA]) {
+    if (!best.score.some((v) => v)) break;
+    const t = build(shape), d = t.score.findIndex((v, i) => v !== best.score[i]);
+    if (d >= 0 && t.score[d] < best.score[d]) best = t;
+  }
+  const { ref, pieces, from, T, outer, inner } = best;
+  for (const x of best.cut.added) ids.push(crossId(cons[x.i].map((v) => ids[v]), cons[x.j].map((v) => ids[v])));
+  const out: LayerMesh = { ids, posA: Float32Array.from(best.a), posB: Float32Array.from(best.b), tris: new Uint32Array(0), seams: [], seamIds: [], outline: best.outline, holes: best.holes, holeTris: new Uint32Array(0), all: new Uint32Array(0), holeFade: new Uint8Array(0), broken: 0, fz: [new Int8Array(0), new Int8Array(0)], face: [], cover: [], own, fade: new Uint8Array(0), lines: [] };
   if (ids.length >= 3) {
-    // triangulated halfway between the two shapes, B laid into A's frame
-    const F = fitBA(P), q = new DOMPoint();
-    const mid: number[] = new Array(pa.length);
-    for (let i = 0; i < pa.length; i += 2) {
-      q.x = pb[i]; q.y = pb[i + 1];
-      const r = F.transformPoint(q);
-      mid[i] = 0.5 * (pa[i] + r.x); mid[i + 1] = 0.5 * (pa[i + 1] + r.y);
-    }
-    const cons: [number, number][] = [];
-    if (outline.length >= 3) outline.forEach((v, k) => cons.push([v, outline[(k + 1) % outline.length]]));
-    for (const [x, y] of L.seams) { const i = ix.get(x), j = ix.get(y); if (i !== undefined && j !== undefined) cons.push([i, j]); }
-    const T = cdt(mid, cons);
-    let tris = T.tris;
-    if (outline.length >= 3) tris = tris.filter((t) => inPoly(mid, outline, (mid[t[0] * 2] + mid[t[1] * 2] + mid[t[2] * 2]) / 3, (mid[t[0] * 2 + 1] + mid[t[1] * 2 + 1] + mid[t[2] * 2 + 1]) / 3));
-    out.tris = Uint32Array.from(tris.flat());
-    const oe = outline.length >= 3 ? new Set(outline.map((v, k) => ek(v, outline[(k + 1) % outline.length]))) : new Set<string>();
-    out.seams = T.edges.filter(([i, j]) => !oe.has(ek(i, j)));
-    out.broken = oe.size - T.edges.filter(([i, j]) => oe.has(ek(i, j))).length;
-    // where the flow fades out: the boundary (an edge of one triangle only) and the straight lines
+    const loops = [out.outline, ...out.holes].filter((l) => l.length >= 3);
+    out.tris = Uint32Array.from(outer.flat());
+    out.holeTris = Uint32Array.from(inner.flat());
+    out.all = Uint32Array.from([...outer, ...inner].flat());
+    const all3 = [...outer, ...inner];
+    // each triangle's level: from the stored face it is, else from the smallest one it lies in (a face since split by a
+    // new point, or re-cut)
+    const at = new Map(ids.map((id, i) => [id, i]));
+    const stored = raised.flatMap((f) => { const v = f.pts.map((id) => at.get(id)!); return v.every((i) => i !== undefined) ? [{ f, id: faceId(f.pts), v, area: Math.abs(area2(ref, v)) }] : []; });
+    const found = all3.map((t) => {
+      const id = faceId(t.map((i) => ids[i]));
+      const x = (ref[t[0] * 2] + ref[t[1] * 2] + ref[t[2] * 2]) / 3, y = (ref[t[0] * 2 + 1] + ref[t[1] * 2 + 1] + ref[t[2] * 2 + 1]) / 3;
+      const cover = stored.filter((s) => s.id === id || inTri(ref, s.v, x, y));
+      return { cover, from: cover.find((s) => s.id === id) ?? [...cover].sort((s, u) => s.area - u.area)[0] };
+    });
+    out.cover = found.map((s) => s.cover.map((u) => u.f));
+    out.face = found.map((s) => s.from?.f ?? null);
+    out.fz = [fa, fb].map((src) => Int8Array.from(out.face, (f) => f?.z[src] ?? 0)) as [Int8Array, Int8Array];
+    const edgesOf = (l: number[]) => l.map((v, k) => ek(v, l[(k + 1) % l.length]));
+    const oe = new Set(loops.flatMap(edgesOf));
+    const made = new Set(T.edges.map(([i, j]) => ek(i, j)));
+    out.broken = [...oe].filter((e) => !made.has(e)).length;
+    // the seams' pieces + the straight lines among them
     const straight = new Map<string, LineKind>();
-    for (const [k, kind] of Object.entries(L.lines)) { const [x, y] = k.split(',').map(Number), i = ix.get(x), j = ix.get(y); if (i !== undefined && j !== undefined) straight.set(ek(i, j), kind); }
-    const T3 = out.tris, cnt = new Map<string, number>();
-    for (let k = 0; k < T3.length; k += 3) for (let e = 0; e < 3; e++) { const x = ek(T3[k + e], T3[k + ((e + 1) % 3)]); cnt.set(x, (cnt.get(x) ?? 0) + 1); }
-    out.fade = new Uint8Array(T3.length / 3);
-    for (let k = 0; k < T3.length / 3; k++) {
-      const [i0, i1, i2] = [T3[k * 3], T3[k * 3 + 1], T3[k * 3 + 2]];
-      [ek(i1, i2), ek(i2, i0), ek(i0, i1)].forEach((x, v) => { if (cnt.get(x) === 1 || straight.has(x)) out.fade[k] |= 1 << v; });
-    }
-    out.lines = T.edges.filter(([i, j]) => straight.has(ek(i, j))).map(([i, j]) => [i, j, straight.get(ek(i, j))!]);
+    pieces.forEach(([i, j], n) => {
+      if (from[n] < nLoop || from[n] >= nUser || !made.has(ek(i, j))) return;
+      const [x, y] = cons[from[n]].map((v) => ids[v]), kind = L.lines[ek(x, y)];
+      if (kind) { straight.set(ek(i, j), kind); out.lines.push([i, j, kind]); }
+      if (!oe.has(ek(i, j))) { out.seams.push([i, j]); out.seamIds.push([x, y]); }
+    });
+    // where the flow fades out: the boundary (an edge of one triangle only), hole edges (from both sides), the straight
+    // lines and where the z-index changes (both pictures' passes must meet exactly there)
+    const levels = new Map<string, string>(), step = new Set<string>();
+    all3.forEach((t, k) => {
+      const lv = `${out.fz[0][k]},${out.fz[1][k]}`;
+      for (const x of edgesOf(t)) { const had = levels.get(x); if (had === undefined) levels.set(x, lv); else if (had !== lv) step.add(x); }
+    });
+    const count = (T3: Uint32Array, cnt = new Map<string, number>()) => {
+      for (let k = 0; k < T3.length; k += 3) for (let e = 0; e < 3; e++) { const x = ek(T3[k + e], T3[k + ((e + 1) % 3)]); cnt.set(x, (cnt.get(x) ?? 0) + 1); }
+      return cnt;
+    };
+    const fades = (T3: Uint32Array, edge: (x: string) => boolean) => {
+      const f = new Uint8Array(T3.length / 3);
+      for (let k = 0; k < f.length; k++) {
+        const [i0, i1, i2] = [T3[k * 3], T3[k * 3 + 1], T3[k * 3 + 2]];
+        [ek(i1, i2), ek(i2, i0), ek(i0, i1)].forEach((x, v) => { if (edge(x) || straight.has(x) || step.has(x)) f[k] |= 1 << v; });
+      }
+      return f;
+    };
+    const near = count(out.tris), all = count(out.holeTris, count(out.tris)), he = new Set(out.holes.filter((l) => l.length >= 3).flatMap(edgesOf));
+    out.fade = fades(out.tris, (x) => near.get(x) === 1);
+    out.holeFade = fades(out.holeTris, (x) => all.get(x) === 1 || he.has(x));
   }
   c.m.set(L.id, out);
   return out;
@@ -428,7 +727,9 @@ export function layerMesh(P: MorphPair, L: RigLayer): LayerMesh {
 export const layerDraws = (P: MorphPair, L: RigLayer) => L === rigOf(P.D).layers[0] || layerMesh(P, L).own || layerMasked(P, L) === true;
 
 /** a triangle's key (its three point ids, sorted) */
-export const triKey = (M: LayerMesh, k: number) => [M.ids[M.tris[k * 3]], M.ids[M.tris[k * 3 + 1]], M.ids[M.tris[k * 3 + 2]]].sort((x, y) => x - y).join(',');
+const idsKey = (M: LayerMesh, ...v: number[]) => v.map((i) => M.ids[i]).sort((x, y) => x - y).join(',');
+/** (k into `all`, so into `tris` too) */
+export const triKey = (M: LayerMesh, k: number) => idsKey(M, M.all[k * 3], M.all[k * 3 + 1], M.all[k * 3 + 2]);
 export const pairKey = (P: MorphPair) => [P.pics[0].src, P.pics[1].src].sort().join('|');
 
 // ---- texture modes: where the pixels come from --------------------------------------------------------------------------
@@ -471,18 +772,66 @@ export function setTexMode(P: MorphPair, L: RigLayer, key: string, m: 0 | 1 | 2,
   if (!quiet) markChanged(P.D);
 }
 
-/** the triangle of mesh positions Q containing (x, y) + its barycentric weights, or null */
-export function triAtPoint(M: LayerMesh, Q: Float32Array, x: number, y: number): { k: number; l: [number, number, number] } | null {
-  const T = M.tris;
+/** the triangle of mesh positions Q containing (x, y) + its barycentric weights, or null. Where triangles overlap, `z`
+ * (levels per triangle) picks the one in front; without it the first */
+export function triAtPoint(M: LayerMesh, Q: Float32Array, x: number, y: number, T: Uint32Array = M.tris, z?: ArrayLike<number>): { k: number; l: [number, number, number] } | null {
+  let best: { k: number; l: [number, number, number] } | null = null;
   for (let k = 0; k < T.length / 3; k++) {
     const i0 = T[k * 3], i1 = T[k * 3 + 1], i2 = T[k * 3 + 2];
     const ax = Q[i0 * 2], ay = Q[i0 * 2 + 1], bx = Q[i1 * 2], by = Q[i1 * 2 + 1], cx = Q[i2 * 2], cy = Q[i2 * 2 + 1];
     const den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
     if (Math.abs(den) < 1e-9) continue;
     const l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / den, l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / den, l3 = 1 - l1 - l2;
-    if (l1 >= -1e-6 && l2 >= -1e-6 && l3 >= -1e-6) return { k, l: [l1, l2, l3] };
+    if (l1 >= -1e-6 && l2 >= -1e-6 && l3 >= -1e-6) {
+      if (!z) return { k, l: [l1, l2, l3] };
+      if (!best || z[k] >= z[best.k]) best = { k, l: [l1, l2, l3] };
+    }
   }
-  return null;
+  return best;
+}
+
+/** add triangles T of positions Q to the current path, all wound the same way: their union, folded ones included
+ * (`keep`: which triangles, by index) */
+export function trisPath(g: CanvasRenderingContext2D, Q: Float32Array, T: Uint32Array, keep?: (k: number) => boolean) {
+  for (let k = 0; k < T.length / 3; k++) {
+    if (keep && !keep(k)) continue;
+    const a = T[k * 3];
+    let b = T[k * 3 + 1], c = T[k * 3 + 2];
+    if ((Q[b * 2] - Q[a * 2]) * (Q[c * 2 + 1] - Q[a * 2 + 1]) < (Q[b * 2 + 1] - Q[a * 2 + 1]) * (Q[c * 2] - Q[a * 2])) [b, c] = [c, b];
+    g.moveTo(Q[a * 2], Q[a * 2 + 1]); g.lineTo(Q[b * 2], Q[b * 2 + 1]); g.lineTo(Q[c * 2], Q[c * 2 + 1]); g.closePath();
+  }
+}
+
+// ---- z-index ------------------------------------------------------------------------------------------------------------
+
+/** put triangles `ks` (indices into the mesh's `all`) of layer L on a z-index level in the pictures of `sides`; `level`
+ * gets the one each is on there */
+export function paintFaces(P: MorphPair, L: RigLayer, ks: number[], sides: Side[], level: (was: number) => number) {
+  const M = layerMesh(P, L);
+  const keys = Array.from({ length: M.all.length / 3 }, (_, k) => triKey(M, k)), inMesh = new Set(keys);
+  /** the stored face that is exactly triangle k (made when there is none) */
+  const own = (k: number) => {
+    let f = L.faces.find((u) => faceId(u.pts) === keys[k]);
+    if (!f) L.faces.push((f = { pts: [0, 1, 2].map((c) => M.ids[M.all[k * 3 + c]]), z: {} }));
+    return f;
+  };
+  const was = ks.map((k) => sides.map((s) => M.fz[s][k]));
+  // a stored face that isn't a triangle any more and reaches into one of these: its level moves onto the triangles that
+  // have it from there, and it goes
+  const old = new Set(ks.flatMap((k) => M.cover[k]).filter((f) => !inMesh.has(faceId(f.pts))));
+  M.face.forEach((f, k) => { if (f && old.has(f)) { const to = own(k); for (const [src, v] of Object.entries(f.z)) to.z[src] ??= v; } });
+  L.faces = L.faces.filter((f) => !old.has(f));
+  ks.forEach((k, n) => {
+    const f = own(k);
+    sides.forEach((s, i) => { const v = clampZ(level(was[n][i])), src = srcOf(P, s); if (v) f.z[src] = v; else delete f.z[src]; });
+  });
+  L.faces = L.faces.filter((f) => Object.keys(f.z).length);
+  markChanged(P.D);
+}
+/** the level of layer L's surface at a spot of side s (its front-most triangle there; 0 outside the mesh) */
+export function surfaceZ(P: MorphPair, L: RigLayer, s: Side, x: number, y: number): number {
+  const M = layerMesh(P, L), h = triAtPoint(M, s === 0 ? M.posA : M.posB, x, y, M.all, M.fz[s]);
+  return h ? M.fz[s][h.k] : 0;
 }
 
 // ---- warping a spot from one picture to the other -----------------------------------------------------------------------
@@ -498,10 +847,10 @@ function corrections(M: LayerMesh, G: FlowGrid, from: Side): Float32Array {
   return r;
 }
 
-/** how much of the flow applies at barycentric l of triangle k: its confidence, fading out towards straight edges */
-function flowWeight(M: LayerMesh, k: number, l: ArrayLike<number>, conf: number): number {
+/** how much of the flow applies at barycentric l of a triangle: its confidence, fading out towards its straight edges
+ * (`f`: LayerMesh.fade bits) */
+function flowWeight(f: number, l: ArrayLike<number>, conf: number): number {
   let w = conf;
-  const f = M.fade[k] ?? 0;
   if (f) for (let v = 0; v < 3; v++) if (f & (1 << v)) { const t = Math.min(1, Math.max(0, l[v]) / 0.35); w = Math.min(w, t * t * (3 - 2 * t)); }
   return w;
 }
@@ -509,7 +858,7 @@ function flowWeight(M: LayerMesh, k: number, l: ArrayLike<number>, conf: number)
 /** a spot of side `from` through a layer's warp into the other picture; null = outside the mesh */
 function mapThrough(P: MorphPair, L: RigLayer, M: LayerMesh, from: Side, x: number, y: number): [number, number] | null {
   const Pf = from === 0 ? M.posA : M.posB, Q = from === 0 ? M.posB : M.posA;
-  const hit = triAtPoint(M, Pf, x, y);
+  const hit = triAtPoint(M, Pf, x, y, M.tris, M.fz[from]);
   if (!hit) return null;
   const T = M.tris, i = [T[hit.k * 3], T[hit.k * 3 + 1], T[hit.k * 3 + 2]], l = hit.l;
   const G = L.flow ? flowFrom(P, from, L) : null;
@@ -517,7 +866,7 @@ function mapThrough(P: MorphPair, L: RigLayer, M: LayerMesh, from: Side, x: numb
   if (G) {
     // as the render does it: the flow corrected onto the corners, fading out towards straight edges
     const C = corrections(M, G, from);
-    const [dx, dy] = flowAt(G, x, y), w = flowWeight(M, hit.k, l, confAt(G, x, y));
+    const [dx, dy] = flowAt(G, x, y), w = flowWeight(M.fade[hit.k] ?? 0, l, confAt(G, x, y));
     const fx = x + dx + l[0] * C[i[0] * 2] + l[1] * C[i[1] * 2] + l[2] * C[i[2] * 2], fy = y + dy + l[0] * C[i[0] * 2 + 1] + l[1] * C[i[1] * 2 + 1] + l[2] * C[i[2] * 2 + 1];
     return [ax + w * (fx - ax), ay + w * (fy - ay)];
   }
@@ -526,9 +875,16 @@ function mapThrough(P: MorphPair, L: RigLayer, M: LayerMesh, from: Side, x: numb
 
 /**
  * Best guess for where a spot of side `s` sits in the other picture: the layer's own warp (its mesh + flow), else a
- * full-frame layer's, else the plain optical flow, else the same spot of the frame.
+ * full-frame layer's, else the plain optical flow, else the same spot of the frame. A spot on the picture's edge stays
+ * on that edge.
  */
 export function suggestSpot(P: MorphPair, L: RigLayer, s: Side, x: number, y: number): [number, number] {
+  const q = guessSpot(P, L, s, x, y), A = P.pics[s], B = P.pics[1 - s];
+  if (x !== 0 && x !== A.w && y !== 0 && y !== A.h) return q;
+  const pin = (v: number, max: number, guess: number, to: number) => (v === 0 ? 0 : v === max ? to : Math.max(0, Math.min(to, guess)));
+  return [pin(x, A.w, q[0], B.w), pin(y, A.h, q[1], B.h)];
+}
+function guessSpot(P: MorphPair, L: RigLayer, s: Side, x: number, y: number): [number, number] {
   const up = ancestors(P.D, L);
   for (const K of [L, ...up, ...rigOf(P.D).layers.filter((k) => k !== L && !up.includes(k) && !outlined(P, k))]) {
     const M = layerMesh(P, K);
@@ -591,8 +947,10 @@ export function deleteRigPts(D: RigDoc, ids: number[]) {
   R.pts = R.pts.filter((p) => !del.has(p.id));
   for (const L of R.layers) {
     L.outline = L.outline.filter((i) => !del.has(i));
+    L.holes = L.holes.map((h) => ({ ...h, pts: h.pts.filter((i) => !del.has(i)) })).filter((h) => h.pts.length);
     L.seams = L.seams.filter(([x, y]) => !del.has(x) && !del.has(y));
     for (const k of Object.keys(L.lines)) if (k.split(',').some((v) => del.has(Number(v)))) delete L.lines[k];
+    L.faces = L.faces.filter((f) => !f.pts.some((i) => del.has(i)));
   }
   markChanged(D);
 }
@@ -657,6 +1015,10 @@ export function setOutline(D: RigDoc, L: RigLayer, ids: number[]) {
   L.outline = ids;
   markChanged(D);
 }
+export function setHoles(D: RigDoc, L: RigLayer, holes: RigHole[]) {
+  L.holes = holes.filter((h) => h.pts.length);
+  markChanged(D);
+}
 
 // ---- layer pixels -------------------------------------------------------------------------------------------------------
 
@@ -671,12 +1033,18 @@ export const pixRef = (D: RigDoc, layer: string, src: string) => `morph/${D.id}/
 /** the saved layer pictures of a mesh for these pictures (render preloader) */
 export const rigPixRefs = (D: RigDoc, srcs: Set<string>) => rigOf(D).layers.flatMap((L) => L.pix.filter((s) => srcs.has(s)).map((s) => pixRef(D, L.id, s)));
 
-/** a layer's pixels for side s: its own (edited canvas / saved picture), else the picture itself; null while loading */
+/** the green screen key layer L takes in side s (the clip's, unless the layer opts out) */
+export const layerKey = (P: MorphPair, L: RigLayer, s: Side) => (L.noKey ? undefined : P.pics[s].key);
+
+/** a layer's pixels for side s: its own (edited canvas / saved picture), else the picture itself (keyed: with the
+ * screen's colour cast taken off — the key's matte is applied by the bake, gen/morphMask.ts); null while loading */
 export function pixSource(P: MorphPair, L: RigLayer, s: Side): { src: HTMLCanvasElement | HTMLImageElement; ver: number; own: boolean } | null {
   const file = srcOf(P, s);
   const p = pixMap(P.D).get(pk(L.id, file));
   if (p) return { src: p.cv, ver: p.ver, own: true };
   if (L.pix.includes(file)) { const im = imageFor(pixRef(P.D, L.id, file)); return im ? { src: im, ver: 0, own: true } : null; }
+  const key = layerKey(P, L, s);
+  if (key) { const k = keyedPicture(file, key); return k ? { src: k.colour, ver: k.ver, own: false } : null; }
   const im = imageFor(file);
   return im ? { src: im, ver: 0, own: false } : null;
 }
@@ -734,7 +1102,7 @@ export function pixRestore(P: MorphPair, L: RigLayer, s: Side, d: ImageData | nu
 export async function savePix(D: RigDoc) {
   const m = pixMap(D);
   const live = new Set(rigOf(D).layers.map((l) => l.id));
-  const url = (k: string) => { const [layer, src] = k.split('\n'); return `/api/morph/file?rig=${encodeURIComponent(D.id)}&layer=${encodeURIComponent(layer)}&file=${encodeURIComponent(pixFile(src))}`; };
+  const url = (k: string) => { const [layer, src] = k.split('\n'); return fileUrl(D, layer, pixFile(src)); };
   for (const [k, p] of m) {
     if (!p.dirty || !live.has(k.split('\n')[0])) continue;
     const blob = await new Promise<Blob>((res, rej) => p.cv.toBlob((b) => (b ? res(b) : rej(new Error('png'))), 'image/png'));
@@ -745,7 +1113,57 @@ export async function savePix(D: RigDoc) {
   for (const k of dropped.get(D) ?? []) await fetch(url(k), { method: 'DELETE' });
   dropped.get(D)?.clear();
 }
+/** the own pixels of layer L for a new layer `to`: the saved ones copied now, the edited ones when the result is called */
+async function copyPix(D: RigDoc, L: RigLayer, to: string): Promise<() => void> {
+  const m = pixMap(D);
+  for (const src of L.pix) {
+    if (m.has(pk(L.id, src))) continue;
+    await putFile(D, to, pixFile(src), await readFile(pixRef(D, L.id, src)));
+  }
+  return () => {
+    for (const src of L.pix) {
+      const p = m.get(pk(L.id, src));
+      if (!p) continue;
+      const cv = document.createElement('canvas');
+      cv.width = p.cv.width; cv.height = p.cv.height;
+      cv.getContext('2d', { willReadFrequently: true })!.drawImage(p.cv, 0, 0);
+      m.set(pk(to, src), { cv, ver: 1, dirty: true });
+    }
+  };
+}
 export const pixDirty = (D: RigDoc) => [...pixMap(D).values()].some((p) => p.dirty) || !!dropped.get(D)?.size;
+
+// ---- holes ------------------------------------------------------------------------------------------------------------
+
+/** a hole as it is on a canvas: its polygon (x, y, x, y … canvas px), how much it removes, the width of its soft edge */
+export interface Cut { pts: number[]; op: number; soft: number }
+/**
+ * Layer L's holes at progress x, with `at` placing a mesh vertex on the canvas and `scale` = canvas px per picture A px.
+ * `full` = every hole at full opacity (the layer's shape, whatever the keys say).
+ */
+export function holeCuts(P: MorphPair, L: RigLayer, M: LayerMesh, x: number, at: (i: number) => [number, number], scale: number, full = false): Cut[] {
+  return M.holes.flatMap((l, i) => {
+    const op = l.length < 3 ? 0 : full ? 1 : opacityAt(P, L.holes[i].op, x);
+    return op > 0 ? [{ pts: l.flatMap(at), op, soft: featherAt(P, L.holes[i], x) * scale }] : [];
+  });
+}
+/** cut holes out of what's on a canvas (each leaves 1 − op of it inside; a soft edge is a Gaussian about the loop) */
+export function cutHoles(g: CanvasRenderingContext2D, cuts: Cut[]) {
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'destination-out';
+  g.fillStyle = '#000';
+  for (const c of cuts) {
+    g.globalAlpha = c.op;
+    // σ = a quarter of the width: the edge goes from all there to all gone over about `soft` px
+    g.filter = c.soft > 0.5 ? `blur(${c.soft / 4}px)` : 'none';
+    g.beginPath();
+    for (let i = 0; i < c.pts.length; i += 2) if (i) g.lineTo(c.pts[i], c.pts[i + 1]); else g.moveTo(c.pts[i], c.pts[i + 1]);
+    g.closePath();
+    g.fill();
+  }
+  g.restore();
+}
 
 // ---- timing -------------------------------------------------------------------------------------------------------------
 
@@ -759,7 +1177,8 @@ export function morphAmounts(x: number, tp: Record<string, unknown>): { e: numbe
 }
 
 // ---- rendering ----------------------------------------------------------------------------------------------------------
-// Per layer, back → front (drawOrder: each picture's depth, interpolated), each drawn "over" what's behind:
+// In slices — a layer's triangles on one z-index level (interpolated A → B, rounded) — back → front by level, then by
+// layer (drawOrder: each picture's depth, interpolated), each drawn "over" what's behind:
 //  1. single-picture triangles (A only / B only), straight onto the output — under the dissolve
 //  2. the cross-dissolve: picture A's pass (its geometry built in A, pushed towards B) and B's pass (built in B, pushed
 //     towards A) into two targets with a coverage mask, then blended per pixel (1 − d, d), where only one covers it
@@ -779,8 +1198,10 @@ interface RGL {
   pC: WebGLProgram;
   /** one picture's texture into a geometry (warping a layer / mask from one picture into the other) */
   pW: WebGLProgram;
-  /** 1 × 1 white: validity where a layer has none */
+  /** 1 × 1 white: validity where a layer has none, the hole mask where it has no holes */
   white: WebGLTexture;
+  /** what the holes of the layer being drawn leave of it (alpha), at canvas size */
+  hole: { cv: HTMLCanvasElement; tex: WebGLTexture };
   quad: WebGLBuffer;
   fbs: { w: number; h: number; fb: [WebGLFramebuffer, WebGLFramebuffer]; tex: WebGLTexture[]; rb: WebGLRenderbuffer } | null;
   /** the outline polygon of the layer being drawn (stencil) */
@@ -788,14 +1209,24 @@ interface RGL {
   texs: WeakMap<object, { t: WebGLTexture; ver: number }>;
 }
 let G: RGL | null = null;
+/** floats per vertex: spot in A, spot in B, texture mode, inside a hole (0 / 1) */
+const VERT = 6;
+// aH: a triangle inside a hole, drawn only with uHoles (the morph render, which cuts the holes per pixel; else they
+// just stay open)
 const VS = `#version 300 es
-in vec2 aA; in vec2 aB; in float aM; uniform vec2 uRes; uniform vec2 uSA; uniform vec2 uSB; uniform float uE; uniform mat3 uMA; uniform mat3 uMB;
+in vec2 aA; in vec2 aB; in float aM; in float aH; uniform vec2 uRes; uniform vec2 uSA; uniform vec2 uSB; uniform float uE; uniform mat3 uMA; uniform mat3 uMB; uniform float uHoles;
 out vec2 vA; out vec2 vB; out float vM;
 void main(){
   vec2 p = mix((uMA * vec3(aA, 1.0)).xy, (uMB * vec3(aB, 1.0)).xy, uE) / uRes;
-  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+  gl_Position = aH < 0.5 || uHoles > 0.5 ? vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
   vA = aA / uSA; vB = aB / uSB; vM = aM;
 }`;
+/** fragment shader part: how much the holes leave at this pixel (uHole is laid over the canvas, top row first) */
+const HOLE_GLSL = `uniform sampler2D uHole; uniform vec2 uPx;
+float left(){ return texture(uHole, vec2(gl_FragCoord.x * uPx.x, 1.0 - gl_FragCoord.y * uPx.y)).a; }`;
+/** fragment shader part: a premultiplied colour pulled towards uTint.rgb by uTint.a (the editor's z-index view) */
+const TINT_GLSL = `uniform vec4 uTint;
+vec4 tinted(vec4 c){ return vec4(mix(c.rgb, uTint.rgb * c.a, uTint.a), c.a); }`;
 function rgl(): RGL {
   if (G) return G;
   const canvas = document.createElement('canvas');
@@ -812,14 +1243,16 @@ function rgl(): RGL {
     const p = gl.createProgram()!;
     gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
     gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
-    gl.bindAttribLocation(p, 0, 'aA'); gl.bindAttribLocation(p, 1, 'aB'); gl.bindAttribLocation(p, 2, 'aM');
+    gl.bindAttribLocation(p, 0, 'aA'); gl.bindAttribLocation(p, 1, 'aB'); gl.bindAttribLocation(p, 2, 'aM'); gl.bindAttribLocation(p, 3, 'aH');
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
     return p;
   };
   const pS = link(VS, `#version 300 es
-precision highp float; uniform sampler2D uTA; uniform sampler2D uTB; in vec2 vA; in vec2 vB; in float vM; out vec4 o;
-void main(){ o = vM < 1.5 ? texture(uTA, vA) : texture(uTB, vB); }`);
+precision highp float; uniform sampler2D uTA; uniform sampler2D uTB; uniform float uOp; in vec2 vA; in vec2 vB; in float vM; out vec4 o;
+${HOLE_GLSL}
+${TINT_GLSL}
+void main(){ o = tinted((vM < 1.5 ? texture(uTA, vA) : texture(uTB, vB)) * (uOp * left())); }`);
   const pT = link(VS, `#version 300 es
 precision highp float; uniform sampler2D uTA; uniform sampler2D uTB; uniform sampler2D uVA; uniform sampler2D uVB; uniform int uSrc;
 in vec2 vA; in vec2 vB; in float vM;
@@ -831,8 +1264,11 @@ void main(){
 }`);
   const pC = link(`#version 300 es
 in vec2 aA; void main(){ gl_Position = vec4(aA, 0.0, 1.0); }`, `#version 300 es
-precision highp float; uniform sampler2D uCA; uniform sampler2D uMA; uniform sampler2D uCB; uniform sampler2D uMB; uniform float uD; out vec4 o;
+precision highp float; uniform sampler2D uCA; uniform sampler2D uMA; uniform sampler2D uCB; uniform sampler2D uMB; uniform float uD; uniform float uOp; out vec4 o;
+${HOLE_GLSL}
+${TINT_GLSL}
 void main(){
+  float k = uOp * left();
   ivec2 q = ivec2(gl_FragCoord.xy);
   vec4 ma = texelFetch(uMA, q, 0), mb = texelFetch(uMB, q, 0);
   float ca = ma.r, cb = mb.r;
@@ -842,14 +1278,14 @@ void main(){
   float wa = (1.0 - dd) * ca, wb = dd * cb, s = wa + wb;
   vec4 A = texelFetch(uCA, q, 0), B = texelFetch(uCB, q, 0);
   if (s < 1e-4) {
-    if (ca > 0.5) o = A; else if (cb > 0.5) o = B; else discard;
+    if (ca > 0.5) o = tinted(A * k); else if (cb > 0.5) o = tinted(B * k); else discard;
     return;
   }
   // shape: alpha by the dissolve; colour: by the dissolve × what each picture really saw (validity) × its alpha
   float alpha = (A.a * wa + B.a * wb) / s;
   float ka = wa * ma.a * A.a, kb = wb * mb.a * B.a;
   vec3 rgb = ka + kb > 1e-5 ? (A.rgb * (wa * ma.a) + B.rgb * (wb * mb.a)) / (ka + kb) : (A.rgb * wa + B.rgb * wb) / max(A.a * wa + B.a * wb, 1e-5);
-  o = vec4(rgb * alpha, alpha);
+  o = tinted(vec4(rgb * alpha, alpha) * k);
 }`);
   const pW = link(VS, `#version 300 es
 precision highp float; uniform sampler2D uTA; uniform int uSrc; in vec2 vA; in vec2 vB; in float vM; out vec4 o;
@@ -860,7 +1296,7 @@ void main(){ o = texture(uTA, uSrc == 0 ? vA : vB); }`);
   const quad = gl.createBuffer()!;
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
-  G = { canvas, gl, pS, pT, pC, pW, white, quad, fbs: null, obuf: gl.createBuffer()!, texs: new WeakMap() };
+  G = { canvas, gl, pS, pT, pC, pW, white, hole: { cv: document.createElement('canvas'), tex: gl.createTexture()! }, quad, fbs: null, obuf: gl.createBuffer()!, texs: new WeakMap() };
   return G;
 }
 function tex(g: RGL, src: HTMLCanvasElement | HTMLImageElement, ver: number): WebGLTexture {
@@ -911,10 +1347,12 @@ function targets(g: RGL, w: number, h: number) {
 /**
  * A layer's triangles as GPU geometry for the pair, built in side `space`: per vertex its spot in A and in B + the
  * texture mode. With flow, triangles are subdivided so the pixels inside follow the optical flow out of that picture
- * (corrected so the corners land on their points). Holds the triangles that picture contributes: its single-picture
- * ones first (count nSingle), then the cross-dissolving ones.
+ * (corrected so the corners land on their points). Holds the triangles that picture contributes, grouped by their level
+ * in A and B; in each group the single-picture ones first, then the cross-dissolving ones.
  */
-interface Geo { key: string; buf: WebGLBuffer; n: number; nSingle: number }
+interface Geo { key: string; buf: WebGLBuffer; groups: Group[] }
+/** vertices start … mid: single-picture triangles; mid … end: dissolving ones */
+interface Group { za: number; zb: number; start: number; mid: number; end: number }
 const geoms = new WeakMap<MorphPair, Map<string, Geo>>();
 function layerGeom(g: RGL, P: MorphPair, L: RigLayer, space: Side): Geo | null {
   let c = geoms.get(P);
@@ -924,18 +1362,22 @@ function layerGeom(g: RGL, P: MorphPair, L: RigLayer, space: Side): Geo | null {
   const hit = c.get(`${L.id}|${space}`);
   if (hit && hit.key === key) return hit;
   const M = layerMesh(P, L);
-  const T = M.tris, nt = T.length / 3;
+  // the layer's triangles, then the ones inside its holes
+  const T = M.all, n0 = M.tris.length / 3, nt = T.length / 3;
   if (!nt) return null;
+  const inHole = (k: number) => (k < n0 ? 0 : 1);
+  const fadeOf = (k: number) => (k < n0 ? M.fade[k] : M.holeFade[k - n0]) ?? 0;
+  const keyOf = (k: number) => idsKey(M, T[k * 3], T[k * 3 + 1], T[k * 3 + 2]);
   const Pp = space === 0 ? M.posA : M.posB, Q = space === 0 ? M.posB : M.posA;
   const C = Gf ? corrections(M, Gf, space) : null;
   const own = space === 0 ? 1 : 2, skip = space === 0 ? 2 : 1;
-  const modes = Array.from({ length: nt }, (_, k) => texMode(P, L, triKey(M, k)));
+  const modes = Array.from({ length: nt }, (_, k) => texMode(P, L, keyOf(k)));
   // soft changes: per point, −1 (A only) … +1 (B only). A dissolving triangle blends between its corners' values, so the
   // pictures fade into each other instead of switching at a triangle's edge
   const vw = vertexWeights(P, L, M);
-  // the mesh's edge stays straight (an outline, or the picture's frame), and so do straight lines: the flow fades out
-  // towards them (M.fade)
-  const order = Array.from({ length: nt }, (_, k) => k).filter((k) => modes[k] !== skip).sort((x, y) => (modes[x] === own ? 0 : 1) - (modes[y] === own ? 0 : 1));
+  // the mesh's edge stays straight (an outline, or the picture's frame), and so do hole edges and straight lines: the
+  // flow fades out towards them (fadeOf)
+  const order = Array.from({ length: nt }, (_, k) => k).filter((k) => modes[k] !== skip);
   let maxE = 0;
   for (const k of order)
     for (let e = 0; e < 3; e++) { const i = T[k * 3 + e], j = T[k * 3 + ((e + 1) % 3)]; maxE = Math.max(maxE, Math.hypot(Pp[i * 2] - Pp[j * 2], Pp[i * 2 + 1] - Pp[j * 2 + 1])); }
@@ -943,20 +1385,20 @@ function layerGeom(g: RGL, P: MorphPair, L: RigLayer, space: Side): Geo | null {
   // the dissolving triangles also go in once plainly (no flow) before their flow version: drawn into the pass targets
   // without blending, the flow version covers them — except where the flow folds over itself and leaves a gap
   const plain = C ? order.filter((k) => modes[k] !== own) : [];
-  const out = new Float32Array((order.length * N * N + plain.length) * 3 * 5);
-  let o = 0, nSingle = 0;
-  const plainTris = () => {
-    for (const k of plain)
+  const out = new Float32Array((order.length * N * N + plain.length) * 3 * VERT);
+  let o = 0;
+  const plainTris = (list: number[]) => {
+    for (const k of list)
       for (let c = 0; c < 3; c++) {
         const i = T[k * 3 + c];
         if (space === 0) { out[o++] = Pp[i * 2]; out[o++] = Pp[i * 2 + 1]; out[o++] = Q[i * 2]; out[o++] = Q[i * 2 + 1]; } else { out[o++] = Q[i * 2]; out[o++] = Q[i * 2 + 1]; out[o++] = Pp[i * 2]; out[o++] = Pp[i * 2 + 1]; }
         out[o++] = vw[i];
+        out[o++] = inHole(k);
       }
   };
-  if (!order.some((k) => modes[k] === own)) plainTris();
-  const gv = new Float32Array((((N + 1) * (N + 2)) / 2) * 5);
+  const gv = new Float32Array((((N + 1) * (N + 2)) / 2) * VERT);
   const gi = (r: number, q: number) => (r * (2 * N + 3 - r)) / 2 + q; // grid point (r, q), q ≤ N − r
-  for (const k of order) {
+  const fine = (k: number) => {
     const m = modes[k];
     const i0 = T[k * 3], i1 = T[k * 3 + 1], i2 = T[k * 3 + 2];
     for (let r = 0; r <= N; r++)
@@ -969,43 +1411,73 @@ function layerGeom(g: RGL, P: MorphPair, L: RigLayer, space: Side): Geo | null {
           const [dx, dy] = flowAt(Gf, px, py);
           // where the flow disagrees with itself (A → B → A doesn't come back: a fold, something revealed) it fades out;
           // so it does towards straight edges (along them a spot moves on the straight line between their points)
-          const w = flowWeight(M, k, [l0, l1, l2], confAt(Gf, px, py));
+          const w = flowWeight(fadeOf(k), [l0, l1, l2], confAt(Gf, px, py));
           qx += w * (px + dx + l0 * C[i0 * 2] + l1 * C[i1 * 2] + l2 * C[i2 * 2] - qx);
           qy += w * (py + dy + l0 * C[i0 * 2 + 1] + l1 * C[i1 * 2 + 1] + l2 * C[i2 * 2 + 1] - qy);
         }
-        const j = gi(r, q) * 5;
+        const j = gi(r, q) * VERT;
         if (space === 0) { gv[j] = px; gv[j + 1] = py; gv[j + 2] = qx; gv[j + 3] = qy; } else { gv[j] = qx; gv[j + 1] = qy; gv[j + 2] = px; gv[j + 3] = py; }
         gv[j + 4] = m ? m : l0 * vw[i0] + l1 * vw[i1] + l2 * vw[i2];
+        gv[j + 5] = inHole(k);
       }
-    const put = (r: number, q: number) => { const j = gi(r, q) * 5; out[o++] = gv[j]; out[o++] = gv[j + 1]; out[o++] = gv[j + 2]; out[o++] = gv[j + 3]; out[o++] = gv[j + 4]; };
+    const put = (r: number, q: number) => { const j = gi(r, q) * VERT; out.set(gv.subarray(j, j + VERT), o); o += VERT; };
     for (let r = 0; r < N; r++)
       for (let q = 0; q < N - r; q++) {
         put(r, q); put(r + 1, q); put(r, q + 1);
         if (q < N - r - 1) { put(r + 1, q); put(r + 1, q + 1); put(r, q + 1); }
       }
-    if (m === own) {
-      nSingle = o / 5;
-      // the last single-picture triangle: the dissolving ones start here, the plain copies first
-      if (order[order.indexOf(k) + 1] === undefined || modes[order[order.indexOf(k) + 1]] !== own) plainTris();
-    }
+  };
+  const byLevel = new Map<string, number[]>();
+  for (const k of order) { const lv = `${M.fz[0][k]},${M.fz[1][k]}`; (byLevel.get(lv) ?? byLevel.set(lv, []).get(lv)!).push(k); }
+  const groups: Group[] = [];
+  for (const list of byLevel.values()) {
+    const start = o / VERT;
+    for (const k of list) if (modes[k] === own) fine(k);
+    const mid = o / VERT;
+    if (C) plainTris(list.filter((k) => modes[k] !== own));
+    for (const k of list) if (modes[k] !== own) fine(k);
+    groups.push({ za: M.fz[0][list[0]], zb: M.fz[1][list[0]], start, mid, end: o / VERT });
   }
   const gl = g.gl;
   const buf = hit?.buf ?? gl.createBuffer()!;
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, out.subarray(0, o), gl.STATIC_DRAW);
-  const res = { key, buf, n: o / 5, nSingle };
+  const res = { key, buf, groups };
   c.set(`${L.id}|${space}`, res);
   return res;
 }
 
 const m3 = (M: DOMMatrix) => [M.a, M.b, 0, M.c, M.d, 0, M.e, M.f, 1];
+/** the mask of a layer's holes at canvas size: white, with them cut out */
+function holeMask(g: RGL, w: number, h: number, cuts: Cut[]): WebGLTexture {
+  const gl = g.gl, { cv, tex: t } = g.hole;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const c = cv.getContext('2d')!;
+  c.globalCompositeOperation = 'source-over';
+  c.fillStyle = '#fff';
+  c.fillRect(0, 0, w, h);
+  cutHoles(c, cuts);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  return t;
+}
+/** a geometry buffer as the vertex shader's attributes */
+function bindVerts(gl: WebGL2RenderingContext, buf: WebGLBuffer) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  ([[2, 0], [2, 2], [1, 4], [1, 5]] as const).forEach(([n, at], i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, VERT * 4, at * 4); });
+}
 
 /**
- * Draw the pair at warp amount e (0..1) and dissolve d (0..1) into ctx; `toPxA` / `toPxB` map each picture's px → ctx
- * pixels (where it sits at its own end). `hidden` = layer ids left out (the editor's eye toggles). Returns false while
- * pixels are still loading.
+ * Draw the pair at progress x (0..1: the opacity keyframes), warp amount e and dissolve d (both 0..1) into ctx; `toPxA` / `toPxB` map each picture's px → ctx
+ * pixels (where it sits at its own end). `hidden` = layer ids left out (the editor's eye toggles). `tint` = a colour per
+ * z-index level to wash it with ([r, g, b, amount], 0..1; the editor's z-index view). Returns false while pixels are
+ * still loading.
  */
-export function drawRigPair(ctx: CanvasRenderingContext2D, P: MorphPair, e: number, d: number, toPxA: DOMMatrix, toPxB: DOMMatrix, hidden?: Set<string>): boolean {
+export function drawRigPair(ctx: CanvasRenderingContext2D, P: MorphPair, x: number, e: number, d: number, toPxA: DOMMatrix, toPxB: DOMMatrix, hidden?: Set<string>, tint?: (level: number) => [number, number, number, number]): boolean {
   const g = rgl(), gl = g.gl;
   const w = ctx.canvas.width, h = ctx.canvas.height;
   if (g.canvas.width !== w || g.canvas.height !== h) { g.canvas.width = w; g.canvas.height = h; }
@@ -1030,19 +1502,9 @@ export function drawRigPair(ctx: CanvasRenderingContext2D, P: MorphPair, e: numb
     gl.uniform1i(u('uTA'), 0);
     gl.uniform1i(u('uTB'), 1);
   };
-  const bind5 = (buf: WebGLBuffer) => {
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
-  };
   let ok = true;
-  for (const L of drawOrder(P, e)) {
-    if (hidden?.has(L.id) || !layerDraws(P, L)) continue;
-    const ta = layerTex(P, L, 0, pixSource(P, L, 0)), tb = layerTex(P, L, 1, pixSource(P, L, 1));
-    if (!ta || !tb) { ok = false; continue; }
-    const gA = layerGeom(g, P, L, 0), gB = layerGeom(g, P, L, 1);
-    if (!gA && !gB) continue;
+  /** draw some of a layer's groups (per picture's geometry) at one level */
+  const slice = (L: RigLayer, op: number, level: number, ta: LayerTex, tb: LayerTex, geos: (Geo | null)[], lists: [Group[], Group[]]) => {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex(g, ta.src, ta.ver));
     gl.activeTexture(gl.TEXTURE1);
@@ -1051,55 +1513,74 @@ export function drawRigPair(ctx: CanvasRenderingContext2D, P: MorphPair, e: numb
     gl.bindTexture(gl.TEXTURE_2D, ta.valid ? tex(g, ta.valid, ta.ver) : g.white);
     gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_2D, tb.valid ? tex(g, tb.valid, tb.ver) : g.white);
-    // an outlined layer is clipped to its outline (where it is now): nothing outside it, whatever the mesh does —
-    // unless it's matted: then its alpha is the edge (the outline only bounds the mesh)
+    // an outlined layer is clipped to its triangles' straight shapes (where they are now): nothing outside its outline,
+    // whatever the flow does — unless it's matted: then its alpha is the edge (the outline only bounds the mesh)
     const M = layerMesh(P, L);
-    const clip = M.outline.length >= 3 && !ta.masked ? M.outline : null;
-    let fan = 0;
+    const clip = M.outline.length >= 3 && !ta.masked && !tb.masked;
+    let nClip = 0;
     if (clip) {
-      const v = new Float32Array((clip.length - 2) * 3 * 5);
+      const v = new Float32Array(M.all.length * VERT);
       let o = 0;
-      const put = (i: number) => { v[o++] = M.posA[i * 2]; v[o++] = M.posA[i * 2 + 1]; v[o++] = M.posB[i * 2]; v[o++] = M.posB[i * 2 + 1]; v[o++] = 0; };
-      for (let k = 1; k < clip.length - 1; k++) { put(clip[0]); put(clip[k]); put(clip[k + 1]); }
+      for (const i of M.all) { v[o++] = M.posA[i * 2]; v[o++] = M.posA[i * 2 + 1]; v[o++] = M.posB[i * 2]; v[o++] = M.posB[i * 2 + 1]; v[o++] = 0; v[o++] = 0; }
       gl.bindBuffer(gl.ARRAY_BUFFER, g.obuf);
       gl.bufferData(gl.ARRAY_BUFFER, v, gl.DYNAMIC_DRAW);
-      fan = o / 5;
+      nClip = M.all.length;
     }
-    /** stencil = the outline's winding (non-zero = inside), then only draw inside it */
+    /** stencil = covered by any of the triangles (folded ones too), then only draw there */
     const stencilClip = () => {
       if (!clip) { gl.disable(gl.STENCIL_TEST); return; }
       gl.enable(gl.STENCIL_TEST);
       gl.clear(gl.STENCIL_BUFFER_BIT);
       gl.colorMask(false, false, false, false);
-      gl.stencilFunc(gl.ALWAYS, 0, 0xff);
-      gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
-      gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
-      bind5(g.obuf);
-      gl.drawArrays(gl.TRIANGLES, 0, fan);
+      gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+      bindVerts(gl, g.obuf);
+      gl.drawArrays(gl.TRIANGLES, 0, nClip);
       gl.colorMask(true, true, true, true);
-      gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+      gl.stencilFunc(gl.EQUAL, 1, 0xff);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    };
+    // the holes, where they are on the canvas now: a mask the layer's pixels are scaled by
+    const at = (i: number): [number, number] => {
+      const a = toPxA.transformPoint(new DOMPoint(M.posA[i * 2], M.posA[i * 2 + 1])), b = toPxB.transformPoint(new DOMPoint(M.posB[i * 2], M.posB[i * 2 + 1]));
+      return [a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e];
+    };
+    const cuts = holeCuts(P, L, M, x, at, (1 - e) * Math.hypot(toPxA.a, toPxA.b) + (e * Math.hypot(toPxB.a, toPxB.b)) / fitBA(P).a);
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, cuts.length ? holeMask(g, w, h, cuts) : g.white);
+    const holed = (p: WebGLProgram) => {
+      gl.uniform1i(gl.getUniformLocation(p, 'uHole'), 8);
+      gl.uniform2f(gl.getUniformLocation(p, 'uPx'), 1 / w, 1 / h);
+      gl.uniform1f(gl.getUniformLocation(p, 'uOp'), op);
+      gl.uniform4fv(gl.getUniformLocation(p, 'uTint'), tint?.(level) ?? [0, 0, 0, 0]);
     };
     // 1. single-picture triangles, under the dissolve
     setup(g.pS);
+    gl.uniform1f(gl.getUniformLocation(g.pS, 'uHoles'), 1);
+    holed(g.pS);
     stencilClip();
-    for (const geo of [gA, gB]) if (geo && geo.nSingle) { bind5(geo.buf); gl.drawArrays(gl.TRIANGLES, 0, geo.nSingle); }
+    geos.forEach((geo, s) => {
+      if (!geo) return;
+      bindVerts(gl, geo.buf);
+      for (const q of lists[s]) if (q.mid > q.start) gl.drawArrays(gl.TRIANGLES, q.start, q.mid - q.start);
+    });
     // 2. the dissolve: each picture's pass into its target (no blending: coverage + validity are written as they are),
     //    then blended
-    if ((gA?.n ?? 0) > (gA?.nSingle ?? 0) || (gB?.n ?? 0) > (gB?.nSingle ?? 0)) {
+    if (lists.some((l) => l.some((q) => q.end > q.mid))) {
       setup(g.pT);
+      gl.uniform1f(gl.getUniformLocation(g.pT, 'uHoles'), 1);
       gl.uniform1i(gl.getUniformLocation(g.pT, 'uVA'), 6);
       gl.uniform1i(gl.getUniformLocation(g.pT, 'uVB'), 7);
       gl.disable(gl.BLEND);
-      ([gA, gB] as const).forEach((geo, s) => {
+      geos.forEach((geo, s) => {
         gl.bindFramebuffer(gl.FRAMEBUFFER, F.fb[s]);
         gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
         gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
-        if (!geo || geo.n <= geo.nSingle) return;
+        if (!geo || !lists[s].some((q) => q.end > q.mid)) return;
         stencilClip();
         gl.uniform1i(gl.getUniformLocation(g.pT, 'uSrc'), s);
-        bind5(geo.buf);
-        gl.drawArrays(gl.TRIANGLES, geo.nSingle, geo.n - geo.nSingle);
+        bindVerts(gl, geo.buf);
+        for (const q of lists[s]) if (q.end > q.mid) gl.drawArrays(gl.TRIANGLES, q.mid, q.end - q.mid);
       });
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.STENCIL_TEST);
@@ -1111,12 +1592,32 @@ export function drawRigPair(ctx: CanvasRenderingContext2D, P: MorphPair, e: numb
         gl.uniform1i(gl.getUniformLocation(g.pC, k), 2 + i);
       });
       gl.uniform1f(gl.getUniformLocation(g.pC, 'uD'), d);
-      gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+      holed(g.pC);
+      gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2); gl.disableVertexAttribArray(3);
       gl.bindBuffer(gl.ARRAY_BUFFER, g.quad);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
-  }
+  };
+  const slices: { level: number; rank: number; draw: () => void }[] = [];
+  drawOrder(P, e).forEach((L, rank) => {
+    const op = opacityAt(P, L.op, x);
+    if (hidden?.has(L.id) || !layerDraws(P, L) || op <= 0) return;
+    const ta = layerTex(P, L, 0, pixSource(P, L, 0)), tb = layerTex(P, L, 1, pixSource(P, L, 1));
+    if (!ta || !tb) { ok = false; return; }
+    const geos = [layerGeom(g, P, L, 0), layerGeom(g, P, L, 1)];
+    // each triangle's level now: between its level in A and in B
+    const now = (q: Group) => q.za + (q.zb - q.za) * e;
+    const levels = new Map<number, [Group[], Group[]]>();
+    geos.forEach((geo, s) => {
+      for (const q of [...(geo?.groups ?? [])].sort((p, r) => now(p) - now(r))) {
+        const lv = Math.round(now(q));
+        (levels.get(lv) ?? levels.set(lv, [[], []]).get(lv)!)[s].push(q);
+      }
+    });
+    for (const [level, lists] of levels) slices.push({ level, rank, draw: () => slice(L, op, level, ta, tb, geos, lists) });
+  });
+  for (const s of slices.sort((p, q) => p.level - q.level || p.rank - q.rank)) s.draw();
   gl.disable(gl.STENCIL_TEST);
   gl.activeTexture(gl.TEXTURE0);
   ctx.save();
@@ -1136,13 +1637,10 @@ export function warpLayer(P: MorphPair, L: RigLayer): RigLayer {
   return R.layers[0];
 }
 
-/**
- * A picture of side `from` (its px, any canvas / image of that size) carried into side `to` through layer L's warp
- * (warpLayer): a canvas of `to`'s size, transparent where the mesh doesn't reach. Straight from the GPU, premultiplied.
- */
-export function warpInto(P: MorphPair, L: RigLayer, to: Side, src: HTMLCanvasElement | HTMLImageElement, ver: number): HTMLCanvasElement {
-  const K = warpLayer(P, L), from: Side = to === 0 ? 1 : 0;
-  const g = rgl(), gl = g.gl, { w, h } = P.pics[to];
+/** into the GL canvas (w × h): picture `from` (`src`) carried through the mesh of layer K to where it is at morph amount
+ * e, A / B px placed by MA / MB */
+function carry(P: MorphPair, K: RigLayer, from: Side, e: number, src: HTMLCanvasElement | HTMLImageElement, ver: number, w: number, h: number, MA: number[], MB: number[]): HTMLCanvasElement {
+  const g = rgl(), gl = g.gl;
   if (g.canvas.width !== w || g.canvas.height !== h) { g.canvas.width = w; g.canvas.height = h; }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, w, h);
@@ -1152,38 +1650,53 @@ export function warpInto(P: MorphPair, L: RigLayer, to: Side, src: HTMLCanvasEle
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.useProgram(g.pW);
   const u = (k: string) => gl.getUniformLocation(g.pW, k);
-  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   gl.uniform2f(u('uRes'), w, h);
   gl.uniform2f(u('uSA'), P.pics[0].w, P.pics[0].h);
   gl.uniform2f(u('uSB'), P.pics[1].w, P.pics[1].h);
-  gl.uniform1f(u('uE'), to);
-  gl.uniformMatrix3fv(u('uMA'), false, I);
-  gl.uniformMatrix3fv(u('uMB'), false, I);
+  gl.uniform1f(u('uE'), e);
+  gl.uniformMatrix3fv(u('uMA'), false, MA);
+  gl.uniformMatrix3fv(u('uMB'), false, MB);
   gl.uniform1i(u('uTA'), 0);
   gl.uniform1i(u('uSrc'), from);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, tex(g, src, ver));
-  // both pictures' geometry (each holds the triangles its texture mode gives it): the target's first, the source's over it
-  for (const s of [to, from] as Side[]) {
-    const geo = layerGeom(g, P, K, s);
-    if (!geo) continue;
-    gl.bindBuffer(gl.ARRAY_BUFFER, geo.buf);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
-    gl.drawArrays(gl.TRIANGLES, 0, geo.n);
+  // both pictures' geometry (each holds the triangles its texture mode gives it): back → front as stacked at e, on one
+  // level the other picture's first, the source's over it
+  const parts = ([(1 - from) as Side, from]).flatMap((s, i) => { const geo = layerGeom(g, P, K, s); return (geo?.groups ?? []).map((q) => ({ geo: geo!, q, i, z: q.za + (q.zb - q.za) * e })); });
+  for (const { geo, q } of parts.sort((a, b) => a.z - b.z || a.i - b.i)) {
+    bindVerts(gl, geo.buf);
+    gl.drawArrays(gl.TRIANGLES, q.start, q.end - q.start); // holes stay open: this program's uHoles is never set
   }
   gl.enable(gl.BLEND);
+  return g.canvas;
+}
+
+/**
+ * A picture of side `from` (its px, any canvas / image of that size) carried into side `to` through layer L's warp
+ * (warpLayer): a canvas of `to`'s size, transparent where the mesh doesn't reach. Straight from the GPU, premultiplied.
+ */
+export function warpInto(P: MorphPair, L: RigLayer, to: Side, src: HTMLCanvasElement | HTMLImageElement, ver: number): HTMLCanvasElement {
+  const { w, h } = P.pics[to], I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const out = document.createElement('canvas');
   out.width = w; out.height = h;
-  out.getContext('2d')!.drawImage(g.canvas, 0, 0);
+  out.getContext('2d')!.drawImage(carry(P, warpLayer(P, L), (1 - to) as Side, to, src, ver, w, h, I, I), 0, 0);
   return out;
+}
+
+/** the same, drawn onto ctx where it is at morph amount e (`toPxA` / `toPxB` as drawRigPair): the editor's overlays of a
+ * picture, laid over its preview */
+export function warpOver(ctx: CanvasRenderingContext2D, P: MorphPair, L: RigLayer, from: Side, e: number, src: HTMLCanvasElement, ver: number, toPxA: DOMMatrix, toPxB: DOMMatrix) {
+  const c = carry(P, warpLayer(P, L), from, e, src, ver, ctx.canvas.width, ctx.canvas.height, m3(toPxA), m3(toPxB));
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(c, 0, 0);
+  ctx.restore();
 }
 
 /** a transition's in-between at progress x (0..1) with its settings; false while something is still loading */
 export function drawMorph(ctx: CanvasRenderingContext2D, P: MorphPair, x: number, tp: Record<string, unknown>, toPxA: DOMMatrix, toPxB: DOMMatrix): boolean {
   const { e, d } = morphAmounts(x, tp);
-  try { return drawRigPair(ctx, P, e, d, toPxA, toPxB); } catch (err) { console.error('[mvgen] morph failed', err); return true; }
+  try { return drawRigPair(ctx, P, x, e, d, toPxA, toPxB); } catch (err) { console.error('[mvgen] morph failed', err); return true; }
 }
 
 /** render preloader: the meshes, pictures, flows and layer pixels these morphs need, loaded before the first frame */

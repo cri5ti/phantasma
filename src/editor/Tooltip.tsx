@@ -167,6 +167,8 @@ export const TooltipHost: React.FC = () => {
     if (!s || !ref.current) return setPos(null);
     const r = s.el.getBoundingClientRect(), t = ref.current.getBoundingClientRect();
     const W = window.innerWidth, H = window.innerHeight, gap = 7;
+    // in a vertical tool rail (data-tips="right"): beside the element
+    if (s.el.closest('[data-tips="right"]')) return setPos({ left: Math.min(W - t.width - 4, r.right + gap), top: Math.max(4, Math.min(H - t.height - 4, r.top + r.height / 2 - t.height / 2)) });
     // big areas (lanes, rulers, canvases): next to the pointer; controls: centred under (or over) the element
     const big = r.width > 280 || r.height > 120;
     const ax = big ? s.x : r.left + r.width / 2;

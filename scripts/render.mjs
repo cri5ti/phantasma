@@ -37,11 +37,21 @@ const media = JSON.parse(fs.readFileSync(path.join(dir, WORK, 'media.json'), 'ut
     const f = m.flow;
     if (!f) return false;
     const off = typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0;
-    const sp = typeof l.params.speed === 'number' ? Math.max(0.05, l.params.speed) : 1;
+    const sp = typeof l.params.speed === 'number' ? Math.max(0, l.params.speed) : 1;
     const need = (l.end - l.start) * sp;
-    const to = l.params.loop !== false && need > m.duration - off + 1e-3 ? m.duration : Math.min(m.duration, off + need);
+    let from = off;
+    let to = l.params.loop !== false && need > m.duration - off + 1e-3 ? m.duration : Math.min(m.duration, off + need);
+    if (l.params.remap === true) {
+      // time remap: the span of its keys (roughly core flowWindow: easing overshoot isn't counted here)
+      const vs = (l.params.time?.$k ?? []).map((k) => Number(k.v)).filter(Number.isFinite);
+      if (vs.length) {
+        const lo = Math.min(...vs), hi = Math.max(...vs), loops = l.params.loop !== false && hi > m.duration + 1e-3;
+        from = Math.max(0, Math.min(m.duration, loops ? Math.min(off, lo) : lo));
+        to = loops ? m.duration : Math.max(0, Math.min(m.duration, hi));
+      }
+    }
     const tol = 1 / Math.max(1, m.fps || 30);
-    return (f.from ?? 0) <= off + tol && (f.to ?? m.duration) >= to - tol;
+    return (f.from ?? 0) <= from + tol && (f.to ?? m.duration) >= to - tol;
   };
   const noFlow = [...project.layers, ...(project.comps ?? []).flatMap((c) => c.layers)].filter((l) => l.enabled && l.params?.flow === true && l.media && byId.has(l.media) && !covers(l, byId.get(l.media)));
   if (noFlow.length) console.warn(`warning: optical flow is on but not computed (or not for the part used) for ${[...new Set(noFlow.map((l) => l.media))].join(', ')} — rendering the original frames`);

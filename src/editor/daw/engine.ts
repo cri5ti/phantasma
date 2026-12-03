@@ -2,52 +2,14 @@
 // one mixer strip per track — blocks → fx chain → fader → pan → mute → meter → master — and block playback
 // scheduled on the AudioContext clock. It plays whatever session it was last given: call sync() after every change
 // (mixer and fx params update live; a track whose blocks changed is re-scheduled from the playhead).
-import { audible, type Envelope } from '../../core/daw';
+import { audible } from '../../core/daw';
+import { tracked } from '../../core/loading';
 import type { DawBlock, DawSession, DawTrack } from '../../core/types';
+import { peaksOf } from './background';
 import { createFx, dbToGain, fxShape, type FxInst } from './effects';
+import type { Peaks } from './peaks';
 
 const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
-
-/** min/max pairs per bucket of `spp` samples (mono: the mean of the channels), finest first */
-export interface Peaks { sr: number; duration: number; levels: { spp: number; data: Float32Array }[]; env: Envelope }
-
-const BASE_SPP = 64;
-
-function computePeaks(buf: AudioBuffer): Peaks {
-  const ch = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i));
-  const n = buf.length, nc = ch.length;
-  const nb = Math.ceil(n / BASE_SPP);
-  const d0 = new Float32Array(nb * 2);
-  const hop = Math.round(buf.sampleRate / 100);
-  const rms = new Float32Array(Math.floor(n / hop));
-  let acc = 0, ai = 0, ac = 0;
-  for (let b = 0; b < nb; b++) {
-    let lo = 1, hi = -1;
-    const end = Math.min(n, (b + 1) * BASE_SPP);
-    for (let i = b * BASE_SPP; i < end; i++) {
-      let v = ch[0][i];
-      for (let c = 1; c < nc; c++) v += ch[c][i];
-      v /= nc;
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
-      acc += v * v;
-      if (++ac === hop) { if (ai < rms.length) rms[ai++] = Math.sqrt(acc / hop); acc = 0; ac = 0; }
-    }
-    d0[b * 2] = lo; d0[b * 2 + 1] = hi;
-  }
-  const levels = [{ spp: BASE_SPP, data: d0 }];
-  while (levels[levels.length - 1].data.length / 2 > 512) {
-    const prev = levels[levels.length - 1].data, m = Math.ceil(prev.length / 2 / 4);
-    const d = new Float32Array(m * 2);
-    for (let i = 0; i < m; i++) {
-      let lo = 1, hi = -1;
-      for (let j = i * 4; j < Math.min(prev.length / 2, i * 4 + 4); j++) { lo = Math.min(lo, prev[j * 2]); hi = Math.max(hi, prev[j * 2 + 1]); }
-      d[i * 2] = lo; d[i * 2 + 1] = hi;
-    }
-    levels.push({ spp: levels[levels.length - 1].spp * 4, data: d });
-  }
-  return { sr: buf.sampleRate, duration: buf.duration, levels, env: { hop: hop / buf.sampleRate, rms } };
-}
 
 interface Voice { src: AudioBufferSourceNode; g: GainNode }
 
@@ -150,7 +112,7 @@ class Engine {
           const r = await fetch(enc(src));
           if (!r.ok) throw new Error(`${r.status} ${src}`);
           const buf = await this.ctx.decodeAudioData(await r.arrayBuffer());
-          this.peaks.set(src, computePeaks(buf));
+          this.peaks.set(src, await peaksOf(buf));
           this.buffers.set(src, buf);
           this.status.set(src, 'ready');
           return buf;
@@ -173,7 +135,7 @@ class Engine {
         return buf;
       });
     this.pending.set(src, p);
-    return p;
+    return tracked('stems', p);
   }
 
   private pump() {

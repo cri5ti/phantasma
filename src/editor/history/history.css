@@ -53,3 +53,4 @@
 .hist-gr .prof { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* inside the lyrics drawer, the drawer is the frame */
 .hist-in-lx .hist { background: none; }
+.main-tag { display: inline-block; margin: 0 5px; padding: 0 5px; border-radius: 8px; background: #ffc14d; color: #111; font-size: 10px; font-weight: 700; text-transform: uppercase; }

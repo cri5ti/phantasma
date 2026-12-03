@@ -7,9 +7,10 @@
 // overlap on a track is a transition (the incoming clip's fade-in crossfades). Array order breaks ties.
 //
 // Time inside a composition is local (0..duration). A comp clip at `start` with in-point `offset` shows the comp at
-// local time t - start + offset; audio and beat sources inside it follow the *song* (what you hear at that moment), so
+// local time t - start + offset (or what its time remap says, core/remap.ts); audio and beat sources inside it follow the *song* (what you hear at that moment), so
 // a comp reacts to whatever part of the song it is placed over. Editing a comp on its own lines its 0 up with its
 // audition point (`auditionOf`).
+import { isRemapped, remapSlowest, remapSpan, sourceTime } from './remap';
 import type { Comp, Layer, Lyrics, MediaItem, Project, Track } from './types';
 
 export type Container = Project | Comp;
@@ -183,6 +184,8 @@ export const canNest = (p: Project, parent: string | null, child: string) => !pa
 
 export const compOffset = (l: Layer) => (typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0);
 export const compLoops = (l: Layer) => l.params.loop === true;
+/** the comp second a comp clip shows at its start */
+const compStartsAt = (l: Layer, c: Comp) => (isRemapped(l) ? sourceTime(l, l.start, c.duration) : compOffset(l));
 
 /** song time a comp's local 0 lines up with when it's edited on its own: set by hand, else its first placement */
 export function auditionOf(p: Project, id: string, depth = 0): number {
@@ -190,19 +193,20 @@ export function auditionOf(p: Project, id: string, depth = 0): number {
   if (!c || depth > 8) return 0;
   if (typeof c.audition === 'number') return c.audition;
   const main = p.layers.filter((l) => l.kind === 'comp' && l.comp === id).sort((a, b) => a.start - b.start)[0];
-  if (main) return Math.max(0, main.start - compOffset(main));
+  if (main) return Math.max(0, main.start - compStartsAt(main, c));
   for (const o of p.comps ?? []) {
     const l = o.layers.filter((x) => x.kind === 'comp' && x.comp === id).sort((a, b) => a.start - b.start)[0];
-    if (l) return Math.max(0, auditionOf(p, o.id, depth + 1) + l.start - compOffset(l));
+    if (l) return Math.max(0, auditionOf(p, o.id, depth + 1) + l.start - compStartsAt(l, c));
   }
   return 0;
 }
 
 /**
  * Seconds of source a clip can show from its in-point (video at its speed, comp at its duration); null when it has
- * no fixed length (generators, images, unknown media).
+ * no fixed length (generators, images, unknown media, time-remapped clips).
  */
 export function sourceLen(l: Layer, p: Project, media: MediaItem[]): number | null {
+  if (isRemapped(l)) return null;
   const off = typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0;
   if (l.kind === 'comp') {
     const c = p.comps?.find((x) => x.id === l.comp);
@@ -211,7 +215,8 @@ export function sourceLen(l: Layer, p: Project, media: MediaItem[]): number | nu
   if (l.kind !== 'video' || !l.media) return null;
   const it = media.find((m) => m.id === l.media);
   if (!it || !(it.duration > 0)) return null;
-  const sp = typeof l.params.speed === 'number' ? Math.max(0.05, l.params.speed) : 1;
+  const sp = typeof l.params.speed === 'number' ? Math.max(0, l.params.speed) : 1;
+  if (sp <= 0) return null; // frozen: one frame, any length
   return Math.max(0.05, (it.duration - off) / sp);
 }
 
@@ -233,6 +238,7 @@ export function shiftLyrics(l: Lyrics | undefined, dt: number): Lyrics | undefin
   let s = m.get(k);
   if (!s) {
     s = { ...l, lines: l.lines.map((x) => ({ ...x, words: x.words.map((w) => ({ ...w, t: w.t - dt, e: w.e - dt })) })) };
+    if (m.size >= 200) m.clear(); // a time-remapped comp asks for a new shift every frame
     m.set(k, s);
   }
   return s;
@@ -244,10 +250,17 @@ export function shiftLyrics(l: Lyrics | undefined, dt: number): Lyrics | undefin
 /** seconds kept around the used range, so small trims don't need a recompute */
 export const FLOW_HANDLE = 0.5;
 
-/** source seconds [from, to] a video clip shows (in-point, speed, length; looping = the rest of the clip) */
+/** source seconds [from, to] a video clip shows (in-point, speed, length — or its time remap; looping = the rest of the clip) */
 export function flowWindow(l: Layer, item: MediaItem): { from: number; to: number } {
   const off = typeof l.params.offset === 'number' ? Math.max(0, l.params.offset) : 0;
-  const sp = typeof l.params.speed === 'number' ? Math.max(0.05, l.params.speed) : 1;
+  if (isRemapped(l)) {
+    const [lo, hi] = remapSpan(l);
+    const dur = item.duration > 0 ? item.duration : Math.max(off, hi);
+    const within = (v: number) => Math.min(dur, Math.max(0, v));
+    if (l.params.loop !== false && hi > dur + 1e-3) return { from: within(Math.min(off, lo)), to: dur };
+    return { from: within(lo), to: within(hi) };
+  }
+  const sp = typeof l.params.speed === 'number' ? Math.max(0, l.params.speed) : 1;
   const dur = item.duration > 0 ? item.duration : off + (l.end - l.start) * sp;
   const need = (l.end - l.start) * sp;
   const loops = l.params.loop !== false && need > dur - off + 1e-3;
@@ -270,6 +283,19 @@ export function flowRange(p: Project, item: MediaItem, also?: Layer): { from: nu
   const from = Math.max(0, Math.min(...ws.map((w) => w.from)) - FLOW_HANDLE);
   const to = Math.min(item.duration || Infinity, Math.max(...ws.map((w) => w.to)) + FLOW_HANDLE);
   return { from: +from.toFixed(3), to: +to.toFixed(3) };
+}
+
+/**
+ * How much the time remaps around a composition slow its clips down (the slowest of the places it's used in; 1 = not
+ * at all) — footage inside a comp that a remapped clip slows needs that many more in-between frames.
+ */
+export function nestRate(p: Project, compId: string | null, depth = 0): number {
+  if (!compId || depth > 8) return 1;
+  const rates = compUses(p, compId).map((u) => {
+    const own = isRemapped(u.layer) ? remapSlowest(u.layer, p.fps) || 1 : 1;
+    return own * nestRate(p, isMain(u.in) ? null : u.in.id, depth + 1);
+  });
+  return rates.length ? Math.min(...rates) : 1;
 }
 
 // ---- ripple editing ------------------------------------------------------------------------------------------

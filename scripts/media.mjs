@@ -45,7 +45,7 @@ let flowIdx = {};
 try { flowIdx = JSON.parse(fs.readFileSync(path.join(work, 'flow', 'index.json'), 'utf8')); } catch { /* none */ }
 for (const m of media) {
   const f = flowIdx[m.id];
-  if (f && f.src === m.src && fs.existsSync(path.join(dir, f.file))) m.flow = { factor: f.factor, src: f.file, proxy: fs.existsSync(path.join(dir, f.proxy)) ? f.proxy : undefined, from: f.from ?? 0, to: f.to ?? m.duration };
+  if (f && f.src === m.src && fs.existsSync(path.join(dir, f.file))) m.flow = { factor: f.factor, src: f.file, proxy: fs.existsSync(path.join(dir, f.proxy)) ? f.proxy : undefined, from: f.from ?? 0, to: f.to ?? m.duration, params: f.params };
 }
 fs.writeFileSync(path.join(work, 'media.json'), JSON.stringify({ media }, null, 2));
 console.log(`wrote ${WORK}/media.json (${media.length} items)`);

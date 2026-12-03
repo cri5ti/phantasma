@@ -13,6 +13,7 @@ import { engine } from './engine';
 import { FxRack } from './Fx';
 import { Knob, fmtValue } from './Knob';
 import { tip } from '../Tooltip';
+import { useZoomTarget } from '../viewZoom';
 import { alignBest, lyricsTools } from '../lyricsActions';
 import { detachLyrics, followLyrics, transcribeTrack } from './lyrics';
 import { toggleHistory } from '../history/HistoryPanel';
@@ -132,7 +133,6 @@ const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
       </label>
       <button className="dw-tb" onClick={(e) => addTrackMenu(e.clientX, e.clientY, files)} {...tip('Add a track', 'From an audio file in stems/ or the project folder')}><L.Plus /> Track</button>
       <button className="dw-tb" onClick={() => toggleHistory('daw')} {...tip('History', 'Snapshots of the DAW session (save stable versions, fork, compare) and every action of this session', 'H')}><L.History /></button>
-      <button className="dw-tb" onClick={() => dw.set({ help: !dw.get().help })} {...tip('Keyboard shortcuts')}><L.Keyboard /></button>
     </div>
   );
 };
@@ -367,7 +367,7 @@ const LyricsBox: React.FC<{ t: DawTrack }> = ({ t }) => {
   const played = projected?.lines.reduce((a, l) => a + l.words.length, 0) ?? 0;
   const timed = projected?.lines.length ?? 0;
   const go = (f: () => Promise<unknown>) => () => void f().catch((e) => store.set({ busy: `⚠ ${e?.message ?? e}` }));
-  const text = hasSheet ? 'the lyric sheet' : briefText ? 'the lyrics in the storyboard brief' : 'nothing yet — Whisper’s own words';
+  const text = hasSheet ? 'the lyric sheet' : briefText ? 'the lyrics saved with the project' : 'nothing yet — Whisper’s own words';
   return (
     <div className="dw-lyr">
       {following ? (
@@ -396,22 +396,10 @@ const transcriptOf = () => fetch('/api/lyrics/transcript').then((r) => (r.ok ? r
 
 // ---- keys -----------------------------------------------------------------------------------------------
 
-const KEYS: [string, string][] = [
-  ['Space', 'play / pause'], ['Enter', 'to the start (or the range start)'], ['← / →', 'playhead one beat (Shift: a bar)'],
-  ['click lane', 'playhead'], ['drag lane', 'select a range (snaps) across tracks'], ['click / Shift-click block', 'select'],
-  ['drag block', 'move (to another track too); drop overwrites'], ['drag block edges', 'trim'], ['drag top corners', 'fade in / out'],
-  ['double-click block', 'split there'], ['S', 'split selection / range at the playhead / range edges'], ['Delete', 'delete blocks / cut the range out'],
-  ['⌘C / ⌘X / ⌘V', 'copy / cut / paste at the playhead (focused track)'], ['⌘D', 'duplicate after itself'], ['⌘A', 'select all'],
-  ['V / C / B', 'select / split / sweep tool'], ['sweep: drag →  / ←', 'insert time / remove the time before the point, every track (Shift: one track)'],
-  ['L', 'loop on / off'], ['I / O', 'loop start / end at the playhead'], ['ruler top strip', 'drag: set the loop · drag it or its ends · double-click: on/off'],
-  ['select blocks / range', 'the loop follows the selection'], ['Alt+Shift + drag', 'waveform scale (all tracks)'], ['G', 'snap on/off — Alt while dragging: free'], ['+ / −, ⌘ wheel', 'zoom'], ['Shift+Z', 'fit the song'],
-  ['Alt + wheel', 'track height'], ['M / Shift+M', 'mute / solo the focused track'], ['⌘Z / ⇧⌘Z', 'undo / redo'], ['H', 'history: snapshots + every action'],
-];
-
 function useKeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (store.state.mode !== 'daw') return;
+      if (store.state.mode !== 'daw' || (window as any).__mvModalKeys) return;
       const el = e.target as HTMLInputElement;
       // text fields keep their keys; sliders and checkboxes don't (Space still plays after touching a fader)
       if ((el.tagName === 'INPUT' && !['range', 'checkbox', 'button'].includes(el.type)) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return;
@@ -434,7 +422,7 @@ function useKeys() {
       else if (k === 'enter' || k === 'home') engine.seek(u.range?.a ?? 0);
       else if (k === 's') splitSmart();
       else if (k === 'delete' || k === 'backspace') deleteSelection();
-      else if (k === 'escape') dw.set({ sel: [], range: null, help: false });
+      else if (k === 'escape') dw.set({ sel: [], range: null });
       else if (k === 'v') dw.set({ tool: 'select' });
       else if (k === 'c') dw.set({ tool: 'split' });
       else if (k === 'b') dw.set({ tool: 'sweep' });
@@ -464,8 +452,9 @@ function useKeys() {
 
 export const DawScreen: React.FC = () => {
   useKeys();
+  useZoomTarget(true, { label: 'arrangement', zoomIn: () => zoomAt(1.5, viewWidth() / 2), zoomOut: () => zoomAt(1 / 1.5, viewWidth() / 2), fit: () => zoomFit(viewWidth()) });
+  const sideOff = useStore((s) => s.sideOff);
   const daw = useStore((s) => s.project.daw);
-  const help = useDw((s) => s.help);
   const [files, setFiles] = useState<DawFiles | null>(null);
   const [sideW, setSideW] = usePersistedSize('daw-side', () => 340);
   useEffect(() => {
@@ -502,7 +491,7 @@ export const DawScreen: React.FC = () => {
   }, [daw, ev]);
   const empty = !daw?.tracks.length;
   return (
-    <div className="dawscreen" style={{ '--dw-side': `${sideW}px` } as React.CSSProperties}>
+    <div className={`dawscreen ${sideOff ? 'no-side' : ''}`} style={{ '--dw-side': `${sideW}px` } as React.CSSProperties}>
       <Header files={files} />
       {empty ? (
         <div className="dw-empty">
@@ -522,16 +511,10 @@ export const DawScreen: React.FC = () => {
         <div className="dw-body">
           <Heads />
           <Arrange />
-          <Splitter dir="x" size={sideW} min={260} max={() => Math.max(300, window.innerWidth - 700)} sign={-1} onSize={setSideW} />
-          <Side />
+          {sideOff ? null : <><Splitter dir="x" size={sideW} min={260} max={() => Math.max(300, window.innerWidth - 700)} sign={-1} onSize={setSideW} />
+          <Side /></>}
         </div>
       )}
-      {help ? (
-        <div className="dw-help" onClick={() => dw.set({ help: false })}>
-          <h4>DAW shortcuts</h4>
-          {KEYS.map(([k, v]) => <div key={k}><kbd>{k}</kbd><span>{v}</span></div>)}
-        </div>
-      ) : null}
       <MenuHost />
     </div>
   );

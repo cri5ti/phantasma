@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const MAX = 8;
 // don't start a pan from things you click
-const INTERACTIVE = 'button, input, select, textarea, a, .sb-caption, .peek';
+const INTERACTIVE = 'button, input, select, textarea, a, .peek';
 
 export function useZoomPan() {
   const viewRef = useRef<HTMLDivElement>(null);   // clipping viewport (its box = the unzoomed picture area)
@@ -127,5 +127,11 @@ export function useZoomPan() {
     };
   }, [apply, zoomAt]);
 
-  return { viewRef, zoomRef, zoom, reset };
+  /** zoom by a factor about the middle of the viewport (the View menu) */
+  const zoomBy = useCallback((f: number) => {
+    const r = viewRef.current?.getBoundingClientRect();
+    if (r) zoomAt(st.current.z * f, r.left + r.width / 2, r.top + r.height / 2);
+  }, [zoomAt]);
+
+  return { viewRef, zoomRef, zoom, reset, zoomBy };
 }

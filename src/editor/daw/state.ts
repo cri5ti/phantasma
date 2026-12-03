@@ -40,7 +40,6 @@ export interface DawUI {
   /** inspector: which fx card is open, which EQ band is picked */
   fxOpen: string | null;
   band: number;
-  help: boolean;
 }
 
 const LS = 'mv.daw.';
@@ -50,7 +49,7 @@ const PERSIST: (keyof DawUI)[] = ['pps', 'trackH', 'grid', 'snap', 'detect', 'wa
 let ui: DawUI = {
   pps: load('pps', 8), scroll: 0, scrollY: 0, trackH: load('trackH', 72), sel: [], range: null, track: null,
   grid: load('grid', 'auto'), snap: load('snap', true), tool: 'select', detect: { ...DETECT_DEFAULTS, ...load('detect', {}) },
-  fxOpen: null, band: 1, help: false, waveZoom: load('waveZoom', 1), loop: null, looping: load('looping', false), sweep: null,
+  fxOpen: null, band: 1, waveZoom: load('waveZoom', 1), loop: null, looping: load('looping', false), sweep: null,
 };
 const subs = new Set<() => void>();
 export const dw = {

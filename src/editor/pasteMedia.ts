@@ -1,8 +1,12 @@
-// Paste a picture / video from the OS clipboard as new footage: written into a media folder (the folder the full
-// Media view is showing, else the first media folder), scanned, selected, and put in "place footage" mode — the same
-// as double-clicking it in the Media panel (click on a track to place it, Esc cancels).
+// Pictures / videos from outside (OS clipboard, files dragged into the window) become new footage: written into a media
+// folder (the folder the full Media view is showing, else the first media folder) and scanned. Dropped on the timeline
+// or pasted while it shows, they also become clips right there; pasted elsewhere, the first one is put in "place
+// footage" mode — the same as double-clicking it in the Media panel (click on a track to place it, Esc cancels).
+import { newMediaLayer } from '../core/project';
+import type { Layer, MediaItem } from '../core/types';
 import { store } from './store';
 import { scanFootage, task } from './storyActions';
+import { placeClips, replaceSource, srcSpan } from './tracks';
 
 /** the folder the full Media view is filtered to (set by MediaPanel) — pasted files land there */
 export const pasteTarget = { dir: null as string | null };
@@ -38,11 +42,10 @@ async function asStorable(f: File, i: number): Promise<{ blob: Blob; name: strin
   return { blob, name: `${stem}.png` };
 }
 
-/** Write the files into a media folder, rescan, select the first and start placing it on the timeline. */
-export async function pasteMediaFiles(files: File[]) {
-  if (!files.length) return;
+/** Write the files into a media folder and rescan; their media items, or null when it failed (shown in the status bar). */
+async function importMediaFiles(files: File[]): Promise<MediaItem[] | null> {
   const paths: string[] = [];
-  const ok = await task(`Adding ${files.length} pasted file(s) to the media…`, async () => {
+  const ok = await task(`Adding ${files.length} file(s) to the media…`, async () => {
     for (const [i, f] of files.entries()) {
       const { blob, name } = await asStorable(f, i);
       const q = new URLSearchParams({ name });
@@ -54,10 +57,76 @@ export async function pasteMediaFiles(files: File[]) {
     }
     return true;
   });
-  if (!ok) return;
+  if (!ok) return null;
+  const found = () => paths.map((p) => store.state.media.find((m) => m.src === p));
   await scanFootage();
-  const first = store.state.media.find((m) => m.src === paths[0]);
-  if (!first) { store.set({ busy: `⚠ ${paths[0]} was written but the media scan didn't pick it up` }); return; }
-  const mode = store.state.mode;
-  store.set({ mediaSel: first.id, placing: { kind: 'media', id: first.id }, mode: mode === 'story' ? 'story' : 'edit' });
+  // a scan that was already running may have listed the folders before these files landed: once more
+  if (found().some((m) => !m)) await scanFootage();
+  const items = found();
+  const lost = paths.filter((_, i) => !items[i]);
+  if (lost.length) store.set({ busy: `⚠ ${lost.join(', ')} written but the media scan didn't pick it up` });
+  const got = items.filter((m): m is MediaItem => !!m);
+  return got.length ? got : null;
+}
+
+/** Add the files to the media, select the first and start placing it on the timeline. */
+export async function pasteMediaFiles(files: File[]) {
+  if (!files.length) return;
+  const first = (await importMediaFiles(files))?.[0];
+  if (!first) return;
+  store.set({ mediaSel: first.id, placing: { kind: 'media', id: first.id }, mode: 'edit' });
+}
+
+/** where on the timeline: time, optionally a track / a new track (else as placeClips picks), or a clip to re-source */
+export interface DropSpot { t: number; track?: string; newTrackAt?: number; replace?: string }
+
+/**
+ * Add the files to the media and put them on the timeline in one go: end to end from `at.t` on one track, in the
+ * composition that was open when they arrived. With `at.replace`, the first one becomes that clip's source instead.
+ */
+export async function addFilesToTimeline(files: File[], at: DropSpot) {
+  if (!files.length) return;
+  const comp = store.state.comp;
+  const items = await importMediaFiles(files);
+  if (!items) return;
+  store.set({ mediaSel: items[0].id });
+  if (at.replace && store.state.comp === comp && replaceSource(at.replace, { kind: 'media', id: items[0].id })) {
+    store.set({ sel: { layerId: at.replace } });
+    return;
+  }
+  // videos run their own length; pictures added together share the time one alone would fill (at least 1 s each)
+  const pictures = items.filter((m) => m.kind === 'image');
+  const [p0, p1] = pictures.length ? srcSpan({ kind: 'media', id: pictures[0].id }, at.t, comp) : [0, 0];
+  const share = pictures.length > 1 ? Math.max(1, (p1 - p0) / pictures.length) : p1 - p0;
+  let t = at.t;
+  const clips: Layer[] = items.map((m) => {
+    const a = t;
+    t = +(m.kind === 'image' ? a + share : srcSpan({ kind: 'media', id: m.id }, a, comp)[1]).toFixed(4);
+    return newMediaLayer(m, a, t);
+  });
+  placeClips(clips, at, comp);
+}
+
+// ---- files dragged in from outside --------------------------------------------------------------------------------
+
+// dragging a picture shown by the editor itself also offers "Files": only drags that began elsewhere count
+let ownDrag = false;
+window.addEventListener('dragstart', () => { ownDrag = true; }, true);
+const outside = () => { ownDrag = false; };
+window.addEventListener('dragend', outside, true);
+window.addEventListener('mousedown', outside, true); // in case a dragend got lost
+window.addEventListener('drop', outside); // bubbling: after the drop handlers have looked
+
+export const isFileDrag = (dt: DataTransfer) => !ownDrag && dt.types.includes('Files');
+
+/** a file dropped where nothing takes it must not make the browser leave the editor to show it */
+export function guardFileDrops() {
+  const stray = (e: DragEvent) => {
+    if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
+    if ((e.target as HTMLElement | null)?.closest?.('textarea, input, [contenteditable="true"]')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'none';
+  };
+  window.addEventListener('dragover', stray);
+  window.addEventListener('drop', stray);
 }

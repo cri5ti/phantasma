@@ -99,6 +99,35 @@ export function useSize(ref: React.RefObject<HTMLElement | null>) {
   return size;
 }
 
+/**
+ * Cmd / Ctrl + scroll scrubs: the first step of a wheel handler, true when the event was that (`by` gets the distance in
+ * px, right / down = forward). A trackpad pinch arrives with ctrlKey too, so Ctrl counts only while the key itself is
+ * down. The glide of a swipe that outlasts the key is swallowed rather than panning.
+ */
+export function useWheelScrub(by: (px: number) => void) {
+  const ctrl = useRef(false);
+  const last = useRef(-Infinity);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Control') ctrl.current = e.type === 'keydown'; };
+    const move = (e: MouseEvent) => { ctrl.current = e.ctrlKey; }; // (pressed while the window wasn't focused)
+    const off = () => { ctrl.current = false; };
+    window.addEventListener('keydown', key, true); window.addEventListener('keyup', key, true);
+    window.addEventListener('mousemove', move, true); window.addEventListener('blur', off);
+    return () => {
+      window.removeEventListener('keydown', key, true); window.removeEventListener('keyup', key, true);
+      window.removeEventListener('mousemove', move, true); window.removeEventListener('blur', off);
+    };
+  }, []);
+  return (e: React.WheelEvent): boolean => {
+    const now = e.timeStamp;
+    if (e.metaKey || (e.ctrlKey && ctrl.current)) {
+      by((Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 16 : 1));
+    } else if (e.ctrlKey || e.shiftKey || now - last.current > 100) return false;
+    last.current = now;
+    return true;
+  };
+}
+
 /** Space held (Space + drag pans) */
 export function useSpace() {
   const space = useRef(false);
@@ -109,6 +138,23 @@ export function useSpace() {
     return () => { window.removeEventListener('keydown', d); window.removeEventListener('keyup', d); };
   }, []);
   return space;
+}
+
+/** Alt / Option held */
+export function useAlt() {
+  const [alt, setAlt] = useState(false);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Alt') { e.preventDefault(); setAlt(e.type === 'keydown'); } };
+    const move = (e: MouseEvent) => setAlt(e.altKey); // (pressed / let go while the window wasn't focused)
+    const off = () => setAlt(false);
+    window.addEventListener('keydown', key, true); window.addEventListener('keyup', key, true);
+    window.addEventListener('mousemove', move, true); window.addEventListener('blur', off);
+    return () => {
+      window.removeEventListener('keydown', key, true); window.removeEventListener('keyup', key, true);
+      window.removeEventListener('mousemove', move, true); window.removeEventListener('blur', off);
+    };
+  }, []);
+  return alt;
 }
 
 /** take over the keyboard while a modal editor is open (captured; the main editor's shortcuts stand down) */

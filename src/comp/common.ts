@@ -139,14 +139,17 @@ export const MEDIA_PARAMS: ParamDef[] = [
 
 export const VIDEO_PARAMS: ParamDef[] = [
   ...MEDIA_PARAMS,
+  // time remap on: the keyframed `time` param (core/remap.ts timeDef) takes the place of in-point + speed
+  { key: 'remap', label: 'Time remap', type: 'bool', default: false, group: 'Media', static: true, hint: 'keyframe which source second shows when (speed ramps, holds, reverse): adds a Time property keyed to play what the clip plays now' },
   { key: 'offset', label: 'Clip in (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.01, group: 'Media', static: true },
-  { key: 'speed', type: 'number', default: 1, min: 0.1, max: 4, step: 0.01, group: 'Media', static: true },
+  { key: 'speed', type: 'number', default: 1, min: 0, max: 4, step: 0.01, group: 'Media', static: true, hint: '0 = freeze: shows the single frame at Clip in' },
   { key: 'flow', label: 'Optical flow', type: 'bool', default: false, group: 'Media', static: true, hint: 'play an optical-flow interpolated copy of the clip (smooth slow motion) — compute it below; off or not computed = the original frames' },
   { key: 'loop', type: 'bool', default: true, group: 'Media', static: true },
 ];
 
 /** a composition placed as a clip */
 export const COMP_PARAMS: ParamDef[] = [
+  { key: 'remap', label: 'Time remap', type: 'bool', default: false, group: 'Composition', static: true, hint: 'keyframe which second of the composition shows when (speed ramps, holds, reverse): adds a Time property keyed to play what the clip plays now' },
   { key: 'offset', label: 'Comp in (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.01, group: 'Composition', static: true },
   { key: 'loop', type: 'bool', default: false, group: 'Composition', static: true },
 ];

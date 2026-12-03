@@ -1,4 +1,4 @@
-// /api/plan/* — the Plan stage's files: images pasted or dropped onto a board are kept raw in <project>/ideas/
+// /api/plan/* — the Plan stage's files: images and video clips pasted or dropped onto a board are kept raw in <project>/ideas/
 // (user content: outside _phantasma/, commit-worthy). Named <slug>-<hash>.<ext>, so pasting the same image twice
 // stores it once. The editor serves them as static files (the project folder is the dev server's public dir).
 import crypto from 'node:crypto';
@@ -8,8 +8,9 @@ import path from 'node:path';
 type Send = (res: any, code: number, body: unknown) => void;
 
 export const IDEAS_DIR = 'ideas';
-const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+const EXT: Record<string, string> = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
 const MAX = 60 * 1024 * 1024;
+const MAX_VIDEO = 2 * 1024 * 1024 * 1024;
 
 /** magic bytes → extension, so a mislabelled clipboard blob still lands with the right one */
 function sniff(b: Buffer): string | null {
@@ -17,7 +18,12 @@ function sniff(b: Buffer): string | null {
   if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8) return 'jpg';
   if (b.length > 6 && b.toString('latin1', 0, 3) === 'GIF') return 'gif';
   if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
-  if (b.length > 12 && b.toString('latin1', 4, 8) === 'ftyp' && /avif|avis/.test(b.toString('latin1', 8, 12))) return 'avif';
+  if (b.length > 12 && b.toString('latin1', 4, 8) === 'ftyp') {
+    const brand = b.toString('latin1', 8, 12);
+    if (/avif|avis/.test(brand)) return 'avif';
+    return brand === 'qt  ' ? 'mov' : 'mp4';
+  }
+  if (b.length > 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return b.toString('latin1', 0, 64).includes('matroska') ? 'mkv' : 'webm';
   return null;
 }
 
@@ -28,31 +34,36 @@ export function planApi(project: string) {
   return async (req: any, res: any, url: URL, _body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
     if (p === '/api/plan/image' && req.method === 'PUT') {
-      const chunks: Buffer[] = [];
-      let n = 0;
-      for await (const c of req as AsyncIterable<Buffer>) {
-        n += c.length;
-        if (n > MAX) { send(res, 413, { error: 'image too large (60 MB max)' }); return true; }
-        chunks.push(c);
-      }
-      const buf = Buffer.concat(chunks);
-      const ext = sniff(buf) ?? EXT[String(url.searchParams.get('type') ?? '').toLowerCase()];
-      if (!ext) { send(res, 400, { error: 'not a supported image (png, jpg, webp, gif, avif)' }); return true; }
-      const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 8);
-      const name = `${slug(url.searchParams.get('name') ?? 'image')}-${hash}.${ext}`;
+      // streamed to a temp file (clips can be big), hashed on the way, then named <slug>-<hash>.<ext>
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = path.join(dir, `.upload-${process.pid}-${Date.now()}.tmp`);
+      const out = fs.createWriteStream(tmp);
+      const h = crypto.createHash('sha1');
+      let head = Buffer.alloc(0), n = 0, tooBig = false;
+      const claimed = String(url.searchParams.get('type') ?? '').toLowerCase();
+      try {
+        for await (const c of req as AsyncIterable<Buffer>) {
+          n += c.length;
+          if (head.length < 64) head = Buffer.concat([head, c]).subarray(0, 64);
+          if (n > (/^(mp4|mov|webm|mkv)$/.test(sniff(head) ?? EXT[claimed] ?? '') ? MAX_VIDEO : MAX)) { tooBig = true; break; }
+          h.update(c);
+          if (!out.write(c)) await new Promise<void>((r) => { out.once('drain', () => r()); });
+        }
+      } finally { await new Promise<void>((r) => { out.end(() => r()); }); }
+      if (tooBig) { fs.rmSync(tmp, { force: true }); send(res, 413, { error: 'file too large (60 MB for images, 2 GB for video)' }); return true; }
+      const ext = sniff(head) ?? EXT[claimed];
+      if (!ext) { fs.rmSync(tmp, { force: true }); send(res, 400, { error: 'not a supported image or video (png, jpg, webp, gif, avif, mp4, mov, webm, mkv)' }); return true; }
+      const name = `${slug(url.searchParams.get('name') ?? 'image')}-${h.digest('hex').slice(0, 8)}.${ext}`;
       const file = path.join(dir, name);
       const existed = fs.existsSync(file);
-      if (!existed) {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(file + '.tmp', buf);
-        fs.renameSync(file + '.tmp', file);
-      }
+      if (existed) fs.rmSync(tmp, { force: true }); else fs.renameSync(tmp, file);
+      const buf = { length: n };
       send(res, 200, { path: `${IDEAS_DIR}/${name}`, bytes: buf.length, existed });
       return true;
     }
     if (p === '/api/plan/images' && req.method === 'GET') {
       const files = fs.existsSync(dir)
-        ? fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp|gif|avif)$/i.test(f)).map((f) => ({ path: `${IDEAS_DIR}/${f}`, size: fs.statSync(path.join(dir, f)).size, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+        ? fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp|gif|avif|mp4|m4v|mov|webm|mkv)$/i.test(f)).map((f) => ({ path: `${IDEAS_DIR}/${f}`, size: fs.statSync(path.join(dir, f)).size, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
         : [];
       send(res, 200, { files: files.sort((a, b) => b.mtime - a.mtime) });
       return true;

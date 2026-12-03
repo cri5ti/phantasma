@@ -6,10 +6,10 @@
 import { mapOf, PARSE, segRequest, faceOf } from './analysis';
 import { bump } from './assets';
 import {
-  addLayer, ancestors, deleteRigPts, depthOf, layerDraws, layerMesh, markChanged, outlined, pixCanvas, pixChanged, pixSource, rigOf, setParent, srcOf,
+  addLayer, ancestors, deleteRigPts, depthOf, layerDraws, layerMesh, markChanged, outlined, pixCanvas, pixChanged, pixSource, rigOf, setParent, srcOf, trisPath,
   suggestSpot, warpInto, type MorphPair, type RigLayer, type Side,
 } from './morph';
-import { layerTex, maskCanvas, maskChanged, saveMasks } from './morphMask';
+import { cutRef, layerMasked, layerTex, maskCanvas, maskChanged, readFile, saveMasks } from './morphMask';
 
 const other = (s: Side): Side => (s === 0 ? 1 : 0);
 const r2 = (v: number) => +v.toFixed(2);
@@ -17,36 +17,48 @@ const diagOf = (P: MorphPair, s: Side) => Math.hypot(P.pics[s].w, P.pics[s].h);
 
 // ---- painting a mask --------------------------------------------------------------------------------------------------
 
-export type MaskPaint = 'keep' | 'drop' | 'hide';
-const CH: Record<MaskPaint, number> = { keep: 0, drop: 1, hide: 2 };
+export type MaskPaint = 'keep' | 'drop' | 'hide' | 'unhide';
+/** per paint: how its dab combines, and its colour (R = alpha, B = hidden) — the other channel stays as it is */
+const DAB: Record<MaskPaint, [GlobalCompositeOperation, string]> = {
+  keep: ['screen', '255,0,0'], drop: ['multiply', '0,255,255'], hide: ['screen', '0,0,255'], unhide: ['multiply', '255,255,0'],
+};
 
-/**
- * One soft dab into a mask canvas: adds to its channel (keep clears drop there and the other way round), or with
- * `erase` takes it away. The canvas stays opaque: channels are independent.
- */
-export function maskDab(g: CanvasRenderingContext2D, kind: MaskPaint, erase: boolean, x: number, y: number, r: number, hard: number) {
-  const grad = (col: string) => {
-    const gr = g.createRadialGradient(x, y, r * Math.min(0.99, hard), x, y, r);
-    gr.addColorStop(0, `rgba(${col},1)`);
-    gr.addColorStop(1, `rgba(${col},0)`);
-    return gr;
-  };
-  const only = (c: number, v: number, rest: number) => [0, 1, 2].map((k) => (k === c ? v : rest)).join(',');
-  const dab = (op: GlobalCompositeOperation, col: string) => {
-    g.globalCompositeOperation = op;
-    g.fillStyle = grad(col);
-    g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-  };
-  const c = CH[kind];
-  if (erase) dab('multiply', only(c, 0, 255));
-  else {
-    if (kind !== 'hide') dab('multiply', only(c === 0 ? 1 : 0, 0, 255)); // keep ↔ drop exclude each other
-    dab('lighter', only(c, 255, 0));
-  }
+/** One soft dab into a mask canvas: keep pulls the alpha to 1, drop to 0; the canvas stays opaque. */
+export function maskDab(g: CanvasRenderingContext2D, kind: MaskPaint, x: number, y: number, r: number, hard: number) {
+  const [op, col] = DAB[kind];
+  const gr = g.createRadialGradient(x, y, r * Math.min(0.99, hard), x, y, r);
+  gr.addColorStop(0, `rgba(${col},1)`);
+  gr.addColorStop(1, `rgba(${col},0)`);
+  g.globalCompositeOperation = op;
+  g.fillStyle = gr;
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
   g.globalCompositeOperation = 'source-over';
 }
 
-/** the mask as a see-through overlay (keep green, drop red, hidden blue), cached per canvas version */
+/**
+ * Give a layer that has no matte yet its present shape as alpha, in both pictures (its outline, else the whole frame),
+ * so that drop paint cuts away from what shows. Returns false while a mask loads.
+ */
+export function startAlpha(P: MorphPair, L: RigLayer): boolean {
+  for (const s of (srcOf(P, 0) === srcOf(P, 1) ? [0] : [0, 1]) as Side[]) {
+    const cv = maskCanvas(P, L, s, true);
+    if (!cv) return false;
+    const { w, h } = P.pics[s];
+    let a: Uint8Array | null = null;
+    if (outlined(P, L)) { const M = layerMesh(P, L); a = trisMask(s === 0 ? M.posA : M.posB, M.all, w, h); }
+    writeAlpha(cv, (i) => (a ? a[i] : 255));
+    maskChanged(P, L, s);
+  }
+  return true;
+}
+/** set a mask canvas's alpha (its R channel) pixel by pixel; hidden paint stays */
+function writeAlpha(cv: HTMLCanvasElement, at: (i: number, was: number) => number) {
+  const g = cv.getContext('2d', { willReadFrequently: true })!, d = g.getImageData(0, 0, cv.width, cv.height);
+  for (let i = 0; i < cv.width * cv.height; i++) d.data[i * 4] = at(i, d.data[i * 4]);
+  g.putImageData(d, 0, 0);
+}
+
+/** the mask as a see-through overlay (matte green, hidden blue), cached per canvas version */
 const overlays = new WeakMap<HTMLCanvasElement, { key: string; cv: HTMLCanvasElement }>();
 export function maskOverlay(cv: HTMLCanvasElement, key: string): HTMLCanvasElement {
   const have = overlays.get(cv);
@@ -57,12 +69,12 @@ export function maskOverlay(cv: HTMLCanvasElement, key: string): HTMLCanvasEleme
   out.width = w; out.height = h;
   const o = new ImageData(w, h);
   for (let i = 0; i < d.length; i += 4) {
-    const k = d[i] / 255, x = d[i + 1] / 255, b = d[i + 2] / 255;
-    const a = Math.max(k, x, b);
+    const k = d[i] / 255, b = d[i + 2] / 255;
+    const a = Math.max(k, b);
     if (a < 0.01) continue;
-    const s = k + x + b;
-    o.data[i] = (k * 80 + x * 255 + b * 70) / s; o.data[i + 1] = (k * 230 + x * 60 + b * 140) / s; o.data[i + 2] = (k * 110 + x * 60 + b * 255) / s;
-    o.data[i + 3] = a * 120;
+    const s = k + b;
+    o.data[i] = (k * 80 + b * 70) / s; o.data[i + 1] = (k * 230 + b * 140) / s; o.data[i + 2] = (k * 110 + b * 255) / s;
+    o.data[i + 3] = a * 100;
   }
   out.getContext('2d')!.putImageData(o, 0, 0);
   overlays.set(cv, { key, cv: out });
@@ -107,7 +119,39 @@ function polyMask(pts: [number, number][], w: number, h: number): Uint8Array {
   return alphaOf(c);
 }
 
-/** the matte of layer L in side s (what that picture sees of it, 0..255), or null when the layer isn't masked */
+/** the triangles (all, or those `keep` picks) rasterised to 0 … 255 */
+function trisMask(Q: Float32Array, T: Uint32Array, w: number, h: number, keep?: (k: number) => boolean): Uint8Array {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.fillStyle = '#fff';
+  g.beginPath();
+  trisPath(g, Q, T, keep);
+  g.fill();
+  return alphaOf(c);
+}
+/** the z-index level of layer L at each pixel of side s; null = 0 everywhere */
+function levelMap(P: MorphPair, L: RigLayer, s: Side): Int8Array | null {
+  const M = layerMesh(P, L), z = M.fz[s], levels = [...new Set(z)].filter((v) => v).sort((a, b) => a - b);
+  if (!levels.length) return null;
+  const { w, h } = P.pics[s], out = new Int8Array(w * h);
+  for (const v of levels) {
+    const m = trisMask(s === 0 ? M.posA : M.posB, M.all, w, h, (k) => z[k] === v);
+    for (let i = 0; i < out.length; i++) if (m[i] > 127) out[i] = v;
+  }
+  return out;
+}
+/** `a` (source px of side s) with layer L's holes punched out */
+function punched(P: MorphPair, L: RigLayer, s: Side, a: ArrayLike<number>): ArrayLike<number> {
+  const M = layerMesh(P, L), Q = s === 0 ? M.posA : M.posB, { w, h } = P.pics[s];
+  const loops = M.holes.filter((l) => l.length >= 3);
+  if (!loops.length) return a;
+  const out = Uint8Array.from(a);
+  for (const l of loops) { const cut = polyMask(l.map((v) => [Q[v * 2], Q[v * 2 + 1]]), w, h); for (let i = 0; i < out.length; i++) out[i] = Math.round((out[i] * (255 - cut[i])) / 255); }
+  return out;
+}
+/** the matte of layer L in side s (what that picture sees of it, 0..255), or null when the layer is neither masked nor
+ * keyed */
 export function matteOf(P: MorphPair, L: RigLayer, s: Side): Uint8Array | null {
   return layerTex(P, L, s, pixSource(P, L, s))?.vis ?? null;
 }
@@ -187,16 +231,30 @@ export function simplifyLoop(pts: [number, number][], eps: number): [number, num
 
 // ---- refining ---------------------------------------------------------------------------------------------------------
 
-/** refine the mask of side s into its cut (saves the mask first); throws the worker's error */
-export async function refineCut(P: MorphPair, L: RigLayer, s: Side): Promise<number> {
-  const src = srcOf(P, s);
-  if (!maskCanvas(P, L, s) && !L.mask.includes(src)) throw new Error(`no mask in ${s ? 'B' : 'A'} yet: paint keep (K) over the object`);
+/**
+ * Refine the mask of side s: the worker cuts from the mask as it is now, and its alpha replaces the mask's — except
+ * where it was painted while the worker ran. `beforeApply` runs right before that (undo). Throws the worker's error.
+ */
+export async function refineCut(P: MorphPair, L: RigLayer, s: Side, beforeApply?: () => void): Promise<number> {
+  const src = srcOf(P, s), mc = maskCanvas(P, L, s);
+  if (!mc) throw new Error(`no mask in ${s ? 'B' : 'A'} yet: paint keep (K) over the object`);
+  const { width: w, height: h } = mc;
+  const sent = mc.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h).data;
   await saveMasks(P.D, new Set([L.id]), { layer: L.id, src });
-  const rev = L.mrev[src] ?? 0;
   const t0 = performance.now();
-  await segRequest({ op: 'cut', rig: P.D.id, layer: L.id, src, method: L.refine.method === 'paint' ? 'matte' : L.refine.method, edge: L.refine.edge });
-  L.cut[src] = { rev, t: Date.now() };
-  bump();
+  await segRequest({ op: 'cut', rig: P.D.id, layer: L.id, src, method: L.refine.method, edge: L.refine.edge });
+  const bmp = await createImageBitmap(await readFile(cutRef(P.D, L.id, src)));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.drawImage(bmp, 0, 0, w, h);
+  const cut = g.getImageData(0, 0, w, h).data;
+  beforeApply?.();
+  const cv = maskCanvas(P, L, s, true);
+  if (!cv) throw new Error('the mask is loading, refine again');
+  writeAlpha(cv, (i, was) => (was === sent[i * 4] ? cut[i * 4 + 3] : was));
+  L.cut[src] = { t: Date.now() };
+  maskChanged(P, L, s);
   return performance.now() - t0;
 }
 
@@ -204,21 +262,17 @@ export async function refineCut(P: MorphPair, L: RigLayer, s: Side): Promise<num
 
 /**
  * Carry layer L's matte from side `from` into the other picture through the best warp (its mesh + flow, else its
- * parents', else the frame's): the other picture's keep paint becomes that matte, its drop paint everything clearly
- * outside it (its hidden paint stays). Returns false when `from` has no matte.
+ * parents', else the frame's): it becomes the other picture's mask (its hidden paint stays). Returns false when `from`
+ * has no matte.
  */
 export function propagateMatte(P: MorphPair, L: RigLayer, from: Side): boolean {
   const vis = matteOf(P, L, from);
   if (!vis || !vis.some((v) => v > 128)) return false;
-  const to = other(from), { w, h } = P.pics[to], fp = P.pics[from];
+  const to = other(from), fp = P.pics[from];
   const warped = alphaOf(warpInto(P, L, to, alphaCanvas(vis, fp.w, fp.h), Date.now()));
-  const far = blurred(warped, w, h, 0.05 * diagOf(P, to));
   const cv = maskCanvas(P, L, to, true);
   if (!cv) return false;
-  const g = cv.getContext('2d', { willReadFrequently: true })!;
-  const d = g.getImageData(0, 0, w, h);
-  for (let i = 0; i < w * h; i++) { d.data[i * 4] = warped[i]; d.data[i * 4 + 1] = far[i] < 6 ? 255 : 0; }
-  g.putImageData(d, 0, 0);
+  writeAlpha(cv, (i) => warped[i]);
   maskChanged(P, L, to);
   return true;
 }
@@ -291,23 +345,38 @@ export function autoMesh(P: MorphPair, L: RigLayer, lead: Side | null = matteLea
 
 // ---- occlusion: what a picture can't see of a layer -----------------------------------------------------------------------
 
-/** the layers in front of L in side s that draw (back → front) */
-const inFront = (P: MorphPair, L: RigLayer, s: Side) => {
-  const src = srcOf(P, s), R = rigOf(P.D);
-  const z = depthOf(P.D, L, src);
-  return R.layers.filter((k) => k !== L && layerDraws(P, k) && (depthOf(P.D, k, src) > z || (depthOf(P.D, k, src) === z && R.layers.indexOf(k) > R.layers.indexOf(L))));
-};
-/** how much of each pixel of side s is covered by layers in front of L (0..1) */
+/** the matte of a layer with paint of its own — null otherwise, even on a keyed picture: the key can't tell which of
+ * the subject's pixels are this layer's */
+const paintedMatte = (P: MorphPair, L: RigLayer, s: Side) => (layerMasked(P, L) === true ? matteOf(P, L, s) : null);
+
+/** what layer L covers of side s (0..255): its matte; without paint its outline, cut by the picture's key; null = the
+ * whole frame */
+function coverOf(P: MorphPair, L: RigLayer, s: Side): ArrayLike<number> | null {
+  const vis = matteOf(P, L, s);
+  if (layerMasked(P, L) === true || !outlined(P, L)) return vis;
+  const M = layerMesh(P, L), Q = s === 0 ? M.posA : M.posB, { w, h } = P.pics[s];
+  const poly = trisMask(Q, M.all, w, h);
+  if (!vis) return poly;
+  return Uint8Array.from(poly, (v, i) => Math.round((v * vis[i]) / 255));
+}
+
+/** how much of each pixel of side s is covered by layers in front of L (0..1): on a higher z-index level there, or on
+ * the same one and above it in the layer order */
 function occlusion(P: MorphPair, L: RigLayer, s: Side): Float32Array {
   const { w, h } = P.pics[s], occ = new Float32Array(w * h);
-  for (const K of inFront(P, L, s)) {
-    let a: ArrayLike<number> | null = matteOf(P, K, s);
-    if (!a && outlined(P, K)) {
-      const M = layerMesh(P, K), Q = s === 0 ? M.posA : M.posB;
-      a = polyMask(M.outline.map((v) => [Q[v * 2], Q[v * 2 + 1]]), w, h);
-    }
+  const src = srcOf(P, s), R = rigOf(P.D), depth = depthOf(P.D, L, src), mine = levelMap(P, L, s);
+  for (const K of R.layers) {
+    if (K === L || !layerDraws(P, K)) continue;
+    const above = depthOf(P.D, K, src) > depth || (depthOf(P.D, K, src) === depth && R.layers.indexOf(K) > R.layers.indexOf(L));
+    const theirs = levelMap(P, K, s);
+    if (!above && !mine && !theirs) continue;
+    let a = coverOf(P, K, s);
     if (!a) continue; // a whole-frame layer in front: says nothing about this one
-    for (let i = 0; i < occ.length; i++) occ[i] = 1 - (1 - occ[i]) * (1 - a[i] / 255);
+    a = punched(P, K, s, a);
+    for (let i = 0; i < occ.length; i++) {
+      const zk = theirs ? theirs[i] : 0, zl = mine ? mine[i] : 0;
+      if (zk > zl || (zk === zl && above)) occ[i] = 1 - (1 - occ[i]) * (1 - a[i] / 255);
+    }
   }
   return occ;
 }
@@ -320,7 +389,7 @@ function occlusion(P: MorphPair, L: RigLayer, s: Side): Float32Array {
 export function findHidden(P: MorphPair, L: RigLayer, s: Side): number {
   const { w, h } = P.pics[s], o = other(s), op = P.pics[o];
   const occ = occlusion(P, L, s);
-  const vis = matteOf(P, L, s);
+  const vis = paintedMatte(P, L, s);
   const ovis = vis ? matteOf(P, L, o) : null;
   const ext = ovis && srcOf(P, 0) !== srcOf(P, 1) ? alphaOf(warpInto(P, L, s, alphaCanvas(ovis, op.w, op.h), Date.now())) : null;
   const cv = maskCanvas(P, L, s, true);
@@ -364,7 +433,7 @@ function ownPixels(P: MorphPair, L: RigLayer, s: Side): HTMLCanvasElement | null
 function hiddenOf(P: MorphPair, L: RigLayer, s: Side): Float32Array | null {
   const cv = maskCanvas(P, L, s);
   if (!cv) return null;
-  const { w, h } = P.pics[s], d = cv.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h).data, vis = matteOf(P, L, s);
+  const { w, h } = P.pics[s], d = cv.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h).data, vis = paintedMatte(P, L, s);
   const o = new Float32Array(w * h);
   for (let i = 0; i < o.length; i++) o[i] = (d[i * 4 + 2] / 255) * (vis ? 1 - vis[i] / 255 : 1);
   return o;
@@ -469,8 +538,8 @@ export function orderByDepth(P: MorphPair): boolean {
     const near = new Map<RigLayer, number>();
     for (const L of R.layers) {
       if (!layerDraws(P, L)) continue;
-      let a: ArrayLike<number> | null = matteOf(P, L, s);
-      if (!a && outlined(P, L)) { const M = layerMesh(P, L), Q = s === 0 ? M.posA : M.posB; a = polyMask(M.outline.map((v) => [Q[v * 2], Q[v * 2 + 1]]), w, h); }
+      let a = coverOf(P, L, s);
+      if (a) a = punched(P, L, s, a);
       const hist = new Float64Array(256);
       let tot = 0;
       for (let i = 0; i < w * h; i += 3) { const k = a ? a[i] / 255 : 1; if (k > 0.5) { hist[at(i)] += k; tot += k; } }
@@ -554,10 +623,7 @@ export function buildFaceLayers(P: MorphPair): RigLayer[] | string {
       else for (const poly of lidPolys(srcOf(P, s))) { const pm2 = polyMask(poly, w, h); for (let i = 0; i < keep.length; i++) keep[i] = Math.max(keep[i], pm2[i]); }
       const cv = maskCanvas(P, L, s, true);
       if (!cv) continue;
-      const g = cv.getContext('2d', { willReadFrequently: true })!;
-      const d = g.getImageData(0, 0, w, h);
-      for (let i = 0; i < keep.length; i++) { d.data[i * 4] = keep[i]; d.data[i * 4 + 1] = 0; }
-      g.putImageData(d, 0, 0);
+      writeAlpha(cv, (i) => keep[i]);
       maskChanged(P, L, s);
     }
     made.push(L);
