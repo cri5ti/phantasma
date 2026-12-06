@@ -6,7 +6,7 @@ import { useDismiss } from './useDismiss';
 
 type Group = [string, [string, string][]];
 
-const EVERYWHERE: Group = ['Everywhere', [['⌘Z / ⇧⌘Z', 'undo / redo'], ['H', 'history of this page'], ['?', 'this list']]];
+const EVERYWHERE: Group = ['Everywhere', [['⌘Z / ⇧⌘Z', 'undo / redo'], ['H', 'history of this page'], ['F4', 'show / hide the properties panel (Plan, Edit, DAW)'], ['?', 'this list']]];
 
 const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
   plan: {
@@ -15,10 +15,10 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['Canvas', [
         ['drag empty space', 'box-select'], ['wheel · middle-drag · Space+drag', 'pan'], ['Ctrl / ⌘ + wheel', 'zoom'],
         ['click / Shift-click', 'select / toggle'], ['drag a selected card', 'move the selection (Alt: free of the grid)'],
-        ['Enter / F2', 'edit the card'], ['arrows', 'go to the next card'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards'],
-        ['Ctrl+A', 'select all'], ['Ctrl+C / X / V', 'copy / cut / paste (an image pastes as a card)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / as a reference'],
-        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'],
-        ['drag cards onto a board', 'move them there (Alt: copy)'],
+        ['Enter / F2', 'edit the card'], ['arrows', 'go to the next card'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards (up / down: a text card\'s height)'], ['+ / −', 'bigger / smaller card content (nothing selected: zoom)'], ['drag any edge of a card', 'resize it'],
+        ['Ctrl+A', 'select all'], ['Ctrl+C / X / V', 'copy / cut / paste (a picture card copies as its image; an image pastes as a card)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / as a reference'],
+        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Ctrl / ⌘ + F', 'frame the selection (nothing selected: a new frame under the pointer)'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'], ['@name', 'refer to the card titled @name'], ['**bold** · - list · `code` · ``` block', 'markdown in a card'],
+        ['drag cards onto a board', 'move them there (Alt: copy)'], ['hold dragged cards over a page card or a board', 'it opens, still dragging (Esc: put back)'],
       ]],
       ['Blocking timeline', [['Delete', 'take the blocks off the timeline'], ['Alt + drag', 'place freely (no snapping)'], ['Ctrl + wheel', 'zoom'], ['double-click', 'a new card at that time']]],
       ['Stages', [['Tab', 'to Edit']]],
@@ -64,18 +64,20 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
     groups: [
       ['Transport', [
         ['Space', 'play / pause'], ['← / →', 'one frame (Shift: a beat)'], ['Alt+← / →', 'nudge the selected lyric word 10 ms (Shift: 50 ms)'], ['Home / End', 'start / end'], ['[ ]', 'previous / next section, marker or cue'],
-        ['I / O', 'set A / B at the playhead (Shift: clear)'], ['L', 'loop on / off'], ['F', 'player full screen'], ['M', 'add a marker'], ['C', 'add a cue'], ['T', 'tap the tempo'], ['A', 'auto-key on / off'],
+        ['I / O', 'set A / B at the playhead (Shift: clear)'], ['L', 'loop on / off'], ['F', 'player full screen'], ['R', 'transform HUD on the player'], ['M', 'add a marker'], ['C', 'add a cue'], ['T', 'tap the tempo'], ['A', 'auto-key on / off'],
       ]],
       ['Clips', [
-        ['S', 'split the selected clip at the playhead'], ['V / B', 'normal / ripple edit mode'], ['N', 'nest the selection into a composition'], ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'],
+        ['double-click', 'isolate the clip on the player (comps: open)'], ['Esc', 'exit isolation'], ['S', 'split the selected clip at the playhead'], ['V / B', 'normal / ripple edit mode'], ['N', 'nest the selection into a composition'], ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'],
         ['Ctrl+A', 'select all visible clips'], ['Ctrl+C / V', 'copy / paste clips or keyframes (an image or video pastes as footage)'], ['Ctrl+D', 'duplicate'], ['Delete', 'delete clips, keyframes or the selected transition'],
+        ['1 … 9 / 0', 'tag the selected clips (again: off) / clear their tag'],
         ['Esc', 'clear the selection · leave a group or composition'], ['Alt + drag', 'duplicate / no snapping'], ['Ctrl+S', 'save'],
       ]],
       ['Properties', [
-        ['click a row', 'make it the current property'], ['↑ ↓', 'previous / next property'], ['← →', 'change its value (Shift: ×10)'],
+        ['click a row', 'make it the current property'], ['⌘ / Ctrl-click, Shift-click its name', 'select several / a range'], ['click an effect’s header', 'select the effect (⌘ / Ctrl, Shift: more)'],
+        ['Ctrl+C / V', 'copy the selected properties or effects as JSON / paste them onto the selected clips'], ['Delete', 'remove the selected effects'], ['↑ ↓', 'previous / next property'], ['← →', 'change its value (Shift: ×10)'],
         ['⌘ / Ctrl + ← →', 'its previous / next keyframe'], ['Enter / Esc', 'into its field / let it go'], ['drag a slider or number', '← → change · ↑ ↓ 5× finer'],
       ]],
-      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['Shift+F', 'find stock footage'], ['Tab', 'to Plan']]],
+      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Shift+F', 'find stock footage'], ['Tab', 'to Plan']]],
     ],
   },
   render: { name: 'Render', groups: [['Render', [['Esc / Tab', 'back to the previous page']]]] },

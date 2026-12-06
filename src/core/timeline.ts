@@ -10,6 +10,7 @@
 // local time t - start + offset (or what its time remap says, core/remap.ts); audio and beat sources inside it follow the *song* (what you hear at that moment), so
 // a comp reacts to whatever part of the song it is placed over. Editing a comp on its own lines its 0 up with its
 // audition point (`auditionOf`).
+import { alignProject, during } from './frames';
 import { isRemapped, remapSlowest, remapSpan, sourceTime } from './remap';
 import type { Comp, Layer, Lyrics, MediaItem, Project, Track } from './types';
 
@@ -87,6 +88,7 @@ export function normalizeProject(p: Project): Project {
     const comps = p.comps.map((c) => normalizeContainer(c));
     if (comps.some((c, i) => c !== p.comps![i])) out = { ...out, comps };
   }
+  out = alignProject(out); // clips and keys on whole frames
   normCache.set(p, out);
   return out;
 }
@@ -123,7 +125,7 @@ export function renderedClips(c: { tracks: Track[]; layers: Layer[] }): Layer[] 
 
 /** index of the clip directly below `i` in a rendered stack that is showing at time t (clip-to-below source) */
 export function belowAt(stack: Layer[], i: number, t: number): Layer | undefined {
-  for (let j = i - 1; j >= 0; j--) if (t >= stack[j].start && t < stack[j].end) return stack[j];
+  for (let j = i - 1; j >= 0; j--) if (during(t, stack[j].start, stack[j].end)) return stack[j];
   return undefined;
 }
 
@@ -222,6 +224,35 @@ export function sourceLen(l: Layer, p: Project, media: MediaItem[]): number | nu
 
 /** does the clip repeat its source past the end? (video default on, comps default off) */
 export const clipLoops = (l: Layer) => (l.kind === 'comp' ? compLoops(l) : l.params.loop !== false);
+
+/**
+ * The longest a clip can be stretched to (s, whole frames): footage with Loop and Hold last frame both off ends where
+ * its source does, counted from the in-point. null = no limit.
+ */
+export function lengthLimit(l: Layer, p: Project, media: MediaItem[]): number | null {
+  if (l.kind !== 'video' || clipLoops(l) || l.params.hold === true) return null;
+  return footageLen(l, p, media);
+}
+
+/** sourceLen in whole frames, never past the source (less than 1/20 of a frame short is rounding noise) */
+export function footageLen(l: Layer, p: Project, media: MediaItem[]): number | null {
+  const len = sourceLen(l, p, media);
+  return len === null ? null : Math.max(1, Math.floor(len * p.fps + 0.05)) / p.fps;
+}
+
+/**
+ * How far a clip's edges can be pulled outwards under its lengthLimit. A head trim takes the in-point along, so it can
+ * always go back to the source's start; from in-point 0 on, the whole source is the limit. A clip that is already too
+ * long (an option switched off, a later in-point…) is left as it is: it can't grow, only shrink.
+ */
+export function trimLimits(l: Layer, p: Project, media: MediaItem[]): { minStart: number; maxEnd: number } {
+  const len = lengthLimit(l, p, media);
+  if (len === null) return { minStart: -Infinity, maxEnd: Infinity };
+  const whole = lengthLimit({ ...l, params: { ...l.params, offset: 0 } }, p, media)!;
+  const sp = typeof l.params.speed === 'number' ? l.params.speed : 1;
+  const back = Math.floor((compOffset(l) / sp) * p.fps + 0.05) / p.fps;
+  return { minStart: Math.min(l.start, l.end - whole, l.start - back), maxEnd: Math.max(l.end, l.start + len) };
+}
 
 /** all clips of the project, every composition */
 export const allLayers = (p: Project): Layer[] => (p.comps?.length ? [...p.layers, ...p.comps.flatMap((c) => c.layers)] : p.layers);

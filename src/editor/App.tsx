@@ -1,4 +1,6 @@
 import { removeTransition } from './transitionActions';
+import { keyBeside } from './Props';
+import { frameAt } from '../core/frames';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
@@ -7,6 +9,7 @@ import { cloneLayer } from '../core/project';
 import { isRemapped } from '../core/remap';
 import { containerOf } from '../core/timeline';
 import { Inspector } from './Inspector';
+import { tagDigit, tagSelectedClips } from './tagActions';
 import { Splitter, startDrag, usePersistedSize } from './Resizer';
 import { PlanScreen } from './plan/PlanScreen';
 import { withStreamed } from '../core/storyboard';
@@ -21,17 +24,23 @@ import { MediaScreen, openStock } from './MediaScreen';
 import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, selectedLayerIds, ungroup } from './groups';
 import { clipboardKind, copyClips, hasClips, pasteClips } from './clipClipboard';
+import { copyFromPanel, deletePickedEffects, pastePanelClip, readPanelClip } from './propClipboard';
+import { Toast } from './toast';
 import { isTyping } from './feViews';
 import { addFilesToTimeline, clipboardMedia, pasteMediaFiles } from './pasteMedia';
 import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
 import { MeshOverlay } from './MeshOverlay';
 import { KeyOverlay } from './KeyOverlay';
+import { toggleTransform, TransformOverlay } from './TransformOverlay';
+import { EffectMenuHost } from './EffectMenu';
 import { fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
-import { cur, deleteClips, editCur, exitComp, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
+import { cur, deleteClips, editCur, exitComp, exitIsolation, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
 import { Timeline, visibleClipIds } from './Timeline';
 import { useZoomPan } from './useZoomPan';
 import { LyricsScreen } from './lyrics/LyricsScreen';
 import { DawScreen } from './daw/DawScreen';
+import { SkillDialogs } from './plan/skills/Dialog';
+import { GenDialogs } from './plan/gen/Dialogs';
 import { TooltipHost } from './Tooltip';
 import { HistoryHost } from './history/HistoryPanel';
 import { ShortcutsHost, openShortcuts } from './Shortcuts';
@@ -63,12 +72,14 @@ const Preview: React.FC = () => {
   const mix = useMix();
   const mixVersion = feedsVideo(project) ? mix.hash : undefined;
   const keyView = useStore((s) => (s.mode === 'edit' ? s.keyView : null));
+  const solo = useStore((s) => (s.mode === 'edit' ? s.isolate : null));
   const inputProps = useMemo<MVProps>(
-    () => ({ project, media: allMedia, assetBase: '/', useProxies, renderScale: previewScale, maskScale: 0.35, comp, skip: skipLive, mixVersion, keyView }),
-    [project, allMedia, useProxies, previewScale, comp, mixVersion, keyView],
+    () => ({ project, media: allMedia, assetBase: '/', useProxies, renderScale: previewScale, maskScale: 0.35, comp, skip: skipLive, mixVersion, keyView, solo }),
+    [project, allMedia, useProxies, previewScale, comp, mixVersion, keyView, solo],
   );
   const peek = useStore((s) => s.peek);
-  const zp = useZoomPan();
+  const xform = useStore((s) => s.xform && s.mode === 'edit');
+  const zp = useZoomPan(xform ? 0.2 : 1);
   useZoomTarget(mode === 'edit', { label: 'player', zoomIn: () => zp.zoomBy(1.5), zoomOut: () => zp.zoomBy(1 / 1.5), fit: zp.reset });
 
   useEffect(() => {
@@ -94,10 +105,11 @@ const Preview: React.FC = () => {
   // A/B range: either point alone means "from A to the end" / "from the start to B"
   const ranged = inP !== null || outP !== null;
   const inFrame = ranged ? Math.round((inP ?? 0) * fps) : undefined;
-  const outFrame = ranged ? Math.min(total - 1, Math.round((outP ?? dur) * fps)) : undefined;
+  // B is where the range ends, like a clip's end: its frame isn't played (the player's out frame is)
+  const outFrame = ranged ? Math.min(total, Math.round((outP ?? dur) * fps)) - 1 : undefined;
 
   return (
-    <div className="preview">
+    <div className={`preview ${xform ? 'xforming' : ''}`}>
       <div className="pv-view" ref={zp.viewRef}>
       <div className="pv-zoom" ref={zp.zoomRef}>
       <Player
@@ -118,6 +130,7 @@ const Preview: React.FC = () => {
         bufferStateDelayInMilliseconds={300}
         acknowledgeRemotionLicense
       />
+      {mode === 'edit' ? <TransformOverlay zoom={zp.zoom} /> : null}
       {mode === 'edit' ? <MeshOverlay /> : null}
       {mode === 'edit' ? <KeyOverlay /> : null}
       <CacheOverlay />
@@ -126,7 +139,7 @@ const Preview: React.FC = () => {
       {mode === 'edit' ? (
         <button className="fs-btn" title="full screen (Esc to exit)" onClick={() => ref.current?.requestFullscreen()}><L.Maximize /></button>
       ) : null}
-      {zp.zoom > 1 ? (
+      {zp.zoom !== 1 ? (
         <button className="zoom-btn" title={`zoomed to ${Math.round(zp.zoom * 100)}% — back to fit (pinch / ctrl+wheel zooms, drag or two-finger scroll pans)`} onClick={zp.reset}>
           100%
         </button>
@@ -147,7 +160,7 @@ const CacheOverlay: React.FC = () => {
     const draw = () => {
       const cv = ref.current;
       if (!cv) return;
-      const f = Math.floor(store.time * store.state.project.fps);
+      const f = frameAt(store.time, store.state.project.fps);
       const b = skipLive(f) ? cachedBitmap(f) : null;
       cv.style.display = b ? 'block' : 'none';
       if (!b) return;
@@ -212,14 +225,24 @@ const Transport: React.FC = () => {
   const dur = useStore((s) => containerOf(s.project, s.comp).duration);
   const compName = useStore((s) => (s.comp ? containerOf(s.project, s.comp) as { name: string } : null)?.name);
   const autoKey = useStore((s) => s.autoKey);
+  const xform = useStore((s) => s.xform);
+  const editing = useStore((s) => s.mode === 'edit');
+  const isolated = useStore((s) => (s.isolate ? containerOf(s.project, s.comp).layers.find((l) => l.id === s.isolate)?.name : undefined));
   const p = () => (window as any).__player as PlayerRef | undefined;
   return (
-    <div className="transport">
+    <div className={`transport ${editing && isolated !== undefined ? 'isolating' : ''}`}>
       <button onClick={() => store.seek(0)}><L.SkipBack /></button>
       <button className="play" onClick={() => p()?.toggle()}>{playing ? <L.Pause /> : <L.Play />}</button>
       <span className="tc">{compName ? <span className="comp-tag" title="playing a composition on its own — Esc goes back out"><L.SquareStack /> {compName}</span> : null}{fmtTime(t)} <span className="dim">/ {fmtTime(dur)} · f{Math.round(t * project.fps)}</span></span>
       <BeatLamp />
       <span className="grow" />
+      {editing && isolated !== undefined ? (
+        <button className="isobtn" onClick={exitIsolation} title={`showing “${isolated}” alone — back to the full composition (Esc)`}><L.X /> exit isolation</button>
+      ) : null}
+      {editing ? (
+        <button className={`xfbtn ${xform ? 'on' : ''}`} onClick={toggleTransform}
+          title="transform the selected clip on the player (R): drag to move · corners scale · knob rotates · drag the target to place the transform center"><L.Move3D /> transform</button>
+      ) : null}
       <LoopControls t={t} />
       <label className="chk" title="when on, changing an un-animated param creates a keyframe"><input type="checkbox" checked={autoKey} onChange={(e) => store.set({ autoKey: e.target.checked })} /> auto-key</label>
     </div>
@@ -269,9 +292,11 @@ function useShortcuts() {
         store.set({ sel: ids.length ? { layerId: ids[ids.length - 1], layerIds: ids } : {}, keySel: [] });
         return;
       }
+      // what the properties panel selects (effects, property rows) goes as JSON; else
       // keyframes: copy the dopesheet selection, paste at the playhead (onto the selected layer)
       // (the OS clipboard gets a note too, so an older picture on it doesn't win the next Ctrl+V — see onPaste)
       if (ctrl && k === 'c' && !e.shiftKey && !window.getSelection()?.toString()) {
+        if (copyFromPanel()) { e.preventDefault(); return; }
         if (s.keySel.length) { e.preventDefault(); const n = copyKeys(s.keySel); clipboardKind.last = 'keys'; osNote(`${n} keyframe(s)`); return; }
         if (selectedLayerIds().length) { const n = copyClips(); if (n) { e.preventDefault(); osNote(`${n} clip(s)`); return; } }
       }
@@ -309,10 +334,9 @@ function useShortcuts() {
         e.preventDefault();
         const dir = k === 'arrowleft' ? -1 : 1;
         if (e.shiftKey) {
-          const b = tempo.at(store.time + dir * 1e-3);
-          const spb = 60 / b.bpm;
-          const target = dir > 0 ? store.time + (1 - b.phase) * spb : store.time - (b.phase < 0.02 ? spb : b.phase * spb);
-          store.seek(target + 1e-4);
+          // the next beat on another frame
+          const target = keyBeside(tempo.beatsBetween(store.time - 8, store.time + 8).map((b) => b.t), store.time, dir);
+          if (target !== undefined) store.seek(target);
         } else store.seek(store.time + dir / fps);
         return;
       }
@@ -320,7 +344,7 @@ function useShortcuts() {
       if (k === 'end') { store.seek(c.duration); return; }
       if (k === '[' || k === ']') {
         const bounds = [0, ...tempo.sections.map((x) => x.start), ...(s.comp ? [] : [...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).map((cu) => cu.t)])].sort((a, b) => a - b);
-        const tgt = k === ']' ? bounds.find((b) => b > store.time + 0.01) : [...bounds].reverse().find((b) => b < store.time - 0.01);
+        const tgt = keyBeside(bounds, store.time, k === ']' ? 1 : -1);
         if (tgt !== undefined) store.seek(tgt);
         return;
       }
@@ -328,6 +352,8 @@ function useShortcuts() {
       if (k === 'f' && e.shiftKey && !ctrl && s.mode === 'edit') { openStock(); return; }
       if (k === 'h' && !ctrl && s.mode === 'edit') { openStageHistory(); return; }
       if (s.mode === 'render') return; // that screen owns the remaining keys (Esc closes it)
+      const digit = tagDigit(e);
+      if (digit !== null && tagSelectedClips(digit)) { e.preventDefault(); return; }
       // edit modes: V = normal (select / move), B = ripple
       if (k === 'v' && !ctrl) { setEditMode('normal'); return; }
       if (k === 'b' && !ctrl) { setEditMode('ripple'); return; }
@@ -345,6 +371,7 @@ function useShortcuts() {
         } else groupLayers(selectedLayerIds());
         return;
       }
+      if ((k === 'delete' || k === 'backspace') && deletePickedEffects()) { e.preventDefault(); return; }
       if ((k === 'delete' || k === 'backspace') && s.keySel.length) {
         // dopesheet keys win over the layer
         deleteKeys(s.keySel);
@@ -383,11 +410,13 @@ function useShortcuts() {
         }
         return;
       }
+      if (k === 'r' && !ctrl && !e.altKey && !e.shiftKey) { toggleTransform(); return; }
       if (k === 's' && !ctrl) {
         // split selected layer at playhead
         const l = findClip(s.sel.layerId);
         const t = store.time;
-        if (l && t > l.start + 0.02 && t < l.end - 0.02) {
+        const half = 0.5 / s.project.fps;
+        if (l && t > l.start + half && t < l.end - half) {
           const right = cloneLayer(l);
           right.name = l.name;
           right.start = t;
@@ -407,7 +436,7 @@ function useShortcuts() {
             // the new half stays in the same groups
             d.groups?.forEach((g) => { if (g.layerIds.includes(l.id)) g.layerIds.push(right.id); });
           });
-          store.set({ sel: { layerId: right.id } });
+          store.set({ sel: { layerId: right.id }, ...(s.isolate === l.id ? { isolate: right.id } : {}) }); // the playhead is on the new half
         }
         return;
       }
@@ -424,6 +453,7 @@ function useShortcuts() {
       }
       if (k === 'escape') {
         if (s.peek) { store.set({ peek: null }); return; }
+        if (s.isolate && s.mode === 'edit') { exitIsolation(); return; }
         // first Esc clears the selection, the next one leaves a focused group
         if (s.keySel.length) { store.set({ keySel: [] }); return; }
         if (!Object.keys(s.sel).length && s.focusGroup) { store.set({ focusGroup: null }); return; }
@@ -446,6 +476,9 @@ function useShortcuts() {
         return;
       }
       if (s.mode === 'media') return;
+      // effects / properties copied in the panel (or effect JSON from anywhere) → onto the selected clips
+      const panel = readPanelClip(e.clipboardData?.getData('text/plain') ?? '');
+      if (panel) { e.preventDefault(); if (s.mode === 'edit') pastePanelClip(panel); return; }
       const wantClips = hasClips() && (clipboardKind.last === 'clips' || !hasClipKeys());
       if (wantClips) { e.preventDefault(); pasteClips(store.time); return; }
       if (hasClipKeys()) { e.preventDefault(); pasteKeys(store.time); }
@@ -509,6 +542,26 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', key);
     return () => { window.removeEventListener('mousedown', down); window.removeEventListener('keydown', key); };
   }, [peekMedia]);
+  // F2 on the Edit stage, text fields included: hides the panel / drawer if it shows, else brings back what it hid
+  // (captured, so it wins over the panel's own keys — renaming with F2 is for the Media stage)
+  const f2Hid = useRef<MediaMode | null>(null);
+  useEffect(() => {
+    if (mode !== 'edit') return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'F2' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (window as any).__mvModalKeys) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      const back = f2Hid.current;
+      f2Hid.current = null;
+      if (mediaMode !== 'collapsed') { f2Hid.current = mediaMode; setMediaMode('collapsed'); }
+      else if (peekMedia) setPeekMedia(false);
+      else if (back) setMediaMode(back);
+      else setPeekMedia(true);
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  });
   const mediaOff = mediaMode !== 'docked';
   const sideOff = useStore((s) => s.sideOff);
   // the Media panel sits left of the player on the edit stage
@@ -531,7 +584,7 @@ export const App: React.FC = () => {
       <div className={`mid ${withMedia ? 'with-media' : ''}`} style={{ gridTemplateColumns: cols }}>
         {withMedia ? (
           mediaOff
-            ? <button className={`media-rail ${peekMedia ? 'on' : ''}`} onClick={() => (mediaMode === 'full' ? setMediaMode('docked') : setPeekMedia(!peekMedia))} title={mediaMode === 'full' ? 'dock the Media panel' : 'open the Media panel over the player'}>Media <L.ChevronRight /></button>
+            ? <button className={`media-rail ${peekMedia ? 'on' : ''}`} onClick={() => { f2Hid.current = null; if (mediaMode === 'full') setMediaMode('docked'); else setPeekMedia(!peekMedia); }} title={mediaMode === 'full' ? 'dock the Media panel' : 'open the Media panel over the player (F2)'}>Media <L.ChevronRight /></button>
             : <div className="media-pane"><MediaPanel mode={mediaMode} setMode={setMediaMode} /></div>
         ) : null}
         {withMedia ? (mediaOff ? <div /> : <Splitter dir="x" size={mediaCol} min={160} max={mediaMax} sign={1} onSize={setMediaW} />) : null}
@@ -561,11 +614,15 @@ export const App: React.FC = () => {
       {mode === 'plan' ? <PlanScreen /> : null}
       {mode === 'media' ? <MediaScreen setMediaMode={setMediaMode} /> : null}
       <HoverPeek />
+      <EffectMenuHost />
       <TooltipHost />
       <HistoryHost />
       <AiLogHost />
       <ShortcutsHost />
+      <SkillDialogs />
+      <GenDialogs />
       <BusyToast />
+      <Toast />
       <FootageMenu />
     </div>
   );

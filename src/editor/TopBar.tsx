@@ -1,13 +1,13 @@
 // Top bar: project name · the stages (centred) · view menu | undo, redo, history | AI log | jobs | shortcuts | properties.
 import * as L from 'lucide-react';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { closeAiLog, toggleAiLog, useAiLogOpen } from './AiLog';
 import { toggleHistory } from './history/HistoryPanel';
 import { JobsButton } from './JobsPanel';
 import { LoadBar } from './LoadBar';
 import { lx } from './lyrics/state';
 import { pl, usePlan } from './plan/state';
-import { setCacheEnabled, setCacheSecs } from './previewCache';
+import { CACHE_AB, setCacheEnabled, setCacheSecs } from './previewCache';
 import { RenderStatus, openRender } from './RenderScreen';
 import { toggleShortcuts } from './Shortcuts';
 import { store, useStore, type Mode } from './store';
@@ -83,7 +83,8 @@ const ViewPanel: React.FC<{ close: () => void }> = ({ close }) => {
       </div>
       <div className="vp-row">
         <label className="chk" title="preview cache: while paused, the next seconds from the playhead render in the background (draft quality) and then play at full speed — the green bar on the ruler. For heavy timelines."><input type="checkbox" checked={pcache} onChange={(e) => setCacheEnabled(e.target.checked)} /> cache</label>
-        <select disabled={!pcache} value={pcacheSecs} onChange={(e) => setCacheSecs(Number(e.target.value))} title="how many seconds from the playhead to keep cached">
+        <select disabled={!pcache} value={pcacheSecs} onChange={(e) => setCacheSecs(Number(e.target.value))} title="what to keep cached: seconds from the playhead, or the whole A/B range (10 s while none is set). With A/B set, nothing outside it is cached.">
+          <option value={CACHE_AB}>A/B</option>
           {[5, 10, 20, 30, 60].map((n) => <option key={n} value={n}>{n}s</option>)}
         </select>
       </div>
@@ -112,9 +113,17 @@ const PropsToggle: React.FC = () => {
   const plan = mode === 'plan';
   const has = plan || mode === 'edit' || mode === 'daw';
   const on = has && (plan ? insp : !sideOff);
-  const label = !has ? 'no properties panel on this page' : on ? 'hide the properties panel' : 'show the properties panel';
+  const label = !has ? 'no properties panel on this page' : on ? 'hide the properties panel (F4)' : 'show the properties panel (F4)';
+  const toggle = () => (plan ? pl.set({ inspector: !insp }) : setSideOff(!sideOff));
+  // F4 from anywhere, text fields included (captured: they keep their keys to themselves)
+  useEffect(() => {
+    if (!has) return;
+    const key = (e: KeyboardEvent) => { if (e.key === 'F4' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) { e.preventDefault(); e.stopPropagation(); toggle(); } };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  });
   return (
-    <button className={`tb-ico ${on ? 'on' : ''}`} disabled={!has} onClick={() => (plan ? pl.set({ inspector: !insp }) : setSideOff(!sideOff))} title={label} aria-label={label}>
+    <button className={`tb-ico ${on ? 'on' : ''}`} disabled={!has} onClick={toggle} title={label} aria-label={label}>
       {on ? <L.PanelRightClose /> : <L.PanelRightOpen />}
     </button>
   );

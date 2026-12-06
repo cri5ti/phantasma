@@ -7,29 +7,35 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { allKeyTimes, EASINGS, isAnimated, shiftKeys } from '../core/params';
 import { isRemapped, sourceTime } from '../core/remap';
 import { REMAP_BAR_ROOM, RemapBar } from './RemapBar';
+import { onFrame } from '../core/frames';
 import type { Tempo } from '../core/tempo';
-import { auditionOf, clipLoops, containerOf, flowCovers, newTrack, overlaps, rippleClamp, rippleSet, sourceLen, type Container } from '../core/timeline';
+import { auditionOf, clipLoops, containerOf, flowCovers, footageLen, newTrack, overlaps, rippleClamp, rippleSet, sourceLen, trimLimits, type Container } from '../core/timeline';
 import type { Cue, Easing, Group, Layer, LyricLine, ParamMap, Track } from '../core/types';
+import { tagOf } from '../core/tags';
 import { getGen } from '../gen/registry';
 import { feedsVideo } from '../core/daw';
 import { assetsVersion, onAssets } from '../gen/assets';
-import { prevClip, TRANSITIONS, transWindows } from '../core/transitions';
+import { isShaderTrans, prevClip, transWindows } from '../core/transitions';
+import { transName } from '../comp/transDefs';
 import { addTransition, canExplode, editTransition, explodeSequence, removeTransition, rippleCut, rollCut, transRoom } from './transitionActions';
 import { AddMenu, useClickOutside } from './AddMenu';
-import { deleteKeys, duplicateKeys, isNumberRow, moveKeys, paramKeys, sameKey, setEase, setHandles, toggleDope, trackKeyRows, type KeyRow } from './dopesheet';
+import { deleteKeys, isNumberRow, keyDrag, layerTracks, paramKeys, sameKey, setEase, setHandles, toggleDope, trackKeyRows, type KeyRow } from './dopesheet';
 import { GRAPH_H, GRAPH_MAX, GRAPH_MIN, graphColor, GraphHead, GraphLane, graphRows, toggleGraph } from './Graph';
 import { EASE_LABELS, EaseIcon } from './Easing';
 import { useDismiss } from './useDismiss';
 import { cachedRuns, cacheVersion, subscribeCache } from './previewCache';
 import { addCue, moveCue, removeCue, renameCue } from './lyricsActions';
 import { addFilesToTimeline, clipboardMedia, isFileDrag, type DropSpot } from './pasteMedia';
+import { effectsOf, paramMaps } from '../core/effects';
+import { effectDef } from '../comp/effects';
+import { anchorOf } from './PickMenu';
 import { editGroup, groupLayers, groupOf, groupSpan, selectedLayerIds, setMembersEnabled, shiftGroup, ungroup } from './groups';
 import { cloneLayer } from '../core/project';
-import { fmtTime, store, useCompAudio, useStore, useTempo, type KeyRef } from './store';
+import { fmtTime, maxZoom, store, useCompAudio, useStore, useTempo, type KeyRef } from './store';
 import { drawStems, drawWave, stemsHeight } from './tlEnv';
 import {
   addTrack, canPlace, clipFromSrc, compact, cur, deleteClips, deleteTrack, dragSrc, DND_SRC, editCur, editTrack, exitComp, findClip, setEditMode, shiftClips,
-  mediaById, moveTrack, nestSelection, openComp, placeClip, replaceSource, shiftClipKeys, srcSpan, unnest, type Src,
+  exitIsolation, isolateClip, mediaById, moveTrack, nestSelection, openComp, placeClip, replaceSource, shiftClipKeys, srcSpan, unnest, type Src,
 } from './tracks';
 
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -51,7 +57,7 @@ const CUE_COLOR = '#4dd4ff';
 const NO_CUES: Cue[] = [];
 const NO_GROUPS: Group[] = [];
 
-const KIND_COLORS: Record<string, string> = { video: '#3b6ea8', image: '#3b8a8a', comp: '#6b5bd6', visualizer: '#8a4fd0', shader: '#c0508a', shape: '#7a7a3a', text: '#b07a2a', fill: '#555', particles: '#2f8a6a', scene: '#b0603a', skeleton: '#5a8f3c', deform: '#3c8f7a' };
+const KIND_COLORS: Record<string, string> = { video: '#3b6ea8', image: '#3b8a8a', comp: '#6b5bd6', visualizer: '#8a4fd0', shader: '#c0508a', shape: '#7a7a3a', text: '#b07a2a', fill: '#555', particles: '#2f8a6a', file: '#b0603a', skeleton: '#5a8f3c', deform: '#3c8f7a' };
 
 function layerColor(l: Layer) {
   if (l.color) return l.color;
@@ -96,7 +102,29 @@ function snapTargets(exclude?: string | Set<string>): [number, boolean][] {
   return pts;
 }
 
-function snap(t: number, exclude?: string | Set<string>, alt = false): number {
+/** where a dragged time ends up: pulled to what is near (see magnet), on a whole frame */
+const snap = (t: number, exclude?: string | Set<string>, alt = false) => onFrame(magnet(t, exclude, alt), store.state.project.fps);
+
+/**
+ * where the start of a dragged span [a, b] ends up: whichever end something pulls (the start wins), on a whole frame
+ */
+function snapSpan(a: number, b: number, exclude?: string | Set<string>, alt = false): number {
+  const ma = magnet(a, exclude, alt), mb = magnet(b, exclude, alt);
+  return onFrame(mb !== b && ma === a ? mb - (b - a) : ma, store.state.project.fps);
+}
+
+/**
+ * a trimmed clip edge: the edge of the clip's own source (footage / composition end or start) pulls first and from
+ * further off, ahead of anything on the timeline
+ */
+function snapTrim(t: number, own: number | null, exclude?: string | Set<string>, alt = false): number {
+  const s = store.state;
+  if (own !== null && s.snap && !alt && Math.abs(t - own) < 24 / s.zoom) return onFrame(own, s.project.fps);
+  return snap(t, exclude, alt);
+}
+
+/** t pulled to a nearby edge / marker / beat (song data — tempo, cues, lyrics — isn't tied to frames) */
+function magnet(t: number, exclude?: string | Set<string>, alt = false): number {
   const s = store.state;
   if (!s.snap || alt) return t;
   // other clips' edges are a strong magnet (so clips butt up against each other); markers, beats… pull lightly
@@ -261,18 +289,26 @@ export const Timeline: React.FC = () => {
   }, []);
   useZoomTarget(timelineOn, {
     label: 'timeline',
-    zoomIn: () => store.set({ zoom: Math.min(600, store.state.zoom * 1.5) }),
-    zoomOut: () => store.set({ zoom: Math.max(1, store.state.zoom / 1.5) }),
+    zoomIn: () => zoomBy(1.5),
+    zoomOut: () => zoomBy(1 / 1.5),
     fit: () => store.set({ zoom: Math.max(1, (width - 20) / dur), scroll: 0 }),
   });
 
   const X = (t: number) => (t - scroll) * zoom;
   const T = (x: number) => x / zoom + scroll;
+  /** zoom about the playhead when it is in view, else about the middle */
+  const zoomBy = (k: number) => {
+    const s = store.state;
+    const z = Math.max(1, Math.min(maxZoom(s.project.fps), s.zoom * k));
+    const px = (store.time - s.scroll) * s.zoom;
+    const x = px >= 0 && px <= width ? px : width / 2;
+    store.set({ zoom: z, scroll: Math.max(0, s.scroll + x / s.zoom - x / z) });
+  };
 
   // ---- entering a composition fits it to the view (leaving restores the outer view: exitComp) -----------------
   const trailLen = useRef(trail.length);
   useEffect(() => {
-    if (trail.length > trailLen.current && compId) store.set({ zoom: Math.max(1, Math.min(600, (width - 40) / Math.max(0.5, dur))), scroll: 0 });
+    if (trail.length > trailLen.current && compId) store.set({ zoom: Math.max(1, Math.min(maxZoom(fps), (width - 40) / Math.max(0.5, dur))), scroll: 0 });
     trailLen.current = trail.length;
   }, [compId, trail.length]);
 
@@ -293,17 +329,31 @@ export const Timeline: React.FC = () => {
     ctx.fillRect(0, 0, width, RULER_H);
     // past the end of a composition
     if (X(dur) < width) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(Math.max(0, X(dur)), 0, width, TOP_H); }
-    const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
-    const major = steps.find((s) => s * zoom >= 70) ?? 60;
+    // labels every `major` frames, counted within each second: steps under a second are the ones that divide it
+    const second = Math.max(1, Math.round(fps)), framePx = zoom / fps;
+    const steps = [...Array.from({ length: second - 1 }, (_, i) => i + 1).filter((n) => second % n === 0), ...[1, 2, 5, 10, 15, 30, 60].map((n) => n * second)];
+    const major = steps.find((n) => n * framePx >= (n < second ? 44 : 70)) ?? 60 * second;
     ctx.font = '10px ui-monospace, monospace';
     ctx.fillStyle = fg;
     ctx.strokeStyle = fg;
-    for (let t = Math.floor(t0 / major) * major; t <= t1; t += major) {
-      const x = Math.round(X(t)) + 0.5;
-      ctx.globalAlpha = 0.6;
-      ctx.beginPath(); ctx.moveTo(x, RULER_H - 8); ctx.lineTo(x, RULER_H); ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.fillText(fmtTime(t).replace(/\.00$/, ''), x + 3, 11);
+    if (framePx >= 6) {
+      ctx.globalAlpha = 0.3;
+      for (let f = Math.floor(t0 * fps); f <= t1 * fps; f++) {
+        const x = Math.round(X(f / fps)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(x, RULER_H - 4); ctx.lineTo(x, RULER_H); ctx.stroke();
+      }
+    }
+    const group = Math.max(second, major);
+    for (let base = Math.floor((t0 * fps) / group) * group; base <= t1 * fps; base += group) {
+      for (let k = 0; k < group; k += major) {
+        const t = (base + k) / fps;
+        const x = Math.round(X(t)) + 0.5;
+        if (x < -80 || x > width) continue;
+        ctx.globalAlpha = 0.6;
+        ctx.beginPath(); ctx.moveTo(x, RULER_H - 8); ctx.lineTo(x, RULER_H); ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.fillText(k ? `${k}f` : fmtTime(t).replace(/\.00$/, ''), x + 3, 11);
+      }
     }
     if (inP !== null || outP !== null) {
       const a = X(inP ?? 0), b = X(outP ?? dur);
@@ -401,6 +451,15 @@ export const Timeline: React.FC = () => {
       ctx.globalAlpha = b.bar ? 0.9 : 0.35;
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, lanesH); ctx.stroke();
     }
+    // zoomed in far enough: a line per frame
+    if (zoom / fps >= 8) {
+      ctx.strokeStyle = grid;
+      ctx.globalAlpha = 0.3;
+      for (let f = Math.floor(scroll * fps); f <= T(width) * fps; f++) {
+        const x = Math.round(X(f / fps)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, lanesH); ctx.stroke();
+      }
+    }
     ctx.globalAlpha = 1;
     tempo.sections.forEach((s) => {
       const x = Math.round(X(s.start)) + 0.5;
@@ -464,7 +523,7 @@ export const Timeline: React.FC = () => {
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
     }
-  }, [width, zoom, scroll, tempo, lanesH, rows, groupRows, project.cues, inP, outP, loopOn, dur, inComp, trackSel]);
+  }, [width, zoom, scroll, fps, tempo, lanesH, rows, groupRows, project.cues, inP, outP, loopOn, dur, inComp, trackSel]);
 
   // ---- focus a group: zoom to it (and back when leaving) -----------------------------
   const preFocus = useRef<{ zoom: number; scroll: number } | null>(null);
@@ -488,13 +547,14 @@ export const Timeline: React.FC = () => {
     const upd = () => {
       const s = store.state;
       const x = (store.time - s.scroll) * s.zoom;
-      playheadRefs.forEach((r) => { if (r.current) r.current.style.transform = `translateX(${x}px)`; });
+      const fw = s.zoom / s.project.fps; // zoomed in: shade the frame being shown
+      playheadRefs.forEach((r) => { if (r.current) { r.current.style.transform = `translateX(${x}px)`; r.current.style.setProperty('--frame-w', `${fw >= 6 ? fw : 0}px`); } });
       // follow during playback
       if (s.playing && (x > width - 40 || x < 0)) store.set({ scroll: Math.max(0, store.time - 20 / s.zoom) });
     };
     upd();
     return store.subscribeTime(upd);
-  }, [zoom, scroll, width]);
+  }, [zoom, scroll, width, fps]);
 
   // ---- wheel: zoom / scroll ---------------------------------------------------------
   useEffect(() => {
@@ -533,12 +593,12 @@ export const Timeline: React.FC = () => {
         e.preventDefault();
         const mx = e.clientX - rect.left;
         const tm = mx / s.zoom + s.scroll;
-        const z = Math.max(1, Math.min(600, s.zoom * Math.exp(-e.deltaY * 0.0015)));
+        const z = Math.max(1, Math.min(maxZoom(s.project.fps), s.zoom * Math.exp(-e.deltaY * 0.0015)));
         store.set({ zoom: z, scroll: Math.max(0, tm - mx / z) });
       } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.clientY - rect.top < TOP_H || (e.target as HTMLElement).closest?.('.tl-lyrics')) {
         e.preventDefault();
         const d = (e.deltaX || e.deltaY) / s.zoom;
-        store.set({ scroll: Math.max(0, Math.min(store.duration - 2, s.scroll + d)) });
+        store.set({ scroll: Math.max(0, Math.min(store.duration - Math.min(2, 200 / s.zoom), s.scroll + d)) });
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -574,8 +634,8 @@ export const Timeline: React.FC = () => {
       store.seek(cue.t);
       const move = (ev: MouseEvent) => {
         const nt = Math.max(0, T(ev.clientX - rect.left));
-        moveCue(cue.id, ev.shiftKey ? snap(nt, undefined, false) : nt);
-        store.seek(ev.shiftKey ? snap(nt, undefined, false) : nt);
+        moveCue(cue.id, ev.shiftKey ? magnet(nt) : nt);
+        store.seek(ev.shiftKey ? magnet(nt) : nt);
       };
       const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
       window.addEventListener('mousemove', move);
@@ -588,7 +648,7 @@ export const Timeline: React.FC = () => {
       const bi = project.tempo.findIndex((s, i) => i > 0 && Math.abs(X(s.start) - x) < 5);
       if (bi > 0) {
         const move = (ev: MouseEvent) => {
-          const nt = snap(T(ev.clientX - rect.left), undefined, ev.altKey);
+          const nt = magnet(T(ev.clientX - rect.left), undefined, ev.altKey);
           store.edit((p) => {
             const lo = p.tempo[bi - 1].start + 0.1, hi = p.tempo[bi].end - 0.1;
             const v = +Math.max(lo, Math.min(hi, nt)).toFixed(3);
@@ -606,7 +666,7 @@ export const Timeline: React.FC = () => {
       if (e.detail === 2 && i >= 0) {
         store.edit((p) => {
           const cs = p.tempo[i];
-          const at = +snap(t).toFixed(3);
+          const at = +magnet(t).toFixed(3);
           if (at <= cs.start + 0.1 || at >= cs.end - 0.1) return;
           p.tempo.splice(i + 1, 0, { ...cs, start: at, label: `${cs.label}b` });
           cs.end = at;
@@ -638,6 +698,9 @@ export const Timeline: React.FC = () => {
   // ripple drag: the clips that follow along (outlined)
   const [rippling, setRippling] = useState<Set<string> | null>(null);
   const editMode = useStore((s) => s.editMode);
+  const isolate = useStore((s) => s.isolate);
+  /** pressing on any other item brings the full composition back */
+  const leaveIsolation = (e: React.MouseEvent, id?: string) => { if (e.button === 0 && isolate && isolate !== id) exitIsolation(); };
 
   // ---- clip drag: time (snapping) + track (vertical; onto a boundary = new track there) ------------------------------
   const onClipDown = (e: React.MouseEvent, l: Layer, mode: 'move' | 'l' | 'r', dupDone = false) => {
@@ -649,9 +712,12 @@ export const Timeline: React.FC = () => {
     if (e.ctrlKey || e.metaKey) { toggleLayerSel(l.id); return; }
     if (shiftHeld && locked(l)) { shiftSelect(); return; }
     if (e.detail === 2 && mode === 'move') {
-      // double-click: open a composition / show footage in the Media panel
+      // double-click: open a composition; any other clip is isolated (footage also shows in the Media panel)
       if (l.kind === 'comp' && l.comp) openComp(l.comp, l);
-      else if (l.media) store.set({ mediaSel: l.media });
+      else {
+        if (l.media) store.set({ mediaSel: l.media });
+        isolateClip(l.id, T(e.clientX - lanesRef.current!.getBoundingClientRect().left));
+      }
       return;
     }
     if (e.altKey && mode === 'move' && !dupDone && !locked(l)) {
@@ -698,6 +764,7 @@ export const Timeline: React.FC = () => {
         dt = snap(orig.start + dt, ids, ev.altKey) - orig.start;
         dt = Math.max(-minStart, dt);
         if (ripple) dt = rippleClamp(c, ids, dt);
+        dt = onFrame(dt, fps);
         const shift = dt - lastDt;
         lastDt = dt;
         const z = zoneAt(laneY(ev.clientY), rows, c.tracks.length);
@@ -727,20 +794,24 @@ export const Timeline: React.FC = () => {
     const moveFollowers = (d: Parameters<Parameters<typeof editCur>[0]>[0], to: number) => { shiftClips(d, after, to - lastShift); lastShift = to; };
     const remapped = isRemapped(l); // trims leave a time remap's keys (and so the picture at each moment) where they are
     let lastCut = 0; // ripple head trim of a remapped clip: how far its time keys have moved up so far
+    // as the clip was when grabbed: where its source runs out / begins, and how far the edges may be pulled
+    const { project, media } = store.state;
+    const srcLen = footageLen(l, project, media);
+    const rate = sp > 0 ? sp : 1;
+    const srcStart = srcLen !== null && orig.offset > 0 ? l.start - onFrame(orig.offset / rate, fps) : null;
+    const limits = trimLimits(l, project, media);
     const move = (ev: MouseEvent) => {
       if (!moved && Math.abs(ev.clientX - sx) < 2 && Math.abs(laneY(ev.clientY) - laneY(e.clientY)) < 3) return;
       moved = true;
       let dt = (ev.clientX - sx) / zoom;
       if (mode === 'move') {
         const skip = new Set([l.id, ...after]);
-        let ns = snap(orig.start + dt, skip, ev.altKey);
-        const ne = snap(orig.end + dt, skip, ev.altKey);
-        if (ne !== orig.end + dt && ns === orig.start + dt) ns = ne - (orig.end - orig.start);
-        dt = Math.max(-orig.start, ns - orig.start);
+        dt = Math.max(-orig.start, snapSpan(orig.start + dt, orig.end + dt, skip, ev.altKey) - orig.start);
         const z = zoneAt(laneY(ev.clientY), rows, c.tracks.length);
         // hard to overlap a neighbour on the target track (Alt / snap off = free)
         if (store.state.snap && !ev.altKey && !ripple) dt = Math.max(-orig.start, resistOverlap(c.layers, z?.kind === 'track' ? z.id : l.track, skip, orig.start, orig.end, dt, 36 / zoom));
         if (ripple) dt = rippleClamp(c, skip, dt);
+        dt = onFrame(dt, fps);
         const shift = dt - lastDt;
         lastDt = dt;
         pendingGap = z?.kind === 'gap' ? z.index : null;
@@ -760,12 +831,12 @@ export const Timeline: React.FC = () => {
           const skip = new Set([l.id, ...after]);
           if (mode === 'l') {
             // trimming the head moves the in-point too, so the picture stays where it was (footage / comps)
-            const ns = +Math.max(0, Math.min(orig.end - 0.05, snap(orig.start + dt, skip, ev.altKey))).toFixed(4);
+            const ns = Math.max(0, limits.minStart, Math.min(orig.end - 1 / fps, snapTrim(orig.start + dt, srcStart, skip, ev.altKey)));
             if (ripple) {
               // ripple head trim: the clip keeps its place and loses (or gains) the time at its head; what follows
               // closes up behind it
               let cut = ns - orig.start;
-              cut = -rippleClamp(c, after, -cut, self);
+              cut = onFrame(-rippleClamp(c, after, -cut, self), fps);
               x.start = orig.start;
               x.end = +(orig.end - cut).toFixed(4);
               if (hasIn) x.params.offset = +Math.max(0, orig.offset + cut * sp).toFixed(4);
@@ -776,9 +847,9 @@ export const Timeline: React.FC = () => {
               if (hasIn) x.params.offset = +Math.max(0, orig.offset + (ns - orig.start) * sp).toFixed(4);
             }
           } else {
-            let ne = +Math.max(orig.start + 0.05, snap(orig.end + dt, skip, ev.altKey)).toFixed(4);
+            let ne = Math.max(orig.start + 1 / fps, Math.min(limits.maxEnd, snapTrim(orig.end + dt, srcLen === null ? null : orig.start + srcLen, skip, ev.altKey)));
             if (ripple) {
-              const delta = rippleClamp(c, after, ne - orig.end, self);
+              const delta = onFrame(rippleClamp(c, after, ne - orig.end, self), fps);
               ne = +(orig.end + delta).toFixed(4);
               moveFollowers(d, delta);
             }
@@ -992,10 +1063,7 @@ export const Timeline: React.FC = () => {
     let lastDt = 0;
     const move = (ev: MouseEvent) => {
       let dt = (ev.clientX - sx) / zoom;
-      let ns = snap(sp.a + dt, ids, ev.altKey);
-      const ne = snap(sp.b + dt, ids, ev.altKey);
-      if (ne !== sp.b + dt && ns === sp.a + dt) ns = ne - (sp.b - sp.a);
-      dt = Math.max(-sp.a, ns - sp.a);
+      dt = onFrame(Math.max(-sp.a, snapSpan(sp.a + dt, sp.b + dt, ids, ev.altKey) - sp.a), fps);
       const shift = dt - lastDt;
       lastDt = dt;
       const row = Math.max(0, Math.min(groupRows, row0 + Math.round((ev.clientY - sy) / ROW_H)));
@@ -1011,31 +1079,16 @@ export const Timeline: React.FC = () => {
     store.seek(kt);
     const sx = e.clientX;
     let last = kt;
-    // alt-drag: duplicate every key at this time (copies stay behind); snapping stays on
+    // every param keyed at this time moves; alt-drag: copies move, the keys stay (snapping stays on)
     const dup = e.altKey;
-    let copied = false;
+    const refs = layerTracks(l).flatMap((tr) => tr.keys.filter((k) => Math.abs(k.t - kt) < 1e-3).map((k) => ({ layer: l.id, path: tr.path, t: k.t })));
+    let drag: ReturnType<typeof keyDrag> | undefined;
     const merge = `key-${l.id}-${kt}-${Date.now()}`;
     const move = (ev: MouseEvent) => {
-      const nt = +snap(kt + (ev.clientX - sx) / zoom, l.id, ev.altKey && !dup).toFixed(4);
+      const nt = Math.max(0, snap(kt + (ev.clientX - sx) / zoom, l.id, ev.altKey && !dup));
       if (nt === last) return;
-      const from = last;
       last = nt;
-      const first = dup && !copied;
-      copied = true;
-      editCur((d) => {
-        const x = d.layers.find((y) => y.id === l.id)!;
-        const moveK = (m: ParamMap) => {
-          for (const v of Object.values(m)) if (isAnimated(v) && v.$k) {
-            const k = v.$k.find((k) => Math.abs(k.t - from) < 1e-3);
-            if (!k) continue;
-            if (first) v.$k.push({ ...k });
-            k.t = nt;
-            v.$k.sort((a, b) => a.t - b.t);
-          }
-        };
-        moveK(x.params as ParamMap);
-        x.masks.forEach((m) => moveK(m.params as ParamMap));
-      }, merge);
+      (drag ??= keyDrag(refs, dup, merge))(nt - kt);
       store.seek(nt);
     };
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
@@ -1072,7 +1125,7 @@ export const Timeline: React.FC = () => {
       if (!dragged && Math.abs(ev.clientX - x0) < 4) return;
       dragged = true;
       const t = +Math.max(0, snap(T(ev.clientX - rect.left))).toFixed(3);
-      b = Math.min(limit, Math.max(d.a + 0.1, t));
+      b = Math.min(limit, Math.max(d.a + 1 / fps, t));
       setGhost({ zone, a: d.a, b, label, ok: true });
     };
     const up = () => {
@@ -1152,8 +1205,8 @@ export const Timeline: React.FC = () => {
     }
     if (!selKeys.some((k) => sameKey(k, ref))) selKeys = [ref];
     store.set({ keySel: selKeys, sel: { layerId } });
-    const from = selKeys.map((k) => k.t);
     let cs = selKeys;
+    let drag: ReturnType<typeof keyDrag> | undefined;
     let moved = false;
     const sx = e.clientX;
     const merge = `dkeys-${Date.now()}`;
@@ -1161,12 +1214,11 @@ export const Timeline: React.FC = () => {
     const dup = e.altKey;
     const move = (ev: MouseEvent) => {
       if (!moved && Math.abs(ev.clientX - sx) < 3) return;
-      if (!moved && dup) duplicateKeys(cs, merge);
       moved = true;
       const raw = kt + (ev.clientX - sx) / store.state.zoom;
       // snap the grabbed key (not to the playhead: it doesn't follow during the drag)
       const tgt = Math.max(0, snap(raw, undefined, ev.altKey && !dup));
-      cs = moveKeys(cs, from, tgt - kt, merge);
+      cs = (drag ??= keyDrag(selKeys, dup, merge))(tgt - kt);
       store.set({ keySel: cs });
     };
     const up = () => {
@@ -1270,8 +1322,8 @@ export const Timeline: React.FC = () => {
               <button onClick={() => store.set({ snap: !snapOn })} title="snap clips and the playhead to edges, markers and beats — hold Alt while dragging to turn it off for that drag">{snapOn ? <L.SquareCheck /> : <L.Square />} Snap</button>
               <div className="sep" />
               <button onClick={() => { store.set({ zoom: Math.max(1, (width - 20) / dur), scroll: 0 }); setViewOpen(false); }}><L.Maximize /> Fit to window</button>
-              <button onClick={() => store.set({ zoom: zoom * 1.5 })}><L.ZoomIn /> Zoom in <i>ctrl+wheel</i></button>
-              <button onClick={() => store.set({ zoom: Math.max(1, zoom / 1.5) })}><L.ZoomOut /> Zoom out</button>
+              <button onClick={() => zoomBy(1.5)}><L.ZoomIn /> Zoom in <i>ctrl+wheel</i></button>
+              <button onClick={() => zoomBy(1 / 1.5)}><L.ZoomOut /> Zoom out</button>
             </div>
           ) : null}
         </div>
@@ -1377,7 +1429,7 @@ export const Timeline: React.FC = () => {
             ))}
             <div className="head droppad" style={{ height: DROP_PAD }} title="drop media here for a new bottom track"><L.Plus /></div>
           </div>
-          <div className={`tl-lanes ${placing ? 'placing' : ''}`} ref={lanesRef} style={{ width, height: lanesH }} onMouseDown={onLaneDown} onMouseDownCapture={onPlaceDown} onMouseMove={onPlaceMove}
+          <div className={`tl-lanes ${placing ? 'placing' : ''} ${isolate ? 'isolating' : ''}`} ref={lanesRef} style={{ width, height: lanesH }} onMouseDown={onLaneDown} onMouseDownCapture={onPlaceDown} onMouseMove={onPlaceMove}
             onDragOver={onLanesDragOver} onDrop={onLanesDrop}
             onDragLeave={(e) => { if (!lanesRef.current?.contains(e.relatedTarget as Node)) setGhost(null); }}
             onMouseLeave={() => { if (placing) setGhost(null); }}>
@@ -1390,6 +1442,7 @@ export const Timeline: React.FC = () => {
                 <div key={g.id} data-group={g.id}
                   className={`gclip ${sel.groupId === g.id ? 'sel' : ''} ${focus && focus.id !== g.id ? 'dimmed' : ''} ${focus?.id === g.id ? 'focused' : ''} ${allOff ? 'off' : ''}`}
                   style={{ left: X(sp.a), width: Math.max(8, (sp.b - sp.a) * zoom), top: (g.row ?? 0) * ROW_H + 3, height: ROW_H - 7, ['--gc' as any]: g.color ?? '#e0a040' }}
+                  onMouseDownCapture={leaveIsolation}
                   onMouseDown={(e) => onGroupDown(e, g)}
                   title={`${g.name} · ${g.layerIds.length} clips · ${fmtTime(sp.a)} → ${fmtTime(sp.b)}\ndrag = move all · drag up/down = group row · dbl-click = focus`}>
                   <button className="gtog" onClick={(e) => { e.stopPropagation(); editGroup(g.id, (x) => { x.collapsed = !x.collapsed; }); }} title={g.collapsed ? 'expand: show the clips' : 'collapse: hide the clips'}>{g.collapsed ? <L.ChevronRight /> : <L.ChevronDown />}</button>
@@ -1436,10 +1489,12 @@ export const Timeline: React.FC = () => {
                     const a = X(l.start), b = X(l.end);
                     const isSel = isSelLayer(l.id);
                     const grp = memberOf.get(l.id);
+                    const tag = tagOf(project, l);
                     const fl = sourceLen(l, project, localMedia);
                     const loops = clipLoops(l);
                     const beyond = fl !== null && l.end - l.start > fl + 0.02;
-                    const keys = isSel ? [...new Set([...allKeyTimes(l.params), ...l.masks.flatMap((m) => allKeyTimes(m.params))])] : [];
+                    const holds = l.kind === 'video' && l.params.hold === true;
+                    const keys = isSel ? [...new Set(paramMaps(l).flatMap(allKeyTimes))] : [];
                     const m = mediaById(l.media);
                     // footage: its thumbnail · generators that have a picture (faces, backgrounds, images): that
                     const gref = !m && l.kind === 'gen' ? getGen(l.gen)?.thumb?.(l.params as Record<string, unknown>) : undefined;
@@ -1455,14 +1510,15 @@ export const Timeline: React.FC = () => {
                       <div
                         key={l.id}
                         data-layer={l.id}
-                        className={`clip k-${l.kind} ${tall && thumb ? 'tall' : ''} ${isSel ? 'sel' : ''} ${rippling?.has(l.id) ? 'rip' : ''} ${l.enabled ? '' : 'off'} ${locked(l) ? 'locked' : ''} ${ghost?.replace === l.id ? 'replace' : ''} ${t.hidden ? 'hiddentrack' : ''}`}
-                        style={{ left: a, width: Math.max(4, b - a), top: top + 3, height: ch - 7, background: layerColor(l), boxShadow: grp && !isSel ? `inset 0 -2px 0 ${grp.color}` : undefined }}
+                        className={`clip k-${l.kind} ${tag ? 'tagged' : ''} ${tall && thumb ? 'tall' : ''} ${isSel ? 'sel' : ''} ${rippling?.has(l.id) ? 'rip' : ''} ${l.enabled ? '' : 'off'} ${locked(l) ? 'locked' : ''} ${ghost?.replace === l.id ? 'replace' : ''} ${t.hidden ? 'hiddentrack' : ''} ${isolate === l.id ? 'iso' : ''}`}
+                        style={{ left: a, width: Math.max(4, b - a), top: top + 3, height: ch - 7, background: tag?.color ?? layerColor(l), boxShadow: grp && !isSel ? `inset 0 -2px 0 ${grp.color}` : undefined }}
+                        onMouseDownCapture={(e) => leaveIsolation(e, l.id)}
                         onMouseDown={(e) => onClipDown(e, l, 'move')}
-                        title={`${l.name}  ${fmtTime(l.start)} → ${fmtTime(l.end)}\n${srcLabel}${fl !== null ? `
-source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : ' - nothing after the dashed line (loop is off)') : ''}` : ''}${remapped ? `\ntime remap: source ${sourceTime(l, l.start, playLen).toFixed(2)} s → ${sourceTime(l, l.end, playLen).toFixed(2)} s${ch - 7 >= REMAP_BAR_ROOM ? '' : ' (a taller row, alt+wheel, labels the speeds)'}` : ''}${l.kind === 'comp' ? '\ndbl-click = open the composition' : ''}\ndrag = move (up/down = other track, onto a track edge = new track) · Alt+drop media on it = replace the source`}
+                        title={`${l.name}  ${fmtTime(l.start)} → ${fmtTime(l.end)}\n${srcLabel}${tag ? ` · tag ${tag.n}${tag.label ? ` “${tag.label}”` : ''}` : ''}${fl !== null ? `
+source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : holds ? ' - the last frame is held after the dashed line' : ' - nothing after the dashed line (loop is off)') : ''}` : ''}${remapped ? `\ntime remap: source ${sourceTime(l, l.start, playLen).toFixed(2)} s → ${sourceTime(l, l.end, playLen).toFixed(2)} s${ch - 7 >= REMAP_BAR_ROOM ? '' : ' (a taller row, alt+wheel, labels the speeds)'}` : ''}${l.kind === 'comp' ? '\ndbl-click = open the composition' : '\ndbl-click = isolate (this clip alone on the player)'}\ndrag = move (up/down = other track, onto a track edge = new track) · Alt+drop media on it = replace the source`}
                       >
                         {thumb && b - a > 30 ? <div className="cthumb" style={{ backgroundImage: `url("${thumb}")` }} /> : null}
-                        <div className="grip l" onMouseDown={(e) => onClipDown(e, l, 'l')} />
+                        <div className={`grip l ${sorted.some((o) => o !== l && Math.abs(o.end - l.start) * zoom < 8) ? 'in' : ''}`} onMouseDown={(e) => onClipDown(e, l, 'l')} />
                         {l.fadeIn > 0 ? <div className="fade in" style={{ width: Math.min(b - a, l.fadeIn * zoom) }} title={`fade in ${l.fadeIn.toFixed(2)}s — full opacity from ${fmtTime(l.start + l.fadeIn)}`}><FadeRamp up /></div> : null}
                         {l.fadeOut > 0 ? <div className="fade out" style={{ width: Math.min(b - a, l.fadeOut * zoom) }} title={`fade out ${l.fadeOut.toFixed(2)}s — starts at ${fmtTime(l.end - l.fadeOut)}`}><FadeRamp /></div> : null}
                         {b - a > 16 ? (
@@ -1472,13 +1528,13 @@ source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : 
                           </>
                         ) : null}
                         {remapped ? <RemapBar l={l} zoom={zoom} x={a} view={width} room={ch - 7} len={playLen} loops={loops} /> : null}
-                        {beyond ? <div className={`beyond ${loops ? 'loop' : 'empty'}`} style={{ left: fl! * zoom }} /> : null}
+                        {beyond ? <div className={`beyond ${loops ? 'loop' : holds ? 'hold' : 'empty'}`} style={{ left: fl! * zoom }} /> : null}
                         {beyond && loops ? Array.from({ length: Math.min(40, Math.ceil((l.end - l.start) / fl!) - 1) }, (_, i) => i + 2).filter((n) => n * fl! < l.end - l.start - 0.02).map((n) => <div key={n} className="loopmark" style={{ left: n * fl! * zoom }} />) : null}
-                        <span className="clabel">{l.kind === 'comp' ? <><L.SquareStack /> </> : null}{l.media && streamedIds.has(l.media) ? <><L.Cloud /> </> : null}{l.params.flow === true && m ? (flowCovers(m.flow, l, m) ? <b className="flowtag" title={`optical flow ×${m.flow!.factor}`}>≈</b> : <b className="flowtag missing" title={m.flow ? 'optical flow is on, but this clip shows source outside the computed range — recompute (Inspector → Media)' : 'optical flow is on but not computed yet (Inspector → Media)'}>≈?</b>) : null}{l.name}</span>
+                        <span className="clabel">{l.kind === 'comp' ? <><L.SquareStack /> </> : null}{effectsOf(l).length ? <b className={`fxtag ${effectsOf(l).some((e) => e.enabled) ? '' : 'off'}`} title={`effects: ${effectsOf(l).map((e) => `${effectDef(e.type)?.name ?? e.type}${e.enabled ? '' : ' (off)'}`).join(' → ')}`}>fx</b> : null}{l.media && streamedIds.has(l.media) ? <><L.Cloud /> </> : null}{l.params.flow === true && m ? (flowCovers(m.flow, l, m) ? <b className="flowtag" title={`optical flow ×${m.flow!.factor}`}>≈</b> : <b className="flowtag missing" title={m.flow ? 'optical flow is on, but this clip shows source outside the computed range — recompute (Inspector → Media)' : 'optical flow is on but not computed yet (Inspector → Media)'}>≈?</b>) : null}{l.name}</span>
                         {keys.map((kt) => (
                           <div key={kt} className="key" style={{ left: (kt - l.start) * zoom - 5 }} onMouseDown={(e) => onKeyDown(e, l, kt)} title={`key @ ${fmtTime(kt)}\ndrag = move · alt-drag = duplicate`} />
                         ))}
-                        <div className="grip r" onMouseDown={(e) => onClipDown(e, l, 'r')} />
+                        <div className={`grip r ${sorted.some((o) => o !== l && Math.abs(o.start - l.end) * zoom < 8) ? 'in' : ''}`} onMouseDown={(e) => onClipDown(e, l, 'r')} />
                       </div>
                     );
                   })}
@@ -1498,15 +1554,15 @@ source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : 
                     const a = w ? w.a : l.trans.a, bb = w ? w.b : l.trans.b;
                     const x0 = X(l.start - a), x1 = X(l.start + bb);
                     if (x1 < -10 || x0 > width + 10) return null;
-                    const def = TRANSITIONS[l.trans.type];
+                    const shaderT = isShaderTrans(l.trans.type);
                     return (
-                      <div key={`t${l.id}`} className={`trans t-${l.trans.type} ${tsel ? 'sel' : ''}`}
+                      <div key={`t${l.id}`} className={`trans t-${shaderT ? 'shader' : l.trans.type} ${tsel ? 'sel' : ''}`}
                         style={{ left: x0, width: Math.max(6, x1 - x0), top: top + ch - 4 - 11, height: 11 }}
                         onMouseDown={(e) => onTransDown(e, l, 'body')}
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); store.set({ sel: { trans: l.id } }); }}
-                        title={`${def?.name ?? l.trans.type} ${prev.name} → ${l.name}: ${(a + bb).toFixed(2)}s (${a.toFixed(2)} before the cut, ${bb.toFixed(2)} after)\ndrag = move the cut · drag an end = that side (Shift = both sides) · Del = remove`}>
+                        title={`${transName(l.trans.type)} ${prev.name} → ${l.name}: ${(a + bb).toFixed(2)}s (${a.toFixed(2)} before the cut, ${bb.toFixed(2)} after)\ndrag = move the cut · drag an end = that side (Shift = both sides) · Del = remove`}>
                         <div className="cutline" style={{ left: cx - x0 }} />
-                        {x1 - x0 > 44 ? <span className="tlabel">{l.trans.type === 'morph' ? '⧓' : '⨯'} {(a + bb).toFixed(1)}s</span> : null}
+                        {x1 - x0 > 44 ? <span className="tlabel">{l.trans.type === 'morph' ? '⧓' : shaderT ? '◈' : '⨯'} {(a + bb).toFixed(1)}s</span> : null}
                         <div className="th a" onMouseDown={(e) => onTransDown(e, l, 'a')} />
                         <div className="th b" onMouseDown={(e) => onTransDown(e, l, 'b')} />
                       </div>
@@ -1546,7 +1602,7 @@ const FadeRamp: React.FC<{ up?: boolean }> = ({ up }) => (
 
 const auditionFor = (id: string) => auditionOf(store.state.project, id);
 
-const layerHasKeys = (l: Layer) => allKeyTimes(l.params).length > 0 || l.masks.some((m) => allKeyTimes(m.params).length > 0);
+const layerHasKeys = (l: Layer) => paramMaps(l).some((m) => allKeyTimes(m).length > 0);
 
 
 /** right-click on a keyframe (dopesheet or graph): easing and bezier handles for the selected keys, delete */
@@ -1618,7 +1674,7 @@ const TimelineMenu: React.FC<{ x: number; y: number; t: number; zoom: number; cl
   const left = Math.min(x, window.innerWidth - 250), top = Math.max(8, Math.min(y, window.innerHeight - (near ? 440 : 330)));
   return (
     <div className="popover ctxmenu" ref={ref} style={{ left, top, maxHeight: window.innerHeight - top - 8 }} onContextMenu={(e) => e.preventDefault()}>
-      <ClipItems target={target} act={act} />
+      <ClipItems target={target} at={t} act={act} />
       <TrackItems target={target} act={act} />
       <GroupItems target={target} act={act} />
       <div className="cat">Loop</div>
@@ -1692,7 +1748,7 @@ const LyricsLaneView: React.FC<{ lines: LyricLine[]; width: number; zoom: number
   };
   const timeAt = (ev: MouseEvent) => {
     const t = T(ev.clientX - laneRef.current!.getBoundingClientRect().left);
-    return ev.shiftKey ? snap(t, undefined, false) : t; // lyrics are precise by default; Shift snaps to beats/cues
+    return ev.shiftKey ? magnet(t) : t; // lyrics are precise by default; Shift snaps to beats/cues
   };
   const drag = (move: (ev: MouseEvent) => void) => {
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
@@ -1807,6 +1863,9 @@ const LyricsLaneView: React.FC<{ lines: LyricLine[]; width: number; zoom: number
           const a = l.words[0].t, b = l.words[l.words.length - 1].e;
           if (!vis(a, b)) return null;
           const on = sel?.line === l.id;
+          const li = lines.indexOf(l), grabs = (b - a) * zoom >= 24;
+          const freeL = grabs && !lines.slice(0, li).some((o) => o.words.length && (a - o.words[o.words.length - 1].e) * zoom < 8);
+          const freeR = grabs && !lines.slice(li + 1).some((o) => o.words.length && (o.words[0].t - b) * zoom < 8);
           return (
             <div key={l.id} data-line={l.id} className={`lyr-line ${on && sel?.word === undefined ? 'sel' : on ? 'part' : ''}`}
               style={{ left: X(a), width: Math.max(3, (b - a) * zoom), height: LYR_LINE_H - 4 }}
@@ -1814,6 +1873,8 @@ const LyricsLaneView: React.FC<{ lines: LyricLine[]; width: number; zoom: number
               onMouseMove={(e) => { e.currentTarget.style.cursor = lineEdge(e.clientX, a, b) ? 'ew-resize' : 'grab'; }}
               title={`${fmtTime(a)}–${fmtTime(b)}${l.section ? ` · ${l.section}` : ''}\n${l.words.map((w) => w.w).join(' ')}\ndrag = move the line · drag an edge = resize, scaling all words proportionally · dbl-click = show words`}>
               <span>{l.words.map((w) => w.w).join(' ')}</span>
+              {freeL ? <i className="lyr-edge l" /> : null}
+              {freeR ? <i className="lyr-edge r" /> : null}
             </div>
           );
         })}
@@ -1821,6 +1882,7 @@ const LyricsLaneView: React.FC<{ lines: LyricLine[]; width: number; zoom: number
           if (!vis(w.t, w.e)) return null;
           const on = sel?.line === l.id && sel.word === wi;
           const isEd = editing?.line === l.id && editing.word === wi;
+          const { prevEnd, nextStart } = neighbours(l.id, wi);
           return (
             <div key={`${l.id}-${wi}`} className={`lyr-word src-${w.src ?? 'asr'} ${on ? 'sel' : ''}`}
               style={{ left: X(w.t), width: Math.max(2, (w.e - w.t) * zoom), top: LYR_LINE_H, height: LYR_WORD_H - 4, opacity: w.src === 'asr' && (w.p ?? 1) < 0.8 ? 0.75 : 1 }}
@@ -1836,6 +1898,8 @@ const LyricsLaneView: React.FC<{ lines: LyricLine[]; width: number; zoom: number
                   onBlur={(e) => commitEdit(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') commitEdit((e.target as HTMLInputElement).value); if (e.key === 'Escape') setEditing(null); e.stopPropagation(); }} />
               ) : <span>{w.w}</span>}
+              {(w.t - prevEnd) * zoom >= 8 ? <i className="lyr-edge l" /> : null}
+              {(nextStart - w.e) * zoom >= 8 ? <i className="lyr-edge r" /> : null}
             </div>
           );
         })) : null}
@@ -1874,7 +1938,7 @@ const GroupItems: React.FC<{ target?: MenuTarget; act: (fn: () => void) => () =>
 };
 
 /** clip items for a right-clicked clip: on/off, solo, lock, its source (open comp, reveal, un-nest), nest, delete */
-const ClipItems: React.FC<{ target?: MenuTarget; act: (fn: () => void) => () => void }> = ({ target, act }) => {
+const ClipItems: React.FC<{ target?: MenuTarget; at: number; act: (fn: () => void) => () => void }> = ({ target, at, act }) => {
   if (target?.kind !== 'layer') return null;
   const l = findClip(target.id);
   if (!l) return null;
@@ -1887,11 +1951,19 @@ const ClipItems: React.FC<{ target?: MenuTarget; act: (fn: () => void) => () => 
       <div className="cat">Clip{many ? ` ·${many}` : ` “${l.name}”`}</div>
       {l.kind === 'comp' && l.comp ? <button onClick={act(() => openComp(l.comp!, l))}><L.SquareStack /> Open composition <i>dbl-click</i></button> : null}
       {l.media || l.kind === 'comp' ? <button onClick={act(() => store.set({ mediaSel: l.kind === 'comp' ? `comp:${l.comp}` : l.media! }))}>Show in Media panel</button> : null}
+      <button onClick={(e) => {
+        // this menu makes way for the effects dropdown, in its place
+        const at = anchorOf(e.currentTarget);
+        act(() => store.set({ ...(ids.includes(store.state.sel.layerId ?? '') ? {} : { sel: { layerId: l.id } }), fxMenu: { anchor: { ...at, bottom: at.top }, ids } }))();
+      }}><L.Sparkles /> Add effect{many}… <i>▸</i></button>
+      {store.state.isolate === l.id
+        ? <button onClick={act(exitIsolation)}><L.ArrowLeft /> Exit isolation <i>Esc</i></button>
+        : <button onClick={act(() => isolateClip(l.id, at))} title="this clip alone on the player, the others faded; click another clip to go back"><L.Focus /> Isolate{l.kind === 'comp' ? '' : <i>dbl-click</i>}</button>}
       <button onClick={act(() => set('enabled', !l.enabled))}>{l.enabled ? <><L.EyeOff /> Disable</> : <><L.Eye /> Enable</>}{many}</button>
       <button onClick={act(() => set('solo', !l.solo))}>{l.solo ? 'Unsolo' : 'Solo'}{many}</button>
       <button onClick={act(() => set('locked', !l.locked))}>{l.locked ? 'Unlock' : 'Lock'}{many}</button>
       {prevClip(cur().layers, l) ? (l.trans
-        ? <><button onClick={act(() => store.set({ sel: { trans: l.id } }))}>Edit transition in <i>{l.trans.type}</i></button>
+        ? <><button onClick={act(() => store.set({ sel: { trans: l.id } }))}>Edit transition in <i>{transName(l.trans.type)}</i></button>
           <button onClick={act(() => removeTransition(l.id))}>Remove transition in</button></>
         : <button onClick={act(() => addTransition(l.id))} title="from the clip right before it on this track — the last used type and settings">Add transition in</button>) : null}
       {canExplode(l) ? <button onClick={act(() => { explodeSequence(l.id).catch((err) => alert(String(err))); })} title="one image clip per background, Cross fades in between (same timing)"><L.Scissors /> Convert to clips + transitions</button> : null}

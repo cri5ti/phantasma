@@ -1,0 +1,137 @@
+// What an `@name` stands for. A card titled `@something` is named; several cards may carry the same name, and the one
+// meant is the nearest in the hierarchy from where the words are: the frame the card is in, then the frames around it,
+// then the rest of its page; then the same on the page above (from the card that owns this page), and so on up; last,
+// the boards and pages elsewhere that are marked global. Names anywhere else are not seen. Two cards of a name at the
+// same step are ambiguous: neither is picked.
+// Pure (no React / DOM). Spec: design/plan.md
+import { boardCards, boardsOf, frameName, framesAround, handleOf, holderMap, isBox, pageOwners } from './plan';
+import type { BoardItem, Project } from './types';
+
+export interface Handle {
+  name: string;
+  board: string;
+  card: BoardItem;
+  /** the frames around it, innermost first */
+  frames: string[];
+}
+
+/** where words are read from: a board and, on it, the card they are on (or a frame, for words that are on no card) */
+export interface Place { board: string; card?: string; frame?: string }
+
+export interface Found {
+  name: string;
+  /** the card the name stands for there (none: ambiguous) */
+  hit?: Handle;
+  /** ambiguous: the cards that share the name at the nearest step that has it */
+  clash?: Handle[];
+  /** how far up the search went (0 = nearest) */
+  level: number;
+  /** found on the page the words are on */
+  here: boolean;
+}
+
+export interface Names {
+  /** every named card of the project, duplicates and all, boards in order */
+  all: Handle[];
+  /** each name once, as the first card of it writes it, whether or not it can be seen from a given place */
+  names: string[];
+  find: (name: string, at: Place) => Found | undefined;
+  /** every name that can be seen from `at`, as it reads there: those of the current page first, nearest first */
+  from: (at: Place) => Found[];
+  /** the names of `from`: what an `@` in words written at `at` can be taken for */
+  visible: (at: Place) => string[];
+  /** why `@name` stands for nothing where it was looked for */
+  missing: (name: string) => string;
+  pageName: (board: string) => string;
+  /** why an ambiguous name could not be picked */
+  why: (f: Found) => string;
+}
+
+type P = Pick<Project, 'storyboard' | 'plan'>;
+
+export function namesOf(p: P): Names {
+  const boards = boardsOf(p);
+  const owners = pageOwners(p);
+  const all: Handle[] = [];
+  for (const b of boards) {
+    const holders = holderMap(b.board);
+    for (const card of b.board) {
+      const name = isBox(card) || card.kind === 'ref' ? undefined : handleOf(card.title);
+      if (name) all.push({ name, board: b.id, card, frames: framesAround(card.id, b.board, holders) });
+    }
+  }
+  const byName = new Map<string, Handle[]>();
+  for (const h of all) { const k = h.name.toLowerCase(); byName.set(k, [...(byName.get(k) ?? []), h]); }
+  const pageName = (id: string) => boards.find((b) => b.id === id)?.name ?? id;
+  const global = new Set(boards.filter((b) => b.global).map((b) => b.id));
+
+  /** the steps of the search from a place, each a test of whether a named card is in reach at that step */
+  const cache = new Map<string, ((h: Handle) => boolean)[]>();
+  const keyOf = (at: Place) => `${at.board}\n${at.card ?? ''}\n${at.frame ?? ''}`;
+  const steps = (at: Place) => {
+    const key = keyOf(at);
+    let out = cache.get(key);
+    if (out) return out;
+    out = [];
+    let board = at.board;
+    const cards = boardCards(p, board);
+    let frames = at.card ? framesAround(at.card, cards) : at.frame ? [at.frame, ...framesAround(at.frame, cards)] : [];
+    const seen = new Set<string>();
+    while (!seen.has(board)) {
+      seen.add(board);
+      const b = board;
+      for (const f of frames) out.push((h) => h.board === b && h.frames[0] === f, (h) => h.board === b && h.frames.includes(f));
+      out.push((h) => h.board === b && !h.frames.length, (h) => h.board === b);
+      const o = owners.get(board);
+      if (!o) break;
+      frames = framesAround(o.card.id, boardCards(p, o.board));
+      board = o.board;
+    }
+    out.push((h) => global.has(h.board));
+    cache.set(key, out);
+    return out;
+  };
+
+  const find = (name: string, at: Place): Found | undefined => {
+    const list = byName.get(name.toLowerCase());
+    if (!list) return undefined;
+    const tests = steps(at);
+    for (let level = 0; level < tests.length; level++) {
+      const m = list.filter(tests[level]);
+      if (!m.length) continue;
+      return { name: m[0].name, level, here: m[0].board === at.board, ...(m.length === 1 ? { hit: m[0] } : { clash: m }) };
+    }
+    return undefined;
+  };
+
+  const seenFrom = new Map<string, Found[]>();
+  const from = (at: Place) => {
+    const key = keyOf(at);
+    let out = seenFrom.get(key);
+    if (!out) seenFrom.set(key, (out = [...byName.keys()].flatMap((k) => find(k, at) ?? []).sort((a, b) => Number(b.here) - Number(a.here) || a.level - b.level || a.name.localeCompare(b.name))));
+    return out;
+  };
+
+  return {
+    all,
+    names: [...byName.values()].map((l) => l[0].name),
+    find,
+    from,
+    visible: (at) => from(at).map((f) => f.name),
+    missing: (name) => {
+      const list = byName.get(name.toLowerCase());
+      if (!list) return `no card is named @${name}`;
+      const where = [...new Set(list.map((h) => h.board))].map((b) => `“${pageName(b)}”`).join(', ');
+      return `@${name} is not seen from here: it is on ${where}, where “Global references” is off`;
+    },
+    pageName,
+    why: (f) => {
+      const list = f.clash ?? [];
+      const pages = [...new Set(list.map((h) => h.board))];
+      const frame = list[0]?.frames[0];
+      const where = pages.length > 1 ? `on ${pages.map((b) => `“${pageName(b)}”`).join(', ')}`
+        : frame && list.every((h) => h.frames[0] === frame) ? `in “${frameName(boardCards(p, pages[0]).find((c) => c.id === frame) ?? {})}”` : `on “${pageName(pages[0])}”`;
+      return `@${f.name} is ambiguous: ${list.length} cards ${where} have that name`;
+    },
+  };
+}

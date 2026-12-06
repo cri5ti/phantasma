@@ -2,10 +2,12 @@
 // and the pins shared by both — cards and pictures kept in the conversation for follow-ups. A tiny external store like
 // state.ts; the threads and pins are saved to <project>/_phantasma/plan-ai.json (server/ideasChat.ts).
 import { useSyncExternalStore } from 'react';
-import { boardCards, cardImages, plainText } from '../../core/plan';
-import type { BoardItem } from '../../core/types';
+import { boardCards, isBox, cardImages, plainText } from '../../core/plan';
+import { answersText, findSkill, invocationOf, noWords, skillContext, type Skill } from '../../core/skills';
+import type { BoardItem, SkillAnswer } from '../../core/types';
 import { store } from '../store';
 import { cancelImages, generateFile, type GenStatus } from './actions';
+import { refreshSkills, skillsNow } from './skills/state';
 import { pl } from './state';
 
 export type Tab = 'ideas' | 'images';
@@ -24,6 +26,14 @@ export interface Msg {
   ctx?: string[];
   /** images tab, user message: the exact request, so it can be redone or edited (prompt as sent, the picture edited, size null = the reference's) */
   req?: { prompt: string; ref?: string; size: { w: number; h: number } | null; n: number; steps?: number };
+  /** ideas, user message: the skill in force when it was sent; `invoked`: this is where it was called, `decided`: no questions wanted */
+  skill?: string;
+  invoked?: boolean;
+  decided?: boolean;
+  /** …what the model gets in place of `text` (references spelt out), the files it names, and those that go onto cards made from the answer */
+  sent?: string;
+  attach?: { src: string; from: string }[];
+  carry?: string[];
   pending?: boolean;
   /** ideas: another answer to a question that already had one (the old one stays above it) */
   alt?: boolean;
@@ -42,9 +52,9 @@ export interface AIOpts {
 }
 export const STEP_CHOICES = [1, 2, 3, 4, 6, 8];
 const loadOpts = (): AIOpts => { try { const j = JSON.parse(localStorage.getItem('mv.plan.aiopts') ?? '{}'); return { seedMode: j.seedMode === 'keep' ? 'keep' : 'random', seed: Number.isFinite(j.seed) ? j.seed : null, steps: STEP_CHOICES.includes(j.steps) ? j.steps : 4 }; } catch { return { seedMode: 'random', seed: null, steps: 4 }; } };
-interface AIState { opts: AIOpts; tab: Tab; ideas: Msg[]; images: Msg[]; pins: Pin[]; loaded: boolean; board: boolean }
+interface AIState { opts: AIOpts; tab: Tab; ideas: Msg[]; images: Msg[]; pins: Pin[]; loaded: boolean; board: boolean; /** the skill the ideas conversation follows */ skill: string | null }
 
-let st: AIState = { opts: loadOpts(), tab: (localStorage.getItem('mv.plan.aitab') as Tab) || 'ideas', ideas: [], images: [], pins: [], loaded: false, board: localStorage.getItem('mv.plan.aiboard') !== '0' };
+let st: AIState = { opts: loadOpts(), tab: (localStorage.getItem('mv.plan.aitab') as Tab) || 'ideas', ideas: [], images: [], pins: [], loaded: false, board: localStorage.getItem('mv.plan.aiboard') !== '0', skill: null };
 const subs = new Set<() => void>();
 const set = (p: Partial<AIState>, save = true) => { st = { ...st, ...p }; subs.forEach((f) => f()); if (save && st.loaded) saveSoon(); };
 export const useAI = <T,>(sel: (s: AIState) => T): T => useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => sel(st));
@@ -56,14 +66,14 @@ function saveSoon() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
     const keep = (l: Msg[]) => l.filter((m) => !m.pending).slice(-200);
-    void fetch('/api/plan/ai/thread', { method: 'PUT', body: JSON.stringify({ ideas: keep(st.ideas), images: keep(st.images), pins: st.pins }) }).catch(() => { /* retried on the next change */ });
+    void fetch('/api/plan/ai/thread', { method: 'PUT', body: JSON.stringify({ ideas: keep(st.ideas), images: keep(st.images), pins: st.pins, skill: st.skill }) }).catch(() => { /* retried on the next change */ });
   }, 600);
 }
 export async function loadAI() {
   if (st.loaded) return;
   try {
     const j = await (await fetch('/api/plan/ai/thread')).json();
-    st = { ...st, ideas: Array.isArray(j.ideas) ? j.ideas : [], images: Array.isArray(j.images) ? j.images : [], pins: Array.isArray(j.pins) ? j.pins : [] };
+    st = { ...st, ideas: Array.isArray(j.ideas) ? j.ideas : [], images: Array.isArray(j.images) ? j.images : [], pins: Array.isArray(j.pins) ? j.pins : [], skill: typeof j.skill === 'string' ? j.skill : null };
   } catch { /* an empty panel */ }
   st = { ...st, loaded: true };
   subs.forEach((f) => f());
@@ -73,7 +83,9 @@ export const setOpts = (p: Partial<AIOpts>) => { const opts = { ...st.opts, ...p
 export const randomSeed = () => Math.floor(Math.random() * (2 ** 31 - 64));
 export const setTab = (tab: Tab) => { localStorage.setItem('mv.plan.aitab', tab); set({ tab }, false); };
 export const setBoardCtx = (board: boolean) => { localStorage.setItem('mv.plan.aiboard', board ? '1' : '0'); set({ board }, false); };
-export function newThread(tab: Tab) { set({ [tab]: [] } as Partial<AIState>); }
+export function newThread(tab: Tab) { set({ [tab]: [], ...(tab === 'ideas' ? { skill: null } : {}) } as Partial<AIState>); }
+/** stop following the skill: the next message is ordinary brainstorming again */
+export const dropSkill = () => set({ skill: null });
 
 // ---- pins ----------------------------------------------------------------------------------------------------
 
@@ -88,7 +100,7 @@ export const clearPins = () => set({ pins: [] });
 /** pin the cards selected on the open board (groups and references stay out) */
 export function pinSelection() {
   const b = pl.get().board;
-  const cards = boardCards(store.state.project, b).filter((c) => pl.get().sel.includes(c.id) && c.kind !== 'group' && c.kind !== 'ref');
+  const cards = boardCards(store.state.project, b).filter((c) => pl.get().sel.includes(c.id) && !isBox(c) && c.kind !== 'ref');
   pin(...cards.map((c) => ({ k: 'card' as const, board: b, id: c.id })));
   return cards.length;
 }
@@ -159,26 +171,75 @@ export const userBefore = (tab: Tab, id: string) => {
   return i >= 0 && st[tab][i].role === 'user' ? st[tab][i].id : null;
 };
 
-export async function sendIdeas(text: string, llm: { provider: string; model?: string }) {
-  const t = text.trim();
-  if (!t || busy('ideas')) return;
+const CARD_WORD = /(?<![\p{L}\p{N}_@])@card(?![\p{L}\p{N}_-])/iu;
+
+/** a message as it goes: the skill it calls (or the one in force), and what its @names, [[titles]] and `/` words stand for */
+async function userMessage(t: string, o: { answers?: SkillAnswer[]; decided?: boolean }): Promise<Msg> {
   const ctx = resolvePins(st.pins).map((r) => r.label);
-  const user: Msg = { id: mid(), role: 'user', text: t, ctx: ctx.length ? ctx : undefined };
+  const list = t.includes('/') || st.skill ? await refreshSkills() : skillsNow().list;
+  const inv = invocationOf(t, (n) => !!findSkill(list, n));
+  const skill = inv ? findSkill(list, inv.name) : undefined;
+  if (inv && !skill) throw new Error(`there is no skill ${inv.token}`);
+  if (skill?.error) throw new Error(`/${skill.name} can’t run: ${skill.error}`);
+  const args = inv ? inv.args : t;
+  if (inv && skill?.scope === 'builtin' && noWords(args)) throw new Error(`write what to do after /${skill.name}`);
+  const x = skillContext({
+    project: store.state.project, boardId: pl.get().board, args, context: skill?.context,
+    sel: CARD_WORD.test(args) ? pl.get().sel : [],
+    own: inv ? st.pins.flatMap((p) => (p.k === 'image' ? [p.src] : [])) : [],
+    carried: [...st.ideas].reverse().find((m) => m.carry)?.carry,
+  });
+  if (x.invalid.length) pl.toast(x.invalid[0].why);
+  const answers = o.answers?.length ? answersText(o.answers) : '';
+  const name = skill?.name ?? st.skill ?? undefined;
+  return {
+    id: mid(), role: 'user', text: t, ctx: ctx.length ? ctx : undefined,
+    ...(name ? { skill: name } : {}), ...(inv ? { invoked: true, ...(o.decided ? { decided: true } : {}) } : {}),
+    ...(inv || !x.bare ? { sent: [x.text, answers].filter(Boolean).join('\n\n') } : {}),
+    ...(x.refs.length ? { attach: x.refs } : {}), ...(x.carry.length ? { carry: x.carry } : {}),
+  };
+}
+
+let preparing = false;
+/** false: nothing was sent (the words should stay in the box) */
+export async function sendIdeas(text: string, llm: { provider: string; model?: string }, o: { answers?: SkillAnswer[]; decided?: boolean } = {}): Promise<boolean> {
+  const t = text.trim();
+  if (!t || preparing || busy('ideas')) return false;
+  preparing = true;
+  let user: Msg;
+  try { user = await userMessage(t, o); }
+  catch (e: any) { pl.toast(`not sent: ${e?.message ?? e}`); return false; }
+  finally { preparing = false; }
   const ai: Msg = { id: mid(), role: 'assistant', text: '', pending: true };
   const history = apiHistory([...st.ideas, user]);
-  set({ ideas: [...st.ideas, user, ai] }, false);
-  await streamIdeas(ai.id, history, llm);
+  set({ ideas: [...st.ideas, user, ai], skill: user.skill ?? null }, false);
+  void streamIdeas(ai.id, history, llm);
+  return true;
 }
 
 async function streamIdeas(aiId: string, history: Msg[], llm: { provider: string; model?: string }) {
   const cards = pinnedCards(st.pins);
-  const board = st.board ? boardCards(store.state.project, pl.get().board).filter((c) => c.kind !== 'group' && c.kind !== 'ref' && plainText(c.text).trim()) : [];
+  const board = st.board ? boardCards(store.state.project, pl.get().board).filter((c) => !isBox(c) && c.kind !== 'ref' && plainText(c.text).trim()) : [];
   const digest = (c: BoardItem) => ({ title: c.title, text: plainText(c.text) });
   const abort = (ctl = new AbortController());
   try {
+    // the question decides which skill answers it (a redo of an older one uses that one's)
+    const asked = [...history].reverse().find((m) => m.role === 'user');
+    let skill: Skill | undefined;
+    let since = history.length - 1;
+    if (asked?.skill) {
+      skill = findSkill(await refreshSkills(), asked.skill);
+      if (!skill || skill.error) throw new Error(skill ? `/${skill.name} can’t run: ${skill.error}` : `the skill /${asked.skill} is not there any more`);
+      for (let i = history.length - 1; i >= 0; i--) if (history[i].invoked && history[i].skill === asked.skill) { since = i; break; }
+    }
+    const attach = [...new Map(history.slice(since).flatMap((m) => m.attach ?? []).map((a) => [a.src, a])).values()].slice(0, 8);
     const r = await fetch('/api/plan/ai/chat', {
       method: 'POST', signal: abort.signal,
-      body: JSON.stringify({ messages: history.map((m) => ({ role: m.role, text: m.text })), pinned: { cards: cards.map(digest), images: pinnedPictures(st.pins) }, board: board.filter((c) => !cards.includes(c)).slice(0, 60).map(digest), provider: llm.provider, model: llm.model }),
+      body: JSON.stringify({
+        messages: history.map((m) => ({ role: m.role, text: (m.role === 'user' ? m.sent : undefined) ?? m.text })),
+        pinned: { cards: cards.map(digest), images: pinnedPictures(st.pins) }, board: board.filter((c) => !cards.includes(c)).slice(0, 60).map(digest), provider: llm.provider, model: llm.model,
+        attach, skill: skill ? { name: skill.name, output: skill.output, instructions: skill.instructions, mayAsk: skill.questions && !history[since]?.decided } : undefined,
+      }),
     });
     if (!r.ok || !r.body) throw new Error((await r.json().catch(() => ({}))).error ?? r.statusText);
     const reader = r.body.getReader();

@@ -13,6 +13,38 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   cards, version marks, chat context) and the storyboard keep working with no migration.
 - `Project.plan.boards[]` — every other board `{ id, name, board: BoardItem[] }` (the array is called `board` so one
   editor, `editBoard(id, fn)`, serves both kinds). `plan.mainName` renames the default board, `plan.order` sets the order.
+- **Nested pages**: a card with `page: <board id>` opens that board (its `PlanBoard.nested` is true). The card stays where
+  it is on its board, with a counter of the cards on the page; opened, it is the page's heading and the page's own cards
+  go below it. Which board a page sits on comes from the card that owns it (`pageOwners`, `pageChain`), so the sidebar
+  tree (`boardsOf`: depth + parent) needs no separate list. A page is named after its card (`pageLabel`: the title,
+  else the words without #tags); renaming a page sets the card's title. `prunePlan` runs after every plan edit: nested
+  pages that nothing reaches from a top-level board are dropped (deleting a card or a page takes its pages along;
+  Ctrl+Z restores them). Copies (paste, duplicate card, Alt-copy) are plain cards; moving a card keeps its page; a page
+  can't move into itself; duplicating a board copies its pages (`copyCards`). Make / remove a page: `makePages`,
+  `unmakePage` (removing moves the page's cards onto the card's board, beside it).
+- `BoardItem.title` is optional and shown on the card (bold, above the text); a title is the card's label wherever one
+  is needed (page names, links, the AI panel). Editing a card edits its title too; a picture card only its title (its
+  text is just the file reference). A new card left with nothing in it is discarded.
+- **@names** (`core/planNames.ts`, `namesOf`): a card titled `@something` can be referred to from any card's text as
+  `@something`. The same name may be used in several places: it is looked for **from where it is written, bottom up** —
+  the card's own frame (its cards, then those of frames inside it), each frame around that one, the whole page, then the
+  same on the page above, starting at the frames around the card that opens the page, and so on up; last, the boards and
+  pages elsewhere that have **global references** on (`PlanBoard.global`, `plan.mainGlobal`; off by default; set in the
+  side panel, the board's right-click menu or the inspector; not inherited by the pages under them). A name that is only
+  elsewhere is not seen: it is red like any unknown name, and says where it is. The first step with a match decides;
+  **two or more cards in that step are ambiguous**: highlighted (hover: where they are), left as written in prompts and reported with the
+  references that point nowhere. A prompt box reads from the frame of the selection (`promptPlace`); a name inside a
+  used card is read from that card. Typing `@` lists the current page's names first, then the others that can be seen,
+  with their page.
+  In the card's text a name is highlighted with a tiny picture of the named card (click: full size).
+- **Reference list**: a card whose words name other cards lists them once each at its top (picture, name, page when it
+  is on another one, a warning when ambiguous). Click one to go to the card (an ambiguous one: each in turn).
+  `@words` that stand for nothing follow, once each, in red (`unresolvedRefs`). Clicking one (`RenameRef.tsx`) offers the
+  names that can be seen from the card, or a typed new one (**Rename**), to write in place of every occurrence on that
+  card (other cards are not touched). One undo step; code and pictures are left alone.
+- **Spring-loaded drag** (`carry.ts`): cards held for a second over a page card, or over a board in the side panel,
+  open it with the cards still in hand; drop them on the canvas or a board, Esc / elsewhere leaves them where they were.
+  `moveCards` keeps ids, slots and pages, and references follow.
 - `BoardItem` (`core/types.ts`) gained kinds `image | character | location | shot` and fields `w` (card width),
   `image` (path inside `ideas/`), `camera`, `prompt` (shot prompt override) and `slot { start, dur, lane }` (the
   card's block on the timeline; seconds on the song clock).
@@ -28,16 +60,31 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   page header and no selection bar, so selecting never moves the canvas. Everything about the selection is in the
   **right-click menu** (`Menu.tsx`): edit, group / ungroup, group layout, combine, link / unlink, add `#tag`, send to
   board (copy / move), AI (presets + *Prompt…*), pin, attach, duplicate, zoom to, delete.
-- Canvas (`Canvas.tsx`): pan/zoom, box-select, drag (grid snap, Alt = free), resize handle (card width), links
-  (select → Link, or `[[title]]`), Tidy / arrange, AI Generate + AI on the selection (presets incl. shot list,
+- Canvas (`Canvas.tsx`): pan/zoom, box-select, drag (grid snap, Alt = free), resize from any edge or corner, links
+  (select → Link, or `[[title]]`), Tidy / arrange, **Generate…** (text, images and video through a choice of
+  gateways, onto waiting cards: [generate.md](generate.md)) + AI on the selection (presets incl. shot list,
   video prompts, character sheets, locations). Keys: Del, arrows, Ctrl+A, **Ctrl+C/X/V/D**, **Ctrl+G / Ctrl+Shift+G**,
-  Enter/F2, Esc.
+  Enter/F2, Esc, **+ / −** (bigger / smaller content of the selected cards; nothing selected: zoom the board).
+- **Size**: a card's width is `w`. A card that shows text can also have a height set by hand (`h`; absent = automatic,
+  as tall as the content): the text ends in `…` on the last whole line that fits. A resize that asks for as much height
+  as the content needs, or more, snaps back to automatic; *Auto height* in the right-click menu toggles it. A corner
+  dragged sideways leaves the height alone. Picture cards keep their shape: dragging top or bottom scales the width.
+  Resizing one of several selected cards scales the others and the spacing between them.
+- **Text size** (`textSize`, px): + / −, or the slider in the right-click menu. On a picture-only card + / − scales
+  the card. A reference has its own height and text size.
 - **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `stock` / `media` / `group` are carriers, not kinds). Anything can be linked, blocked on the timeline or turned into a storyboard shot; a card's prompt is its text + camera + the cards it links to.
 - Double-click the canvas for a card there. A card holding only pictures is just the picture. Right-click a picture: make main, move left / right, delete.
+- **Markdown** in card text (`core/cardMarkdown.ts`, deliberately small): `**bold**`, `- ` / `1. ` lists (indent to
+  nest), `` `code` `` and ``` fenced blocks, which have a copy button. Code is literal: no tags, images or mentions
+  inside it. Names and prompts get the words without the marks. While editing, Enter inside an open fence is a new line.
 - **Cards** show only the title (if set), the text and the images. `#tags` in the text are parsed and drawn as tags
   (`#word`, `#composed-word`; there is no tag box). A card's images are the ones in its text (plus an image card's own):
   the first is shown big, the rest as thumbnails to switch between. Clicking the picture zooms it only when the card
   was already selected. With one card selected, pasting (or dropping) images adds them to that card.
+- **Copying a picture card** (one card that is only pictures, #tags aside, or image footage) puts the image it shows on
+  the system clipboard as a full-size PNG (a PNG file goes as it is, other formats are converted without resampling), so
+  other apps paste the picture; the card travels in the HTML flavour, so pasting on a board still gives the card. Picture
+  menu → *Copy image* copies any one picture alone.
 - **Pasting cards** asks (a small popup at the pointer; Enter / C, R, L): **copy** (independent cards), **reference**
   (`kind: 'ref'`, `ref: {board, id}`: a numbered dot — its place among the references to that card — which can be
   shown as the whole card, outlined; edits made through it are written to the source, so every reference updates;
@@ -49,11 +96,31 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   border around cards, which it lays out itself (CSS flex) — vertical and horizontal size to their cards, wrap uses its
   resizable width. Drag a card out to free it, drop cards on a group to join it (position follows the pointer); a
   group moves with its cards, copies with them, and deleting only the group frees its cards.
+- **Frames** (`kind: 'frame'`, `members`, `w`, `h`, `title` = optional label; `Frame.tsx`, `frames.ts`): a dotted
+  rectangle around cards, groups and other frames. Unlike a group it lays nothing out: members keep their own `x` / `y`
+  in board units. Draw one with the toolbar's frame button (drag; a click gives the usual size; what lies wholly inside
+  joins), right-click a selection → *Frame selection*, or press Ctrl/⌘+F: a frame around the selection, with nothing
+  selected a new one under the pointer (else mid-view). A frame is **selected by a click on its edge** or label (a
+  drawn or framed one is selected already). While selected, dragging its label or the empty space inside it **moves**
+  it with everything in it (Shift / Ctrl + drag inside box-selects) and its edges **resize** it: only the bounds move
+  (loose cards it comes to cover entirely join). While not selected, the space inside it is like the board's own: a drag
+  box-selects, a click deselects, right-click gives the board's menu (*New card here* puts the card in the frame). Content that reaches outside is clipped and reached with the frame's scrollbars or
+  the wheel; the scroll is a view setting, not saved (a card is drawn at `x`, `y` less the scroll of the frames around
+  it). Drop cards on a frame to put them in, drag them off to take them out; new and pasted cards join the
+  frame they appear in, generated cards the frame of what they are made from, and results join the frame of what they were made from. Deleting or ungrouping a frame leaves
+  its content where it is seen; *Delete with what is in it* takes it along (so does cutting). Enter / F2 or
+  double-click on the label renames it. A link to a card scrolled out of sight folds into a dot.
 - **Paste**: image on the clipboard → image card at the pointer; image inside a card's text editor → uploaded and
   inserted as `![](ideas/…)` at the caret; plain text → note; cards copied from any board (or project) → pasted with
   links among them kept. Dropping image files does the same. Cards travel between boards by copy/paste, by dragging a
   card onto a board in the side panel (Alt = copy), or *Send to board* in the right-click menu.
-- Side panel (`Side.tsx`): boards (new, rename, reorder, duplicate, delete; all undoable) and the tag filter (all / any).
+- Side panel (`Side.tsx`): the tree of boards with their frames and pages (`planTree`; an icon tells them apart, a
+  globe marks global references),
+  rows with something under them expand / collapse (remembered in the browser; opening a board unfolds the way to it).
+  Click a board or page to open it, a frame to show it. **Drag a row to reorder** it among the rows with the same
+  parent (top-level boards: `plan.order`; frames and pages: the order of their cards on the board). Double-click renames
+  (a frame: its label); global references (boards and pages), duplicate and delete on hover (all undoable; deleting a frame keeps its content). Cards dropped
+  on a row move there, on a frame row into the frame (Alt = copy). Below: the tag filter (all / any).
 - Inspector (`Inspector.tsx`): the selected card in full. For **shots**: camera, timing, and the **prompt** composed by
   `composePrompt()` from the shot text + camera + the Character / Location / Style (…) cards it links to, with the
   reference images gathered from the shot and those cards. Editing the prompt keeps your wording (`prompt`);

@@ -1,4 +1,4 @@
-// Images used by generators (scene textures, the image generator), shared by the editor and the render.
+// Images used by generators (shader textures, the image generator), shared by the editor and the render.
 // The composition configures the resolver every frame; loads are async and announced through `onAssets`.
 // Remotion renders preload everything a project references (see preloadGenAssets) so `draw` never waits.
 import { loadStarted } from '../core/loading';

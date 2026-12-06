@@ -1,14 +1,18 @@
-// Inspector for a cut between two clips: add a transition (cross fade / morph), its length — as a total and as the
+// Inspector for a cut between two clips: add a transition (cross fade, morph or a transition shader), its length — as a total and as the
 // share of each clip it takes — alignment around the cut, the type's settings, and applying it to every cut on the track.
 import * as L from 'lucide-react';
-import React, { useState, useSyncExternalStore } from 'react';
+import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { MorphEditor } from './MorphEditor';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { morphKeys } from '../gen/keyedPicture';
 import { morphPair, rigIdOf } from '../gen/morph';
 import { containerOf } from '../core/timeline';
-import { knownTrans, nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
-import type { Layer, MediaItem, Prim, Transition } from '../core/types';
+import { isShaderTrans, knownTrans, nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
+import { transDef, transName } from '../comp/transDefs';
+import { ShaderStatus } from './EffectsPanel';
+import { anchorOf, PickMenu, Popover } from './PickMenu';
+import { useShaderGroups } from './shaderFiles';
+import type { Layer, MediaItem, Prim, Transition, TransitionType } from '../core/types';
 import { ParamField } from './ParamField';
 import { Prop, Section, stepped } from './Props';
 import { NumBox } from './Slider';
@@ -33,6 +37,41 @@ function pictures(a: Layer, b: Layer, media: MediaItem[]): [string, string] | nu
   return ma && mb ? [ma.src, mb.src] : null;
 }
 const NO_MORPH = 'Morph needs two picture clips; these two cross fade.';
+const NO_SHADER = 'A transition shader needs the pictures of both clips; a composition has none of its own, so these cross fade.';
+
+/** every kind of transition: the built-ins and the transition shaders */
+const TypeMenu: React.FC<{ current?: string; pick: (t: TransitionType) => void }> = ({ current, pick }) => {
+  const [library, own] = useShaderGroups('transition', 'Shaders', (id) => pick(id as TransitionType), { current });
+  return (
+    <PickMenu search="Pick a transition…" columns={[
+      [{ title: 'Built in', items: TRANSITION_TYPES.map((t) => ({ key: t, label: TRANSITIONS[t].name, hint: TRANSITIONS[t].hint, on: t === current, run: () => pick(t) })) }],
+      [library],
+      [own],
+    ]} />
+  );
+};
+
+/** the type switch: the built-ins as buttons, shaders behind a dropdown */
+const TypeRow: React.FC<{ current?: string; last?: string; pick: (t: TransitionType) => void; add?: boolean }> = ({ current, last, pick, add }) => {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const shader = [current, last].find((t) => t && isShaderTrans(t));
+  const cls = (on: boolean) => (on ? (add ? 'primary' : 'on') : '');
+  return (
+    <div className="tp-types">
+      {TRANSITION_TYPES.map((t) => (
+        <button key={t} className={cls(t === (current ?? last))} onClick={() => pick(t)} title={TRANSITIONS[t].hint}>{add ? <L.Plus /> : null} {TRANSITIONS[t].name}</button>
+      ))}
+      {shader ? <button className={cls(shader === (current ?? last))} onClick={() => pick(shader as TransitionType)} title={transDef(shader)?.hint}>{add ? <L.Plus /> : null} {transName(shader)}</button> : null}
+      <button ref={button} onClick={() => setOpen(!open)} title="transition shaders: the library's and the project's">Shaders <L.ChevronDown /></button>
+      {open ? (
+        <Popover anchor={anchorOf(button.current!)} opener={button.current} close={() => setOpen(false)}>
+          <TypeMenu current={current} pick={(t) => { pick(t); setOpen(false); }} />
+        </Popover>
+      ) : null}
+    </div>
+  );
+};
 
 export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const layers = useStore((s) => containerOf(s.project, s.comp).layers);
@@ -42,6 +81,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const [editing, setEditing] = useState(false);
   const audio = useStore((s) => s.audio);
   const tempo = useTempo();
+  const fps = useStore((s) => s.project.fps);
   const to = layers.find((l) => l.id === id);
   const from = to ? prevClip(layers, to) : undefined;
   const lastType = lastTransition().type;
@@ -82,14 +122,8 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
       <div className="inspector">
         {head}
         <div className="isec-b">
-          <div className="hint">A plain cut at {fmtTime(to.start)} from {sel(from)} to {sel(to)}. Add a transition — it starts from the last one you used ({TRANSITIONS[lastType].name}). Double-clicking a cut on the timeline does the same.</div>
-          <div className="tp-types">
-            {TRANSITION_TYPES.map((t) => (
-              <button key={t} className={t === lastType ? 'primary' : ''} onClick={() => addTransition(id, t)} title={TRANSITIONS[t].hint}>
-                <L.Plus /> {TRANSITIONS[t].name}
-              </button>
-            ))}
-          </div>
+          <div className="hint">A plain cut at {fmtTime(to.start)} from {sel(from)} to {sel(to)}. Add a transition — it starts from the last one you used ({transName(lastType)}). Double-clicking a cut on the timeline does the same.</div>
+          <TypeRow add last={lastType} pick={(t) => addTransition(id, t)} />
           {lastType === 'morph' && !pictures(from, to, media) ? <div className="hint warn">{NO_MORPH}</div> : null}
         </div>
       </div>
@@ -98,7 +132,8 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const w = transWindows(layers).get(id);
   const room = transRoom(layers, to);
   const tp = transParams(tr);
-  const def = TRANSITIONS[tr.type];
+  const def = transDef(tr.type)!;
+  const shader = isShaderTrans(tr.type);
   const total = tr.a + tr.b;
   const merge = (k: string) => `trans-${id}-${k}`;
   const setA = (v: number) => editTransition(id, (t) => { t.a = Math.min(room.a, Math.max(0, v)); }, merge('a'));
@@ -145,12 +180,10 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
       {head}
       <div className="isec open">
         <div className="isec-b">
-          <div className="tp-types">
-            {TRANSITION_TYPES.map((t) => (
-              <button key={t} className={t === tr.type ? 'on' : ''} onClick={() => setTransType(id, t)} title={TRANSITIONS[t].hint}>{TRANSITIONS[t].name}</button>
-            ))}
-          </div>
+          <TypeRow current={tr.type} pick={(t) => setTransType(id, t)} />
           <div className="hint">{def.hint}.</div>
+          {shader ? <ShaderStatus id={tr.type} /> : null}
+          {shader && [from, to].some((l) => l.kind === 'comp') ? <div className="hint warn">{NO_SHADER}</div> : null}
           {tr.type === 'morph' && !pics ? <div className="hint warn">{NO_MORPH}</div> : null}
           {tr.type === 'morph' && pics ? (
             <div className="tp-types">
@@ -171,25 +204,25 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
         </div>
       </div>
       <Section id="Cut duration" title="Duration" icon={<L.Timer />}>
-        <Prop id="cut.total" label="Total" wide nudge={(dir, m) => setTotal(stepped(total, dir * 0.05 * m, 0))}
+        <Prop id="cut.total" label="Total" wide nudge={(dir, m) => setTotal(stepped(total, (dir * m) / fps, 0))}
           extra={<span className="dim ip-note">{pct(tr.a, lenA).toFixed(0)}% of {from.name} · {pct(tr.b, lenB).toFixed(0)}% of {to.name}</span>}>
           <Num v={total} onSet={setTotal} suffix="s" title="the whole transition; the split around the cut keeps its proportion" />
         </Prop>
-        <Prop id="cut.a" label="Before cut" hint={`taken from the end of ${from.name}`} wide nudge={(dir, m) => setA(stepped(tr.a, dir * 0.05 * m, 0, room.a))}>
+        <Prop id="cut.a" label="Before cut" hint={`taken from the end of ${from.name}`} wide nudge={(dir, m) => setA(stepped(tr.a, (dir * m) / fps, 0, room.a))}>
           <span className="tp-pair">
             <Num v={tr.a} onSet={setA} suffix="s" max={room.a} title={`seconds of ${from.name} (room: ${room.a.toFixed(2)}s)`} />
             <Num v={pct(tr.a, lenA)} step={1} max={100} onSet={(p) => setA((p / 100) * lenA)} suffix="%" title={`share of ${from.name} (${lenA.toFixed(2)}s long)`} />
           </span>
         </Prop>
-        <Prop id="cut.b" label="After cut" hint={`taken from the start of ${to.name}`} wide nudge={(dir, m) => setB(stepped(tr.b, dir * 0.05 * m, 0, room.b))}>
+        <Prop id="cut.b" label="After cut" hint={`taken from the start of ${to.name}`} wide nudge={(dir, m) => setB(stepped(tr.b, (dir * m) / fps, 0, room.b))}>
           <span className="tp-pair">
             <Num v={tr.b} onSet={setB} suffix="s" max={room.b} title={`seconds of ${to.name} (room: ${room.b.toFixed(2)}s)`} />
             <Num v={pct(tr.b, lenB)} step={1} max={100} onSet={(p) => setB((p / 100) * lenB)} suffix="%" title={`share of ${to.name} (${lenB.toFixed(2)}s long)`} />
           </span>
         </Prop>
-        <Prop id="cut.at" label="Cut at" wide nudge={(dir, m) => rollCut(id, stepped(to.start, dir * 0.01 * m, 0), merge('cut'))}
+        <Prop id="cut.at" label="Cut at" wide nudge={(dir, m) => rollCut(id, stepped(to.start, (dir * m) / fps, 0), merge('cut'))}
           extra={<span className="dim ip-note">{fmtTime((w?.w0 ?? to.start - tr.a))} → {fmtTime((w?.w1 ?? to.start + tr.b))}</span>}>
-          <Num v={to.start} step={0.01} onSet={(t) => rollCut(id, t, merge('cut'))} suffix="s" title="moves the cut: the end of the outgoing clip and the start of the incoming one together" />
+          <Num v={to.start} step={1 / fps} onSet={(t) => rollCut(id, t, merge('cut'))} suffix="s" title="moves the cut: the end of the outgoing clip and the start of the incoming one together" />
         </Prop>
         <div className="tp-align">
           <span className="dim">Align</span>
@@ -232,7 +265,7 @@ export const TransSummary: React.FC<{ layer: Layer }> = ({ layer }) => {
       <>
         <label>{label}</label>
         <button className="linkbtn" onClick={() => store.set({ sel: { trans: cutOf.id } })} title="select the cut">
-          {t ? `${TRANSITIONS[t.type]?.name ?? t.type} · ${r3(t.a + t.b)}s` : 'cut — add a transition…'}
+          {t ? `${transName(t.type)} · ${r3(t.a + t.b)}s` : 'cut — add a transition…'}
         </button>
       </>
     );

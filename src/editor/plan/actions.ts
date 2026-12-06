@@ -2,20 +2,28 @@
 // and pushing the blocking timeline to the storyboard. Everything goes through store.edit (undoable).
 import type { Draft } from 'immer';
 import { uid } from '../../core/project';
-import { bbox, boardCards, cardImages, withImages, boardsOf, IMAGE_EXT, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, packCards, snapTo, unpackCards, withMembers } from '../../core/plan';
+import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode } from '../../core/plan';
 import { emptyStoryboard } from '../../core/storyboard';
-import type { BoardItem } from '../../core/types';
+import type { BoardItem, PlanBoard, Project } from '../../core/types';
 import { store, type EditOpts } from '../store';
+import { intoFrame, spotIn, takeOff } from './frames';
 import { pl } from './state';
 
 /** what the canvas edits: a `{ board }` — the storyboard (default board) or a PlanBoard */
 export type BoardDraft = { board: BoardItem[] };
 
+/** the card list of a board, for editing (the default board is created if the project has none yet) */
+function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
+  if (id === MAIN) { p.storyboard ??= emptyStoryboard(); return p.storyboard as Draft<BoardDraft>; }
+  return p.plan?.boards.find((x) => x.id === id) as Draft<BoardDraft> | undefined;
+}
+
 export function editBoard(id: string, fn: (d: Draft<BoardDraft>) => void, opts?: string | EditOpts) {
   const o: EditOpts = typeof opts === 'string' ? { merge: opts } : opts ?? {};
   store.edit((p) => {
-    if (id === MAIN) { p.storyboard ??= emptyStoryboard(); fn(p.storyboard as Draft<BoardDraft>); }
-    else { const b = p.plan?.boards.find((x) => x.id === id); if (b) fn(b as Draft<BoardDraft>); }
+    const b = cardsDraft(p, id);
+    if (b) fn(b);
+    prunePlan(p); // a page whose card was just deleted goes with it
   }, { scope: 'plan', ...o });
 }
 
@@ -31,40 +39,158 @@ export function createBoard(name?: string, board: BoardItem[] = []): string {
   return b.id;
 }
 
+/** a page is named after its card: renaming it sets the card's title */
 export function renameBoard(id: string, name: string) {
   const v = name.trim();
   if (!v) return;
   store.edit((p) => {
-    if (id === MAIN) (p.plan ??= { boards: [] }).mainName = v;
-    else { const b = p.plan?.boards.find((x) => x.id === id); if (b) b.name = v; }
+    if (id === MAIN) { (p.plan ??= { boards: [] }).mainName = v; return; }
+    const b = p.plan?.boards.find((x) => x.id === id);
+    if (b) b.name = v;
+    const owner = pageOwners(p).get(id);
+    if (owner) (owner.card as BoardItem).title = v;
   }, { scope: 'plan' });
 }
 
-/** the default board can be cleared but not removed */
+/** whether the `@names` on a board or page can be used from anywhere in the project */
+export function setGlobal(id: string, on: boolean) {
+  store.edit((p) => {
+    if (id === MAIN) { const plan = (p.plan ??= { boards: [] }); if (on) plan.mainGlobal = true; else delete plan.mainGlobal; return; }
+    const b = p.plan?.boards.find((x) => x.id === id);
+    if (!b) return;
+    if (on) b.global = true; else delete b.global;
+  }, { scope: 'plan', label: on ? `Share the references of ${boardName(id)}` : `Stop sharing the references of ${boardName(id)}` });
+}
+export const GLOBAL_HINT = 'cards on any board or page can use the @names on this one (off: only this page and the pages under it)';
+
+/** the default board can be cleared but not removed. Its nested pages go with it; Ctrl+Z brings them all back. */
 export function deleteBoard(id: string) {
   if (id === MAIN) return;
-  store.edit((p) => { if (p.plan) { p.plan.boards = p.plan.boards.filter((b) => b.id !== id); if (p.plan.order) p.plan.order = p.plan.order.filter((x) => x !== id); } }, { scope: 'plan' });
-  if (pl.get().board === id) pl.open(MAIN);
+  const up = pageChain(store.state.project, id)[0] ?? MAIN; // where to go if this is the board open now
+  store.edit((p) => {
+    if (p.plan) { p.plan.boards = p.plan.boards.filter((b) => b.id !== id); if (p.plan.order) p.plan.order = p.plan.order.filter((x) => x !== id); }
+    prunePlan(p);
+  }, { scope: 'plan', label: 'Delete board' });
+  if (pl.get().board === id) pl.open(up);
 }
 
 export function duplicateBoard(id: string): string {
-  const src = cardsNow(id);
-  const ids = new Map(src.map((c) => [c.id, uid('b')]));
-  const copy: BoardItem[] = src.map((c) => {
-    const n: BoardItem = { ...JSON.parse(JSON.stringify(c)), id: ids.get(c.id)! };
-    if (n.links) { n.links = n.links.map((l) => ids.get(l)).filter((l): l is string => !!l); if (!n.links.length) delete n.links; }
-    if (n.members) n.members = n.members.map((l) => ids.get(l)).filter((l): l is string => !!l);
-    return n;
-  });
-  return createBoard(`${boardName(id)} copy`, copy);
+  const pages = store.state.project.plan?.boards ?? [];
+  const into: PlanBoard[] = [];
+  const copy = copyCards(cardsNow(id), pages, into); // nested pages are copied too
+  const b = newPlanBoard(`${boardName(id)} copy`, copy);
+  store.edit((p) => { (p.plan ??= { boards: [] }).boards.push(b, ...into); }, { scope: 'plan', label: 'Duplicate board' });
+  return b.id;
 }
 
-export function moveBoard(id: string, dir: -1 | 1) {
-  const ids = boardsOf(store.state.project).map((b) => b.id);
-  const i = ids.indexOf(id), j = i + dir;
-  if (i < 0 || j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
-  store.edit((p) => { (p.plan ??= { boards: [] }).order = ids; }, { scope: 'plan', label: 'Reorder boards' });
+/** move a row of the side panel's tree before or after another with the same parent: top-level boards by the list's
+ *  order; frames and pages by the order of the cards that place them on their board */
+export function placeNode(node: TreeNode, to: TreeNode, after: boolean) {
+  if (node.key === to.key) return;
+  if (!node.card || !to.card) {
+    if (node.card || to.card) return;
+    const ids = boardsOf(store.state.project).filter((b) => b.depth === 0).map((b) => b.id).filter((id) => id !== node.board);
+    const i = ids.indexOf(to.board);
+    if (i < 0) return;
+    ids.splice(i + (after ? 1 : 0), 0, node.board);
+    store.edit((p) => { (p.plan ??= { boards: [] }).order = ids; }, { scope: 'plan', label: 'Reorder boards' });
+    return;
+  }
+  if (node.host !== to.host) return;
+  store.edit((p) => {
+    const list = cardsDraft(p, node.host!)?.board;
+    if (!list) return;
+    const i = list.findIndex((c) => c.id === node.card);
+    if (i < 0) return;
+    const [c] = list.splice(i, 1);
+    const j = list.findIndex((x) => x.id === to.card);
+    list.splice(j < 0 ? i : j + (after ? 1 : 0), 0, c);
+  }, { scope: 'plan', label: node.type === 'frame' ? 'Reorder frames' : 'Reorder pages' });
+}
+
+export function renameFrame(boardId: string, id: string, name: string) {
+  editBoard(boardId, (d) => { const f = d.board.find((c) => c.id === id); if (f) f.title = name.trim() || undefined; }, { label: 'Label frame' });
+}
+/** the frame goes, what is in it stays */
+export function removeFrame(boardId: string, id: string) {
+  const before = cardsNow(boardId);
+  editBoard(boardId, (d) => takeOff(d, new Set([id]), before, new Map()), { label: 'Delete frame' });
+}
+
+// ---- nested pages ----------------------------------------------------------------------------------------------
+
+/** make a page of each of these cards: a card with its own board inside it. The card stays where it is, as the page's header. */
+export function makePages(boardId: string, ids: string[]): string[] {
+  const made: string[] = [];
+  store.edit((p) => {
+    const host = cardsDraft(p, boardId);
+    if (!host) return;
+    for (const c of host.board) {
+      if (!ids.includes(c.id) || c.page || isBox(c) || c.kind === 'ref') continue;
+      const pb = { ...newPlanBoard(pageLabel(c)), nested: true };
+      (p.plan ??= { boards: [] }).boards.push(pb);
+      c.page = pb.id;
+      made.push(pb.id);
+    }
+  }, { scope: 'plan', label: ids.length > 1 ? 'Make pages' : 'Make page' });
+  return made;
+}
+
+/** a page from several cards: they move onto a new page, and a card titled `title` takes their place (at the top-left of the selection) */
+export function pageFromSelection(boardId: string, ids: string[], title: string): string | undefined {
+  const v = title.trim();
+  const host0 = cardsNow(boardId);
+  const set = new Set(withMembers(ids, host0));
+  const picked = host0.filter((c) => set.has(c.id));
+  if (picked.length < 2 || !v) return undefined;
+  // what is in a group or frame moves with it: only the outer cards are placed
+  const held = holderMap(picked);
+  const outer = picked.filter((c) => !held.has(c.id));
+  const around = enclosingFrame(outer.map((c) => c.id), host0);
+  const x0 = Math.min(...outer.map((c) => c.x)), y0 = Math.min(...outer.map((c) => c.y));
+  const head: BoardItem = { id: uid('b'), kind: 'note', title: v, text: '', tags: [], x: snapTo(x0), y: snapTo(y0) };
+  const pb = { ...newPlanBoard(v), nested: true };
+  store.edit((p) => {
+    const host = cardsDraft(p, boardId);
+    if (!host) return;
+    const moved: BoardItem[] = JSON.parse(JSON.stringify(host.board.filter((c) => set.has(c.id))));
+    const dx = GRID * 1 - x0, dy = GRID + estH(head) + GRID * 2 - y0; // the page's heading sits at the top; the cards go below it
+    for (const c of moved) { c.x += dx; c.y += dy; }
+    pb.board = moved;
+    head.page = pb.id;
+    host.board = host.board.filter((c) => !set.has(c.id));
+    for (const g of host.board) if (g.members) g.members = g.members.filter((m) => !set.has(m));
+    host.board.push(head);
+    setFrame(host.board, [head.id], around); // the card takes the cards' place, in their frame too
+    (p.plan ??= { boards: [] }).boards.push(pb);
+    prunePlan(p);
+  }, { scope: 'plan', label: 'Make page from selection' });
+  pl.select([head.id]);
+  return pb.id;
+}
+
+/** take a page away from its card: the cards on it go onto the card's board, to the right of it, and the page is gone */
+export function unmakePage(boardId: string, cardId: string) {
+  store.edit((p) => {
+    const host = cardsDraft(p, boardId);
+    const card = host?.board.find((c) => c.id === cardId);
+    if (!host || !card?.page || !p.plan) return;
+    const pid = card.page;
+    const kids = p.plan.boards.find((b) => b.id === pid)?.board ?? [];
+    if (kids.length) {
+      const held = holderMap(kids);
+      const outer = kids.filter((c) => !held.has(c.id));
+      const bb = bbox(outer.length ? outer : kids, new Map());
+      const dx = snapTo(card.x + wOf(card) + GRID * 2 - bb.x0), dy = snapTo(card.y - bb.y0);
+      const moved: BoardItem[] = JSON.parse(JSON.stringify(kids));
+      for (const k of moved) { k.x += dx; k.y += dy; }
+      host.board.push(...moved);
+      const around = enclosingFrame([card.id], host.board);
+      if (around) setFrame(host.board, outer.map((c) => c.id), around);
+    }
+    delete card.page;
+    p.plan.boards = p.plan.boards.filter((b) => b.id !== pid);
+  }, { scope: 'plan', label: 'Remove page' });
 }
 
 // ---- cards ------------------------------------------------------------------------------------------------------
@@ -81,21 +207,70 @@ export function addCards(id: string, items: BoardItem[], label?: string) {
   editBoard(id, (d) => { d.board.push(...items); }, label ? { label } : undefined);
 }
 
-/** copy or move cards to another board (links to cards that stay behind are dropped from the copies) */
-export function sendCards(ids: string[], from: string, to: string, copy: boolean) {
-  if (from === to) return 0;
+/** would moving these cards to board `to` put a page inside itself (or inside a page nested in it)? */
+export function intoItself(to: string, cards: BoardItem[]): boolean {
+  const within = new Set([to, ...pageChain(store.state.project, to)]);
+  return cards.some((c) => c.page && within.has(c.page));
+}
+
+/** move cards as they are (same ids, timeline slots and pages) to a board, or about their own; `at` places the outer
+ *  ones, as drawn; `into`: a frame there that takes them. References to them follow. Returns how many moved. */
+export function moveCards(ids: string[], from: string, to: string, at: (c: BoardItem) => { x: number; y: number }, into?: string): number {
   const all = cardsNow(from);
   const set = new Set(withMembers(ids, all));
   const src = all.filter((c) => set.has(c.id));
-  if (!src.length) return 0;
+  if (!src.length || (into && set.has(into))) return 0;
+  if (from !== to && intoItself(to, src)) { pl.toast(`A page can't go inside itself`); return 0; }
+  const held = holderMap(src); // placed by the group or frame they are in
+  const outer = src.filter((c) => !held.has(c.id));
+  const places = new Map(outer.map((c) => [c.id, at(c)]));
+  store.edit((p) => {
+    const a = cardsDraft(p, from), b = cardsDraft(p, to);
+    if (!a || !b) return;
+    for (const g of a.board) if (g.members && !set.has(g.id)) g.members = g.members.filter((m) => !set.has(m));
+    for (const [id, q] of places) { const c = a.board.find((x) => x.id === id); if (c) shiftCards(a.board, [id], q.x - c.x, q.y - c.y); }
+    if (from !== to) {
+      const moved: BoardItem[] = JSON.parse(JSON.stringify(a.board.filter((c) => set.has(c.id))));
+      a.board = a.board.filter((c) => !set.has(c.id));
+      b.board.push(...moved);
+      for (const list of [p.storyboard?.board ?? [], ...(p.plan?.boards ?? []).map((x) => x.board)]) {
+        for (const c of list) if (c.ref && c.ref.board === from && set.has(c.ref.id)) c.ref.board = to;
+      }
+    }
+    intoFrame((to === from ? a : b).board, outer.map((c) => c.id), into);
+    prunePlan(p);
+  }, { scope: 'plan', label: from === to ? 'Move cards' : `Move ${src.length} card${src.length === 1 ? '' : 's'} to ${boardName(to)}` });
+  return src.length;
+}
+
+/** copy or move cards to another board, or into frame `into` there (links to cards that stay behind are dropped from the copies) */
+export function sendCards(ids: string[], from: string, to: string, copy: boolean, into?: string) {
+  if (from === to && !into) return 0;
+  const all = cardsNow(from);
+  const set = new Set(withMembers(ids, all));
+  const src = all.filter((c) => set.has(c.id));
+  if (!src.length || (into && from === to && set.has(into))) return 0;
+  if (!copy && from !== to && intoItself(to, src)) { pl.toast(`A page can't go inside itself`); return 0; }
+  const held = holderMap(src), grouped = parentMap(src);
+  const outer = src.filter((c) => !held.has(c.id));
+  if (from === to && !copy) { // into a frame of the same board: the cards keep their ids
+    const at = spotIn(to, into!);
+    const bb = bbox(outer.filter((c) => !grouped.has(c.id)), new Map());
+    return moveCards(ids, from, to, (c) => ({ x: at.x + c.x - bb.x0, y: at.y + c.y - bb.y0 }), into);
+  }
   const target = cardsNow(to);
-  const at = nextFree(target);
-  const fresh = unpackCards(packCards(src), at);
-  fresh.forEach((c, i) => { if (src[i].slot) c.slot = { ...src[i].slot! }; });
+  const at = into ? spotIn(to, into) : nextFree(target);
+  const fresh = unpackCards(packCards(src), at); // a copy: no page of its own
+  fresh.forEach((c, i) => {
+    if (src[i].slot) c.slot = { ...src[i].slot! };
+    if (!copy && src[i].page) c.page = src[i].page; // a move keeps the page with its card
+  });
+  const top = fresh.filter((_, i) => !held.has(src[i].id)).map((c) => c.id);
   store.edit((p) => {
     const dst = to === MAIN ? (p.storyboard ??= emptyStoryboard()) : p.plan?.boards.find((b) => b.id === to);
     if (!dst) return;
     (dst.board as BoardItem[]).push(...fresh);
+    intoFrame(dst.board as BoardItem[], top, into);
     if (!copy) {
       const srcB = from === MAIN ? p.storyboard : p.plan?.boards.find((b) => b.id === from);
       if (srcB) {
@@ -103,6 +278,7 @@ export function sendCards(ids: string[], from: string, to: string, copy: boolean
         for (const g of srcB.board as BoardItem[]) if (g.members) g.members = g.members.filter((m) => !set.has(m));
       }
     }
+    prunePlan(p);
   }, { scope: 'plan', label: `${copy ? 'Copy' : 'Move'} ${src.length} card${src.length === 1 ? '' : 's'} to ${boardName(to)}` });
   return src.length;
 }
@@ -119,6 +295,63 @@ export async function uploadImage(file: File | Blob, name?: string): Promise<str
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? r.statusText);
   return j.path as string;
+}
+
+/** the picture a card amounts to, if it is nothing but one: a picture card (`current`: the picture it is showing) or image footage */
+export function cardPicture(card: BoardItem, current?: string): string | undefined {
+  let b = card;
+  if (b.kind === 'ref') {
+    const t = b.refView === 'card' ? refTarget(store.state.project, b.ref) : undefined;
+    if (!t) return undefined;
+    b = asShown(b, t.card);
+  }
+  if (b.kind === 'media') { const m = store.state.media.find((x) => x.id === b.media); return m?.kind === 'image' ? m.src : undefined; }
+  if (!pictureOnly(b)) return undefined;
+  const src = current ?? cardImages(b)[0];
+  return isVideoSrc(src) ? undefined : src;
+}
+
+/** an image file as a PNG (the one picture format the clipboard takes) at its full size; a PNG goes as it is */
+async function asPng(src: string): Promise<Blob> {
+  const r = await fetch(imageUrl(src));
+  if (!r.ok) throw new Error(`${src}: ${r.statusText}`);
+  const blob = await r.blob();
+  if (blob.type === 'image/png') return blob;
+  const bmp = await createImageBitmap(blob);
+  const c = new OffscreenCanvas(bmp.width, bmp.height);
+  c.getContext('2d')!.drawImage(bmp, 0, 0);
+  bmp.close();
+  return c.convertToBlob({ type: 'image/png' });
+}
+
+const dataUrl = (b: Blob) => new Promise<string>((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = () => bad(r.error); r.readAsDataURL(b); });
+
+/** put the image itself on the system clipboard; with `pack`, pasting on a board gives those cards back. Call from a user gesture. */
+export async function copyImage(src: string, pack?: CardPack): Promise<void> {
+  const png = asPng(src);
+  const flavours: Record<string, Promise<Blob>> = { 'image/png': png };
+  if (pack) flavours['text/html'] = png.then(async (b) => new Blob([pictureHtml(await dataUrl(b), pack)], { type: 'text/html' }));
+  await navigator.clipboard.write([new ClipboardItem(flavours)]);
+}
+
+/** cards onto the clipboard from a copy / cut event. A lone picture card goes as its image, which any app can paste;
+ *  until that is ready (or if it can't be read) the clipboard holds the card alone. Resolves true when the image went. */
+export function writeCards(e: ClipboardEvent, items: BoardItem[], pack: CardPack, text: string, current?: string): Promise<boolean> {
+  e.preventDefault();
+  e.clipboardData?.setData(CLIP_MIME, JSON.stringify(pack));
+  e.clipboardData?.setData('text/plain', text);
+  const src = items.length === 1 ? cardPicture(items[0], current) : undefined;
+  return src ? copyImage(src, pack).then(() => true) : Promise.resolve(false);
+}
+
+/** one card onto the clipboard from a button: a copy event of our own, so it lands exactly as Ctrl+C would leave it */
+export function copyCard(item: BoardItem, board?: string, current?: string): Promise<boolean> {
+  let done: Promise<boolean> | undefined;
+  const take = (e: ClipboardEvent) => { e.stopImmediatePropagation(); done = writeCards(e, [item], packCards([item], [item], board), cardsAsText([item]), current); };
+  window.addEventListener('copy', take, true);
+  document.execCommand('copy');
+  window.removeEventListener('copy', take, true);
+  return done ?? Promise.reject(new Error('the clipboard is not available'));
 }
 
 /** the frame a video is showing right now, saved to ideas/ as a png; returns its path */

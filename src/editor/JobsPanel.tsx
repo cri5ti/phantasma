@@ -1,16 +1,56 @@
-// The Jobs panel: every background job (flow interpolation, picture analysis, renders, media scans) in one list —
-// progress, ETA, what it is on, a log tail, Cancel. Topbar button with the running count opens it.
+// The Jobs panel, opened from the topbar button (which counts what runs and what has ended unseen).
+// Generations: each stays until dismissed — here, all at once below, or by opening its result; a click goes to its card.
+// Other jobs (flow interpolation, picture analysis, renders, media scans): progress, ETA, log tail, Cancel.
+// "History" lists everything that ever ran (plan/gen/HistoryDialog.tsx).
 import * as L from 'lucide-react';
 import React, { useRef, useState } from 'react';
-import { cancelJob, dismissJob, jobActive, type JobView } from './jobs';
+import { fmtCost, costShown, isGenActive, isUnread, type GenRow } from '../core/gen';
+import { cancelJob, dismissGen, dismissJob, jobActive, otherJobs, type JobView } from './jobs';
+import { showHistory } from './plan/gen/Dialogs';
+import { goToGen } from './plan/gen/goto';
+import { Thumb } from './plan/gen/Thumb';
+import { stopJob } from './plan/gen/watch';
 import { useStore } from './store';
 import { useDismiss } from './useDismiss';
 
-const fmtMs = (ms: number) => {
+export const fmtMs = (ms: number) => {
   const s = Math.max(1, Math.round(ms / 1000));
   if (s < 90) return `${s}s`;
   const m = Math.round(s / 60);
   return m < 90 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+};
+
+const Gen: React.FC<{ g: GenRow; close: () => void }> = ({ g, close }) => {
+  const active = isGenActive(g);
+  const unread = isUnread(g);
+  const pct = g.progress === undefined ? null : Math.min(100, Math.round(g.progress * 100));
+  const took = (g.endedAt ?? Date.now()) - g.at;
+  const price = fmtCost(costShown(g));
+  const go = () => { close(); goToGen(g.id); };
+  return (
+    <div className={`job gen ${g.status} ${unread ? 'unread' : ''}`} role="button" tabIndex={0} title="go to its card"
+      onClick={go} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); go(); } }}>
+      <Thumb g={g} />
+      <div className="job-main">
+        <div className="job-head">
+          {unread ? <i className="job-dot" title="not looked at yet" /> : null}
+          <span className="job-title">{g.skill && !g.title.startsWith('/') ? `/${g.skill} · ` : ''}{g.title || '(no prompt)'}</span>
+        </div>
+        <div className="job-st dim"><span className="job-kind">{g.what}</span> · {g.model}{price ? ` · ${price}` : ''}</div>
+        {active ? <div className={`mp-scan-bar ${pct === null ? 'unknown' : ''}`}><span style={{ width: pct === null ? undefined : `${pct}%` }} /></div> : null}
+        <div className="job-st">
+          {active ? <span>{g.stage}{pct === null ? '' : ` · ${pct}%`}{g.progressDetail ? ` · ${g.progressDetail}` : ''} <span className="dim">· {fmtMs(took)}</span></span> : null}
+          {g.status === 'done' ? <span className="ok">{g.questions ? 'asks a question' : 'ready'} <span className="dim">· {fmtMs(took)}</span></span> : null}
+          {g.status === 'cancelled' ? <span className="dim">stopped</span> : null}
+          {g.status === 'error' ? <span className="warn job-err" title={g.error}>{g.error ?? 'failed'}</span> : null}
+        </div>
+      </div>
+      <button className="job-x" onClick={(e) => { e.stopPropagation(); if (active) stopJob(g.id); else dismissGen([g.id]); }}
+        title={active ? 'stop waiting for it' : 'dismiss (it stays in the history)'} aria-label={active ? 'stop' : 'dismiss'}>
+        {active ? <L.Square /> : <L.X />}
+      </button>
+    </div>
+  );
 };
 
 const Row: React.FC<{ j: JobView }> = ({ j }) => {
@@ -24,7 +64,7 @@ const Row: React.FC<{ j: JobView }> = ({ j }) => {
         <span className="job-kind">{j.kind}</span>
         <span className="job-title" title={j.title}>{j.title}</span>
         {active && j.cancellable ? <button onClick={() => void cancelJob(j.id)} title="stop this job (what it half-wrote is removed)"><L.X /> Cancel</button> : null}
-        {!active ? <button onClick={() => void dismissJob(j.id)} title="remove from the list"><L.X /></button> : null}
+        {!active ? <button onClick={() => void dismissJob(j.id)} title="dismiss" aria-label="dismiss"><L.X /></button> : null}
       </div>
       {j.state === 'running' ? (
         <div className="mp-scan-bar"><span style={{ width: `${pct ?? 0}%` }} /></div>
@@ -50,39 +90,58 @@ const Row: React.FC<{ j: JobView }> = ({ j }) => {
   );
 };
 
-export const JobsPanel: React.FC<{ close: () => void }> = ({ close }) => {
+/** running ones first, then the latest to end */
+const order = (a: GenRow, b: GenRow) => Number(isGenActive(b)) - Number(isGenActive(a)) || (b.endedAt ?? b.at) - (a.endedAt ?? a.at);
+
+const JobsPanel: React.FC<{ close: () => void; opener: Element | null }> = ({ close, opener }) => {
+  const gens = useStore((s) => s.gens);
   const jobs = useStore((s) => s.jobs);
   const ref = useRef<HTMLDivElement>(null);
-  useDismiss(ref, close);
-  const sorted = [...jobs].sort((a, b) => Number(jobActive(b)) - Number(jobActive(a)) || b.id - a.id);
-  const finished = jobs.some((j) => !jobActive(j));
+  useDismiss(ref, close, opener);
+  const others = otherJobs(jobs).sort((a, b) => Number(jobActive(b)) - Number(jobActive(a)) || b.id - a.id);
+  const ended = gens.some((g) => !isGenActive(g)) || others.some((j) => !jobActive(j));
   return (
     <div className="jobs-panel" ref={ref}>
-      <div className="job-top">
-        <b>Jobs</b>
-        <span className="grow" />
-        {finished ? <button onClick={() => void dismissJob()}>Clear finished</button> : null}
+      <div className="job-list">
+        <div className="job-cat">Generations</div>
+        {gens.length ? [...gens].sort(order).map((g) => <Gen key={g.id} g={g} close={close} />) : <div className="dim job-empty">none to look at</div>}
+        <div className="job-cat" title="one GPU job runs at a time (flow, analysis); the others wait here">Other jobs</div>
+        {others.length ? others.map((j) => <Row key={j.id} j={j} />) : <div className="dim job-empty">nothing running</div>}
       </div>
-      {sorted.length ? sorted.map((j) => <Row key={j.id} j={j} />) : <div className="dim job-empty">nothing running</div>}
-      <div className="hint">One GPU job runs at a time (flow, analysis); the others wait here. The preview cache has its own green bar.</div>
+      <div className="job-foot">
+        <button className="link" onClick={() => { close(); showHistory(); }} title="everything that ran, with what it cost"><L.History /> History</button>
+        <span className="grow" />
+        <button disabled={!ended} onClick={() => { dismissGen(); void dismissJob(); }} title="take everything that has ended off this list">Dismiss all</button>
+      </div>
     </div>
   );
 };
 
-/** topbar: a button with the number of running jobs (a spinner while there are some), opening the panel */
+/** topbar: what is running (with a spinner), and how many generations ended without being looked at; opens the panel */
 export const JobsButton: React.FC = () => {
+  const gens = useStore((s) => s.gens);
   const jobs = useStore((s) => s.jobs);
   const [open, setOpen] = useState(false);
-  const active = jobs.filter(jobActive);
-  const failed = jobs.some((j) => j.state === 'error');
-  const lead = active.find((j) => j.state === 'running' && j.total) ?? active[0];
+  const btn = useRef<HTMLButtonElement>(null);
+  const others = otherJobs(jobs);
+  const running = gens.filter(isGenActive);
+  const active = others.filter(jobActive);
+  const n = running.length + active.length;
+  const unread = gens.filter(isUnread);
+  const bad = unread.some((g) => g.status === 'error');
+  const failed = bad || others.some((j) => j.state === 'error');
+  const lead = active.find((j) => j.state === 'running' && j.total);
+  const gen = running.find((g) => g.progress !== undefined);
+  const pct = lead ? Math.round((lead.done / lead.total) * 100) : gen ? Math.round(gen.progress! * 100) : null;
   return (
     <span className="jobs-wrap">
-      <button className={`jobs-btn ${active.length ? 'on' : ''} ${failed ? 'err' : ''}`} onClick={() => setOpen(!open)} title="background jobs: progress, ETA, cancel">
-        {active.length ? <L.Loader2 className="spin" /> : failed ? <L.AlertTriangle /> : <L.ListChecks />}
-        {active.length ? <> {active.length}{lead?.total ? ` · ${Math.round((lead.done / lead.total) * 100)}%` : ''}</> : null}
+      <button ref={btn} className={`jobs-btn ${n ? 'on' : ''} ${failed ? 'err' : ''}`} onClick={() => setOpen(!open)}
+        title={`jobs: progress, results, history${unread.length ? ` — ${unread.length} not looked at` : ''}`}>
+        {n ? <L.Loader2 className="spin" /> : failed ? <L.AlertTriangle /> : <L.ListChecks />}
+        {n ? <> {n}{pct !== null ? ` · ${pct}%` : ''}</> : null}
+        {unread.length ? <b className={`jobs-badge ${bad ? 'bad' : ''}`}>{unread.length}</b> : null}
       </button>
-      {open ? <JobsPanel close={() => setOpen(false)} /> : null}
+      {open ? <JobsPanel close={() => setOpen(false)} opener={btn.current} /> : null}
     </span>
   );
 };

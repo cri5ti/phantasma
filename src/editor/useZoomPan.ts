@@ -7,7 +7,10 @@ const MAX = 8;
 // don't start a pan from things you click
 const INTERACTIVE = 'button, input, select, textarea, a, .peek';
 
-export function useZoomPan() {
+/** `min` below 1 lets the view zoom out past fit (room around the picture for the transform HUD), centred */
+export function useZoomPan(min = 1) {
+  const minRef = useRef(min);
+  minRef.current = min;
   const viewRef = useRef<HTMLDivElement>(null);   // clipping viewport (its box = the unzoomed picture area)
   const zoomRef = useRef<HTMLDivElement>(null);   // transformed content
   const st = useRef({ z: 1, x: 0, y: 0 });
@@ -17,11 +20,11 @@ export function useZoomPan() {
     const v = viewRef.current, el = zoomRef.current;
     if (!v || !el) return;
     const s = st.current;
-    if (s.z <= 1.001) Object.assign(s, { z: 1, x: 0, y: 0 });
+    if (Math.abs(s.z - 1) <= 0.001) Object.assign(s, { z: 1, x: 0, y: 0 });
     // keep the zoomed content covering the viewport (no panning off into nothing)
     const w = v.clientWidth, h = v.clientHeight;
-    s.x = Math.min(0, Math.max(w - w * s.z, s.x));
-    s.y = Math.min(0, Math.max(h - h * s.z, s.y));
+    s.x = s.z < 1 ? (w - w * s.z) / 2 : Math.min(0, Math.max(w - w * s.z, s.x));
+    s.y = s.z < 1 ? (h - h * s.z) / 2 : Math.min(0, Math.max(h - h * s.z, s.y));
     el.style.transform = s.z === 1 ? '' : `translate(${s.x}px, ${s.y}px) scale(${s.z})`;
     v.classList.toggle('zoomed', s.z > 1);
     setZoomState((prev) => (Math.abs(prev - s.z) > 0.005 || (s.z === 1) !== (prev === 1) ? s.z : prev));
@@ -33,7 +36,8 @@ export function useZoomPan() {
     if (!v) return;
     const r = v.getBoundingClientRect();
     const s = st.current;
-    const nz = Math.min(MAX, Math.max(1, z));
+    // (a view already zoomed out further than allowed now stays so until it is zoomed in or reset)
+    const nz = Math.min(MAX, Math.max(Math.min(minRef.current, st.current.z), z));
     const px = cx - r.left, py = cy - r.top;
     s.x = px - ((px - s.x) * nz) / s.z;
     s.y = py - ((py - s.y) * nz) / s.z;
@@ -86,7 +90,8 @@ export function useZoomPan() {
     let drag: { id: number; x: number; y: number } | null = null;
     const onDown = (e: PointerEvent) => {
       if (st.current.z <= 1 || (e.button !== 0 && e.button !== 1)) return;
-      if ((e.target as Element).closest?.(INTERACTIVE)) return;
+      // (a transform handle takes the left button; the middle one still pans over it)
+      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit` : INTERACTIVE)) return;
       e.preventDefault();
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
       v.setPointerCapture(e.pointerId);

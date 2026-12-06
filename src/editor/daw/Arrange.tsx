@@ -277,6 +277,13 @@ export const Arrange: React.FC = () => {
       const edge = Math.min(7, bw / 3);
       return { ti, track, block: b, zone: x - x0 < edge ? 'left' : x1 - x < edge ? 'right' : 'body', t };
     }
+    // just outside a block, where no other one is: its edge
+    for (let i = track.blocks.length - 1; i >= 0; i--) {
+      const b = track.blocks[i];
+      const before = (b.start - scroll) * pps - x, after = x - (blockEnd(b) - scroll) * pps;
+      if (before > 0 && before <= 5) return { ti, track, block: b, zone: 'left', t };
+      if (after > 0 && after <= 5) return { ti, track, block: b, zone: 'right', t };
+    }
     return { ti, track, t };
   };
 

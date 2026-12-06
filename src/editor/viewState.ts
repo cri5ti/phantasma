@@ -2,7 +2,7 @@
 // Saved in localStorage under a key derived from the project folder, and mirrored into the URL fragment
 // (#p=…&m=media&tab=stock&t=62.50&z=12&s=30&bv=10,-40,0.8) so a link reopens the same view.
 // Precedence on load: URL fragment (when it belongs to this project) > localStorage > defaults.
-import { MODES, store, type Mode, type UIState } from './store';
+import { MODES, store, type Mode, type UIState, maxZoom } from './store';
 
 export interface ViewState {
   mode?: Mode;
@@ -97,7 +97,7 @@ export function applyView(v: ViewState) {
   const patch: Record<string, unknown> = {};
   if (modeOf(v.mode)) patch.mode = v.mode;
   if (v.tab && TABS.includes(v.tab)) patch.mediaTab = v.tab;
-  if (v.z !== undefined) patch.zoom = Math.max(1, Math.min(600, v.z));
+  if (v.z !== undefined) patch.zoom = Math.max(1, Math.min(maxZoom(store.state.project.fps), v.z));
   if (v.s !== undefined) patch.scroll = Math.max(0, Math.min(p.duration, v.s));
   if (v.proxies !== undefined) patch.useProxies = v.proxies;
   if (v.res !== undefined && [0.25, 0.5, 1].includes(v.res)) patch.previewScale = v.res;

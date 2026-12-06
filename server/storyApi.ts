@@ -2,7 +2,7 @@
 import { flowApi } from './flowApi';
 import { jobs } from './jobs';
 import { previewCacheApi } from './previewCache';
-import { DEFAULT_MEDIA_FOLDERS, mediaFolders, mediaOnDisk, projectFolders, stockDir } from './mediaFolders';
+import { acceptIntoFootage, DEFAULT_MEDIA_FOLDERS, mediaFolders, mediaOnDisk, projectFolders, stockDir } from './mediaFolders';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -14,7 +14,10 @@ import { sheetApi } from './sheetApi';
 import { historyApi } from './historyApi';
 import { ideasChatApi } from './ideasChat';
 import { imageApi } from './imageApi';
+import { generateApi } from './generateApi';
 import { planApi } from './planApi';
+import { skillsApi } from './skillsApi';
+import { timelineApi } from './timelineApi';
 import { Downloader, initSearchCache, providerStatus, RateLimitError, search } from './stock';
 import type { StockProvider } from '../src/core/types';
 
@@ -59,7 +62,10 @@ export function storyApi(root: string, project: string) {
   const lyrics = lyricsApi(root, project, ai);
   const hist = historyApi(project);
   const plan = planApi(project);
+  const skills = skillsApi(root, project);
+  const timelines = timelineApi(project);
   const image = imageApi(root, project);
+  const generate = generateApi(project, ai, image);
   const ideasChat = ideasChatApi(project, ai);
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
@@ -68,8 +74,11 @@ export function storyApi(root: string, project: string) {
   return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
     if (p.startsWith('/api/lyrics/')) return lyrics(req, res, url, body, send);
+    if (p === '/api/timelines' || p.startsWith('/api/timelines/')) return timelines(req, res, url, body, send);
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
     if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
+    if (p.startsWith('/api/generate/')) return generate(req, res, url, body, send);
+    if (p === '/api/skills' || p.startsWith('/api/skills/')) return skills(req, res, url, body, send);
     if (p.startsWith('/api/plan/ai/')) return ideasChat(req, res, url, body, send);
     if (p === '/api/plan/generate' || p.startsWith('/api/plan/generate/')) return image(req, res, url, body, send);
     if (p.startsWith('/api/plan/')) return plan(req, res, url, body, send);
@@ -93,6 +102,14 @@ export function storyApi(root: string, project: string) {
         exists: Object.fromEntries(folders.map((f) => [f, fs.existsSync(path.join(project, f))])),
         dirs: projectFolders(project),
       });
+      return true;
+    }
+    if (p === '/api/media/accept' && req.method === 'POST') {
+      // generated pictures / clips the person accepted become footage; the client scans afterwards
+      const { paths } = await body();
+      try {
+        send(res, 200, { files: (Array.isArray(paths) ? paths : []).map((src: unknown) => ({ src: String(src), path: acceptIntoFootage(project, String(src)) })) });
+      } catch (e: any) { send(res, 400, { error: e?.message ?? String(e) }); }
       return true;
     }
     if (p === '/api/media/scan' && req.method === 'POST') {

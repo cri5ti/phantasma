@@ -2,6 +2,7 @@
 // asks for "this picture with that key" — baked once per picture and settings, in memory, the same in the editor and the
 // render. The picture keeps its identity (its path), so a morph's points, mattes and flow stay where they are.
 import { drawKeyed, KEY_PARAMS, keySpec, type KeySpec } from '../comp/chromaKey';
+import { effectsOf } from '../core/effects';
 import { evalParams, type EvalCtx } from '../core/params';
 import type { Layer } from '../core/types';
 import { assetKey } from './analysis';
@@ -27,9 +28,11 @@ export function picKey(spec: KeySpec | null): PicKey | undefined {
   return { spec, id: hash(JSON.stringify(spec)), matteId: hash(JSON.stringify(matte)) };
 }
 
-/** a picture clip's key as it is at ctx.t (undefined = not keyed) */
-export const clipKey = (l: Layer, ctx: Omit<EvalCtx, 'layerStart' | 'layerEnd'>) =>
-  picKey(keySpec(evalParams(l.params, KEY_PARAMS, { ...ctx, layerStart: l.start, layerEnd: l.end })));
+/** a picture clip's key (its first active green screen effect) as it is at ctx.t (undefined = not keyed) */
+export function clipKey(l: Layer, ctx: Omit<EvalCtx, 'layerStart' | 'layerEnd'>) {
+  const e = effectsOf(l).find((x) => x.type === 'key' && x.enabled);
+  return e && picKey(keySpec(evalParams(e.params, KEY_PARAMS, { ...ctx, layerStart: l.start, layerEnd: l.end })));
+}
 
 /**
  * The keys of a morph's two pictures. A morph can't follow keyframed or modulated settings frame by frame (its layers

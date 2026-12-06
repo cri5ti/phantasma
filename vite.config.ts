@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { listShaders } from './server/shaderLib';
 import { storyApi } from './server/storyApi';
 import { morphApi } from './server/morphApi';
 import { jobs, jobsApi } from './server/jobs';
@@ -13,6 +14,7 @@ const PROJECT = path.resolve(process.env.MV_PROJECT ?? process.cwd());
 const BASE = process.env.MV_BASE || '/';
 const WORK = path.join(PROJECT, '_phantasma');
 const PROJECT_FILE = path.join(PROJECT, 'mv.project.json');
+jobs.keep(path.join(WORK, 'jobs-history.jsonl'));
 const AUDIO_EXT = ['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg'];
 
 interface RenderJob {
@@ -77,6 +79,17 @@ function api(): Plugin {
             return;
           }
         }
+        // shader files — the project's and the library's (/_lib/shaders/) — read from disk, so a file made while the
+        // editor runs hot-reloads; a missing one says so
+        if (req.method === 'GET' && /^\/(shaders|scenes|_lib\/shaders)\/.*\.(frag|glsl)(\?|$)/i.test(url)) {
+          const lib = url.startsWith('/_lib/');
+          const base = lib ? path.join(ROOT, 'shaders') : PROJECT;
+          const f = path.join(base, decodeURIComponent(url.split('?')[0]).replace(/^\/_lib\/shaders/, ''));
+          if (!f.startsWith(base + path.sep) || !fs.existsSync(f)) { res.statusCode = 404; return res.end('no such shader file'); }
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          return res.end(fs.readFileSync(f));
+        }
         if (!url.startsWith('/api/')) return next();
         req.url = url;
         try {
@@ -111,19 +124,10 @@ function api(): Plugin {
             fs.renameSync(PROJECT_FILE + '.tmp', PROJECT_FILE);
             return send(res, 200, { ok: true });
           }
-          if (url === '/api/scenes' && req.method === 'GET') {
-            // scene layers: GLSL files in <project>/scenes (any depth)
-            const dir = path.join(PROJECT, 'scenes');
-            const files: string[] = [];
-            const walk = (d: string) => {
-              if (!fs.existsSync(d)) return;
-              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-                if (e.isDirectory()) walk(path.join(d, e.name));
-                else if (/\.(frag|glsl)$/i.test(e.name)) files.push(path.relative(PROJECT, path.join(d, e.name)).split(path.sep).join('/'));
-              }
-            };
-            walk(dir);
-            return send(res, 200, { files: files.sort() });
+          if (url === '/api/shaders' && req.method === 'GET') {
+            // generator, effect and transition shaders: the project's (<project>/shaders) and the library's (mvgen/shaders)
+            const files = listShaders(path.join(PROJECT, 'shaders')).map((f) => `shaders/${f}`);
+            return send(res, 200, { files, library: listShaders(path.join(ROOT, 'shaders')) });
           }
           if (url === '/api/rigs' && req.method === 'GET') {
             // skeleton layers: rig JSON files in <project>/rigs (any depth)
@@ -178,15 +182,17 @@ function api(): Plugin {
             fs.renameSync(tmp, path.join(d, name));
             return send(res, 200, { ok: true, bytes: fs.statSync(path.join(d, name)).size });
           }
-          if (url === '/api/scenes' && req.method === 'POST') {
-            const { name } = JSON.parse((await readBody(req)) || '{}');
+          if (url === '/api/shaders' && req.method === 'POST') {
+            const { name, kind } = JSON.parse((await readBody(req)) || '{}');
             const base = String(name ?? '').trim().replace(/\.(frag|glsl)$/i, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '');
-            if (!base) return send(res, 400, { error: 'scene name required' });
-            const rel = `scenes/${base}.frag`;
+            if (!base) return send(res, 400, { error: 'shader name required' });
+            const type = kind === 'effect' || kind === 'transition' ? kind : 'generator';
+            const rel = `shaders/${type}s/${base}.frag`;
             const file = path.join(PROJECT, rel);
             if (fs.existsSync(file)) return send(res, 409, { error: `${rel} already exists` });
             fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, fs.readFileSync(path.join(ROOT, 'src', 'gen', 'scene-template.frag'), 'utf8').replace('@name Scene', `@name ${base}`));
+            const template = fs.readFileSync(path.join(ROOT, 'src', 'gen', `${type === 'generator' ? 'shader' : type}-template.frag`), 'utf8');
+            fs.writeFileSync(file, template.replace(/@name \w+/, `@name ${base}`));
             return send(res, 200, { file: rel });
           }
           if (url === '/api/media') {

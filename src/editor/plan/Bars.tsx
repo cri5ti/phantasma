@@ -2,17 +2,17 @@
 // the "clean up" menu (arrange / remove) and the "add card" menu.
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { plainText, reading } from '../../core/plan';
+import { isBox, plainText, reading } from '../../core/plan';
 import { refKey } from '../../core/storyboard';
 import type { BoardItem } from '../../core/types';
 import { sb } from '../storyActions';
 import { cardImages, cardTags } from '../../core/plan';
 
-export const isTextCard = (b: BoardItem) => !['stock', 'media', 'group', 'ref'].includes(b.kind);
+export const isTextCard = (b: BoardItem) => !['stock', 'media', 'group', 'ref', 'frame'].includes(b.kind);
 
 /** identity used for duplicate detection */
 const dupKey = (b: BoardItem) =>
-  b.kind === 'group' ? `g:${b.id}` : b.kind === 'ref' ? `r:${b.ref?.board}:${b.ref?.id}` : b.stock ? `s:${refKey(b.stock)}` : b.kind === 'media' ? `m:${b.media}` : b.image ? `i:${b.image}` : `${cardImages(b).join('|')}${plainText(b.text).toLowerCase().replace(/\s+/g, ' ')}`;
+  isBox(b) ? `g:${b.id}` : b.kind === 'ref' ? `r:${b.ref?.board}:${b.ref?.id}` : b.stock ? `s:${refKey(b.stock)}` : b.kind === 'media' ? `m:${b.media}` : b.image ? `i:${b.image}` : `${cardImages(b).join('|')}${plainText(b.text).toLowerCase().replace(/\s+/g, ' ')}`;
 
 export interface AiPreset { label: string; mode: string; prompt: string; replace: boolean; hint?: string }
 export const AI_PRESETS: AiPreset[] = [
@@ -77,7 +77,7 @@ export const CleanupMenu: React.FC<{
   const seen = new Set<string>();
   const dups = new Set<string>();
   [...board].sort(reading).forEach((b) => { const k = dupKey(b); if (seen.has(k)) dups.add(b.id); else seen.add(k); });
-  const empty = new Set(board.filter((b) => isTextCard(b) && !b.text?.trim()).map((b) => b.id));
+  const empty = new Set(board.filter((b) => isTextCard(b) && !b.gen && !b.ask && !b.text?.trim()).map((b) => b.id));
   const used = new Set(sb().shots.flatMap((s) => s.candidates.map(refKey)));
   const unusedStock = new Set(board.filter((b) => b.kind === 'stock' && b.stock && !used.has(refKey(b.stock))).map((b) => b.id));
   const aiIdeas = new Set(board.filter((b) => !!b.source).map((b) => b.id));

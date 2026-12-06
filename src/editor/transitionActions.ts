@@ -1,8 +1,9 @@
 // Transition editing: add (last used type + settings), change, remove, roll the cut; converting self-sequencing layers
 // (background fade) into clips with transitions.
+import { onFrame } from '../core/frames';
 import type { Draft } from 'immer';
 import { isRemapped } from '../core/remap';
-import { rippleClamp, rippleSet, type Container } from '../core/timeline';
+import { rippleClamp, rippleSet, trimLimits, type Container } from '../core/timeline';
 import { bgFadeToClips, JOIN, knownTrans, nextClip, prevClip, transDefaults, transParams } from '../core/transitions';
 import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
@@ -101,7 +102,7 @@ function otherMorph(rig: string, a: string, b: string, skip: Set<string>): boole
 
 /**
  * Swap the two pictures of the morph into clip `id` (P = the pair as it is now): the clips trade what they show — the
- * picture with its name, settings, masks and keyframes — while their places on the timeline and the transitions stay.
+ * picture with its name, settings, masks, effects and keyframes — while their places on the timeline and the transitions stay.
  * The mesh is kept per picture, so points, mattes, holes, depth etc. go along; its keyframes over the morph are mirrored.
  */
 export function flipMorph(id: string, P: MorphPair) {
@@ -113,7 +114,7 @@ export function flipMorph(id: string, P: MorphPair) {
   const keep = otherMorph(P.D.id, b, a, new Set([from.id, to.id]));
   if (reverseKeyed(P, keep)) void saveRig(P.D).catch((e) => alert(`The mirrored morph keyframes could not be saved: ${e}`));
   const content = (l: Layer, at: number) => {
-    const c = JSON.parse(JSON.stringify({ name: l.name, media: l.media, color: l.color, blend: l.blend, params: l.params, masks: l.masks })) as Pick<Layer, 'name' | 'media' | 'color' | 'blend' | 'params' | 'masks'>;
+    const c = JSON.parse(JSON.stringify({ name: l.name, media: l.media, color: l.color, blend: l.blend, params: l.params, masks: l.masks, effects: l.effects })) as Pick<Layer, 'name' | 'media' | 'color' | 'blend' | 'params' | 'masks' | 'effects'>;
     shiftClipKeys(c, at - l.start);
     return c;
   };
@@ -124,6 +125,7 @@ export function flipMorph(id: string, P: MorphPair) {
     for (const [l, c] of [[A, toFrom], [B, toTo]] as const) {
       Object.assign(l, c);
       if (c.color === undefined) delete l.color;
+      if (c.effects === undefined) delete l.effects;
     }
   });
   store.set({ keySel: [] });
@@ -143,10 +145,12 @@ export function rollCut(id: string, cut: number, merge?: string) {
   const nx = nextClip(layers, to);
   const toOut = nx?.trans ? nx.trans.a : 0;
   const a = to.trans?.a ?? 0, b = to.trans?.b ?? 0;
-  const lo = from.start + fromIn + a + 0.05;
-  const hi = (nx ? nx.start : to.end) - toOut - b - 0.05;
+  // footage that stops with its source (no loop / hold) limits how far either side stretches
+  const { project, media } = store.state;
+  const lo = Math.max(from.start + fromIn + a + 0.05, trimLimits(to, project, media).minStart);
+  const hi = Math.min((nx ? nx.start : to.end) - toOut - b - 0.05, to.start + trimLimits(from, project, media).maxEnd - from.end);
   if (hi < lo) return;
-  const c = r3(Math.min(hi, Math.max(lo, cut)));
+  const c = onFrame(Math.min(hi, Math.max(lo, cut)), store.state.project.fps);
   const d0 = c - to.start;
   if (Math.abs(d0) < 1e-4) return;
   editCur((d) => {
@@ -174,7 +178,8 @@ export function rippleCut(id: string, cut: number, merge?: string) {
   if (!to || !from) return;
   const fromIn = from.trans && prevClip(layers, from) ? from.trans.b : 0;
   const lo = from.start + fromIn + (to.trans?.a ?? 0) + 0.05;
-  let d0 = r3(Math.max(lo, cut)) - to.start;
+  let d0 = onFrame(Math.max(lo, cut), store.state.project.fps) - to.start;
+  d0 = Math.min(d0, trimLimits(from, store.state.project, store.state.media).maxEnd - from.end);
   const after = rippleSet(cur(), to.start, new Set([from.id]), true);
   d0 = rippleClamp(cur(), after, d0, new Set([from.id])) || Math.max(0, d0);
   if (Math.abs(d0) < 1e-4) return;

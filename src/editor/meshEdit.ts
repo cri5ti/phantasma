@@ -160,11 +160,12 @@ export function keyRest(layer: Layer, ctx: MeshCtx, t: number) {
 }
 
 /** Look params that are applied to the layer's pixels (not its geometry): they move to the precomp on top. */
-const PIXEL_KEYS = COMMON_PARAMS.map((d) => d.key).filter((k) => !['x', 'y', 'scale', 'rotation'].includes(k));
+const PIXEL_KEYS = COMMON_PARAMS.map((d) => d.key).filter((k) => !['x', 'y', 'scale', 'rotation', 'pivotX', 'pivotY'].includes(k));
 
 /**
  * Precompose: a new mesh deform layer above `layer`, fed by it — deform on top of a deform. The source is switched off
- * (it still renders into the precomp) and hands its opacity / look / 3D / tint / parallax and fades to the new layer.
+ * (it still renders into the precomp) and hands its opacity / look / 3D / tint / parallax, effects and fades to the new
+ * layer.
  */
 export function precompose(layer: Layer) {
   const { project } = store.state;
@@ -190,10 +191,14 @@ export function precompose(layer: Layer) {
       if (src.params[k] !== undefined) nl.params[k] = JSON.parse(JSON.stringify(src.params[k]));
       src.params[k] = defaults[k] as any;
     }
+    // the transform center serves both: the source keeps scaling / rotating about it, the new layer turns in 3D about it
+    for (const k of ['pivotX', 'pivotY']) if (src.params[k] !== undefined) nl.params[k] = JSON.parse(JSON.stringify(src.params[k]));
     nl.blend = src.blend;
     nl.fadeIn = src.fadeIn;
     nl.fadeOut = src.fadeOut;
     nl.color = src.color;
+    if (src.effects) nl.effects = JSON.parse(JSON.stringify(src.effects));
+    delete src.effects;
     src.fadeIn = src.fadeOut = 0;
     src.blend = 'normal';
     src.enabled = false;

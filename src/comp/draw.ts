@@ -1,11 +1,12 @@
 // Canvas drawing shared by generator layers, masks and clipping.
+import { during } from '../core/frames';
 import type { AudioData } from '../core/audio';
 import { evalParams, type EvalCtx } from '../core/params';
 import type { Tempo } from '../core/tempo';
 import type { Layer, Lyrics, MediaItem, Project } from '../core/types';
 import { getGen } from '../gen/registry';
 import { hashString, type FrameCtx } from '../gen/types';
-import { applyTransform, COMMON_PARAMS, fitRect, MEDIA_PARAMS } from './common';
+import { applyTransform, COMMON_PARAMS, mediaRect, MEDIA_PARAMS } from './common';
 
 export interface Env {
   t: number;
@@ -20,6 +21,8 @@ export interface Env {
   layers?: Layer[];
   /** the whole project (nested compositions) */
   project?: Project;
+  /** bumps when shaders / pictures finish loading or reload */
+  assets?: number;
   /** composition nesting depth (0 = the one being rendered) */
   depth?: number;
   /**
@@ -128,7 +131,7 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, layer: Layer, env:
   const c = evalParams(layer.params, COMMON_PARAMS, ec);
   const m = evalParams(layer.params, MEDIA_PARAMS, ec);
   const item = layer.media ? env.media.get(layer.media) : undefined;
-  const r = fitRect(m.fit, item?.width ?? env.W, item?.height ?? env.H, env.W, env.H, m.focusX, m.focusY);
+  const r = mediaRect(m, item?.width ?? env.W, item?.height ?? env.H, env.W, env.H);
   ctx.save();
   applyTransform(ctx, c, env.W, env.H);
   ctx.fillStyle = '#fff';
@@ -142,7 +145,7 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, layer: Layer, env:
  */
 export function buildMask(layer: Layer, below: Layer | undefined, env: Env, scale: number): HTMLCanvasElement | null {
   const masks = layer.masks.filter((m) => m.enabled);
-  const clip = layer.clipBelow && below && below.enabled && env.t >= below.start && env.t < below.end;
+  const clip = layer.clipBelow && below && below.enabled && during(env.t, below.start, below.end);
   if (!masks.length && !layer.clipBelow) return null;
   const w = Math.max(2, Math.round(env.W * scale));
   const h = Math.max(2, Math.round(env.H * scale));

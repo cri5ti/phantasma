@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readLibrary } from './shaderLib';
 
 type Send = (res: any, code: number, body: unknown) => void;
 interface Range { from: number; to: number; hash: string }
@@ -63,7 +64,11 @@ export function previewCacheApi(root: string, project: string) {
       if (job !== j) return;
       phase = 'rendering';
       const { selectComposition, renderFrames, makeCancelSignal } = await import('@remotion/renderer');
-      const composition = await selectComposition({ serveUrl: url, id: 'MV', inputProps: j.props });
+      j.props = { ...(j.props as object), shaderLib: readLibrary(root) } as typeof j.props;
+      // the GPU, like the final render (remotion.config.ts only reaches the CLI): headless Chrome's default draws WebGL
+      // in software, where one frame of a full-screen shader can outlast the render's time limit
+      const chromiumOptions = { gl: 'angle' as const };
+      const composition = await selectComposition({ serveUrl: url, id: 'MV', inputProps: j.props, chromiumOptions });
       fs.mkdirSync(dir, { recursive: true });
       for (const r of j.ranges) {
         if (job !== j) return;
@@ -74,7 +79,7 @@ export function previewCacheApi(root: string, project: string) {
         // each frame lands in the cache as soon as it's rendered (write + rename: never a half-written file), so the
         // editor's green bar grows while the range renders
         await renderFrames({
-          composition, serveUrl: url, inputProps: j.props, outputDir: null, imageFormat: 'jpeg', jpegQuality: 80,
+          composition, serveUrl: url, inputProps: j.props, chromiumOptions, outputDir: null, imageFormat: 'jpeg', jpegQuality: 80,
           frameRange: [r.from, last], scale: j.scale, cancelSignal, concurrency: Math.max(1, Math.floor(os.cpus().length / 2)),
           onStart: () => {}, onFrameUpdate: () => {},
           onFrameBuffer: (buf: Buffer, frame: number) => {

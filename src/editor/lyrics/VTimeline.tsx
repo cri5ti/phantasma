@@ -498,9 +498,9 @@ export const VTimeline: React.FC = () => {
                 <div key={t.id} className={`vt-tempo ${selTempo === t.id ? 'sel' : ''}`} style={{ top: t.at * z, height: t.len * z }}
                   onMouseDown={(e) => tempoDown(e, t.id, 'body')} onDoubleClick={(e) => { e.stopPropagation(); editTempo(e.clientX, e.clientY, t.id); }}
                   onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, [{ label: 'Set BPM…', on: () => editTempo(e.clientX, e.clientY, t.id) }, { label: 'Delete', on: () => editSheet((d) => { d.tempo = d.tempo.filter((q) => q.id !== t.id); }) }]); }}>
-                  <div className="h top" onMouseDown={(e) => tempoDown(e, t.id, 'start')} />
+                  <div className={`h top ${s.tempo.some((o) => o !== t && Math.abs(o.at + o.len - t.at) * z < 8) ? 'in' : ''}`} onMouseDown={(e) => tempoDown(e, t.id, 'start')} />
                   <span>{t.bpm}</span>
-                  <div className="h bot" onMouseDown={(e) => tempoDown(e, t.id, 'end')} />
+                  <div className={`h bot ${s.tempo.some((o) => o !== t && Math.abs(o.at - t.at - t.len) * z < 8) ? 'in' : ''}`} onMouseDown={(e) => tempoDown(e, t.id, 'end')} />
                 </div>
               ))}
             </div>
@@ -578,9 +578,9 @@ export const VTimeline: React.FC = () => {
                     <div key={sp.id} className={`vt-span ${sel ? 'sel' : ''}`} style={{ top: sp.at * z, height: h, background: spanBg(sp.labels) }}
                       onMouseDown={(e) => trackDown(e, t, sp, 'body')} onContextMenu={(e) => spanCtx(e, t, sp)}
                       title={`${sp.labels.map((l) => labelOf(l)?.name).join(' + ')} · bars ${+(sp.at / bpb + 1).toFixed(2)}–${+((sp.at + sp.len) / bpb + 1).toFixed(2)} — drag: move · edges: trim · right-click: labels`}>
-                      <div className="h top" onMouseDown={(e) => trackDown(e, t, sp, 'start')} />
+                      <div className={`h top ${t.spans.some((o) => o !== sp && Math.abs(o.at + o.len - sp.at) * z < 8) ? 'in' : ''}`} onMouseDown={(e) => trackDown(e, t, sp, 'start')} />
                       {h > 13 ? <span>{sp.labels.map((l) => labelOf(l)?.name).join(' + ')}</span> : null}
-                      <div className="h bot" onMouseDown={(e) => trackDown(e, t, sp, 'end')} />
+                      <div className={`h bot ${t.spans.some((o) => o !== sp && Math.abs(o.at - sp.at - sp.len) * z < 8) ? 'in' : ''}`} onMouseDown={(e) => trackDown(e, t, sp, 'end')} />
                     </div>
                   );
                 })}

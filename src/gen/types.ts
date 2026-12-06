@@ -1,7 +1,7 @@
 import type { AudioData } from '../core/audio';
 import type { ParamDef, Values } from '../core/params';
 import type { BeatInfo, Tempo } from '../core/tempo';
-import type { Lyrics } from '../core/types';
+import type { BlendMode, Lyrics } from '../core/types';
 
 export interface FrameCtx {
   /** song time (s) */
@@ -26,12 +26,14 @@ export interface FrameCtx {
   drawLayer?: (id: string, ctx: CanvasRenderingContext2D) => boolean;
 }
 
-export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'scene' | 'skeleton' | 'deform';
+export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'file' | 'skeleton' | 'deform';
 
 export interface GenDef {
   id: string;
   name: string;
   category: GenCategory;
+  /** the blend mode of a new clip (else the category's usual one) */
+  blend?: BlendMode;
   params: ParamDef[];
   draw(ctx: CanvasRenderingContext2D, p: Values, f: FrameCtx): void;
   /** named parameter sets (Inspector preset menu, Add menu entries) */

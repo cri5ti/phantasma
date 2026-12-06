@@ -1,6 +1,7 @@
 // Media panel (edit stage): everything a clip can link to — compositions and footage from the media folders.
 // Drag an item onto a track (or between tracks for a new one) · double-click = footage at the playhead / open a comp ·
-// right-click = more. The item the selected clip links to is outlined.
+// right-click = more. The item the selected clip links to is outlined. Timelines exported from DaVinci Resolve / Final Cut
+// (FCPXML in the project folder) are listed too: double-click = import as a new composition.
 // Three modes: collapsed (a rail; opens as an overlay over the player), docked (its own column), full (the whole width).
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -13,6 +14,7 @@ import { fmtTime, store, useStore } from './store';
 import { reloadMedia, scanFootage } from './storyActions';
 import { TileSplit } from './TileSplit';
 import { pasteTarget } from './pasteMedia';
+import { importTimeline, listTimelines, type TimelineFile } from './timelineImport';
 import {
   canPlace, clipSrc, createComp, deleteComp, duplicateComp, findClip, insertSrc, openComp, renameComp, replaceSource,
   setDragSrc, srcKey, DND_SRC, type Src,
@@ -113,6 +115,18 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return () => { pasteTarget.dir = null; };
   }, [mode, dir]);
   const listRef = useRef<HTMLDivElement>(null);
+  // editing-app timelines in the project folder (looked for again on returning from the other app)
+  const [timelines, setTimelines] = useState<TimelineFile[]>([]);
+  const [tlSel, setTlSel] = useState<string | null>(null);
+  const [tlMenu, setTlMenu] = useState<{ x: number; y: number; file: TimelineFile } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => listTimelines().then((t) => { if (live) setTimelines(t); });
+    load();
+    window.addEventListener('focus', load);
+    return () => { live = false; window.removeEventListener('focus', load); };
+  }, [media]);
+  useEffect(() => { if (mediaSel) setTlSel(null); }, [mediaSel]);
 
   // uses per footage id / comp id, across every composition
   const uses = useMemo(() => {
@@ -146,6 +160,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sort.dir || a.id.localeCompare(b.id);
   });
   const cs = (comps ?? []).filter((c) => dir === null && (!needle || c.name.toLowerCase().includes(needle)));
+  const tls = timelines.filter((t) => (dir === null || t.path.startsWith(`${dir}/`)) && (!needle || t.path.toLowerCase().includes(needle)));
 
   // a clip selected in the timeline scrolls its source into view
   useEffect(() => {
@@ -186,7 +201,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   // drag a rectangle on the empty list area to select what it touches (Ctrl/Cmd/Shift adds to the selection)
   const rubberDown = (e: React.MouseEvent) => {
     const t = e.target as HTMLElement;
-    if (e.button !== 0 || t.closest('[data-src], button, input, .mp-sec, .mp-folders, .mp-scan')) return;
+    if (e.button !== 0 || t.closest('[data-src], button, input, .mp-sec, .mp-folders, .mp-scan, .mp-tl')) return;
     const list = listRef.current!;
     const x0 = e.clientX, y0 = e.clientY;
     const add = e.metaKey || e.ctrlKey || e.shiftKey;
@@ -293,6 +308,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   return (
     <div className="media-panel" onKeyDown={(e) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
+      if (e.key === 'Enter' && tlSel && !mediaSel) { e.preventDefault(); importTimeline(tlSel); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selSet.size) { e.preventDefault(); deleteKeys([...selSet]); return; }
       if (e.key.startsWith('Arrow') && !e.metaKey && !e.ctrlKey && !e.altKey && order.length) {
         e.preventDefault();
@@ -371,6 +387,18 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
             </div>
           );
         })}
+        {tls.length ? <div className="mp-sec"><span>Timelines <span className="dim">{tls.length}</span></span></div> : null}
+        {tls.map((t) => (
+          <div key={t.path} className={`mp-comp mp-tl ${tlSel === t.path ? 'sel' : ''}`}
+            onClick={() => { setSelSet(new Set()); store.set({ mediaSel: null }); setTlSel(t.path); }}
+            onDoubleClick={() => importTimeline(t.path)}
+            onContextMenu={(e) => { e.preventDefault(); setSelSet(new Set()); store.set({ mediaSel: null }); setTlSel(t.path); setTlMenu({ x: e.clientX, y: e.clientY, file: t }); }}
+            title={`${t.path}\ntimeline exported from DaVinci Resolve / Final Cut (FCPXML) · dbl-click = import as a new composition`}>
+            <span className="mp-ico"><L.Clapperboard /></span>
+            <span className="mp-name">{t.name}</span>
+            <span className="dim">{t.path.includes('/') ? t.path.slice(0, t.path.lastIndexOf('/')) : ''}</span>
+          </div>
+        ))}
         <div className="mp-sec">
           <span>Footage <span className="dim">{foot.length}{foot.length !== onDisk.length ? ` / ${onDisk.length}` : ''}</span></span>
           <span className="mp-kinds">
@@ -405,6 +433,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
             : <span className="dim">drag onto a track · between tracks = new track · Alt+drop on a clip = replace its source · files from outside: drop on the timeline, or Ctrl+V = clip at the playhead</span>}
       </div>
       {menu ? <MediaMenu {...menu} close={() => setMenu(null)} rename={(id) => setRenaming(id)} split={setTiles} del={deleteKeys} renameFile={renameItem} /> : null}
+      {tlMenu ? <TimelineMenu {...tlMenu} close={() => setTlMenu(null)} /> : null}
       {rubber ? <div className="mp-rubber" style={{ left: rubber.x, top: rubber.y, width: rubber.w, height: rubber.h }} /> : null}
       {tiles ? <TileSplit m={tiles} onClose={() => setTiles(null)} /> : null}
       <MediaPeek />
@@ -667,9 +696,22 @@ const MediaMenu: React.FC<{ x: number; y: number; src: Src; keys: string[]; clos
         </>
       ) : null}
       {m?.kind === 'image' && !m.remote ? <button onClick={act(() => split(m))} title="cut a sheet / grid of pictures into new pictures (cols × rows), next to it"><L.Grid3x3 /> Split into tiles…</button> : null}
-      {m && !m.remote ? <button onClick={act(() => renameFile(m.id))}><L.Pencil /> Rename… <i>F2</i></button> : null}
+      {m && !m.remote ? <button onClick={act(() => renameFile(m.id))}><L.Pencil /> Rename… {store.state.mode === 'media' ? <i>F2</i> : null}</button> : null}
       {m && !m.remote ? <button className="danger" onClick={act(() => del([m.id]))}><L.Trash2 /> Delete file… <i>Del</i></button> : null}
       {m ? <button onClick={act(() => store.set({ footMenu: { x, y, ref: mediaRef(m) } }))}><L.Lightbulb /> Plan board…</button> : null}
+    </div>
+  );
+};
+
+/** right-click on a timeline file */
+const TimelineMenu: React.FC<{ x: number; y: number; file: TimelineFile; close: () => void }> = ({ x, y, file, close }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, close);
+  return (
+    <div className="popover ctxmenu" ref={ref} style={{ left: Math.min(x, window.innerWidth - 260), top: Math.max(8, Math.min(y, window.innerHeight - 120)), bottom: 'auto' }} onContextMenu={(e) => e.preventDefault()}>
+      <div className="cat"><L.Clapperboard /> {file.name}</div>
+      <button onClick={() => { close(); importTimeline(file.path); }}><L.Import /> Import as composition <i>dbl-click</i></button>
+      <button onClick={() => { close(); navigator.clipboard?.writeText(file.path).catch(() => null); }}><L.Copy /> Copy path</button>
     </div>
   );
 };

@@ -3,6 +3,7 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { imageUrl, isVideoSrc } from '../../core/plan';
+import { viewedResult } from '../jobs';
 import { grabFrame } from './actions';
 
 /** `list` + `onNav`: the arrow keys (←/↑ previous, →/↓ next) step through the list, e.g. the pictures of a chat */
@@ -63,13 +64,17 @@ export const Lightbox: React.FC<{ src: string; onClose: () => void; onGrab?: (pa
   const xf = { transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})`, cursor: view.z > 1 ? 'grab' : undefined } as React.CSSProperties;
   const [msg, setMsg] = useState('');
   const video = isVideoSrc(src);
+  // seeing a generated picture, or playing a generated clip, is what its entry in the Jobs panel was waiting for
+  const told = useRef('');
+  const viewed = () => { if (told.current !== src) { told.current = src; viewedResult(src); } };
+  useEffect(() => { if (!video) viewed(); }, [src]);
   const grab = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try { const p = await grabFrame(vid.current!, src); setMsg(`saved ${p}`); onGrab?.(p); } catch (x: any) { setMsg(`not saved: ${x?.message ?? x}`); }
   };
   return (
     <div ref={root} className="plan-lightbox" onClick={() => { if (!moved.current) onClose(); }}>
-      {video ? <video ref={vid} src={imageUrl(src)} style={xf} controls autoPlay loop muted onClick={(e) => e.stopPropagation()} /> : <img src={imageUrl(src)} style={xf} draggable={false} onPointerDown={drag} onDoubleClick={dbl} />}
+      {video ? <video ref={vid} src={imageUrl(src)} style={xf} controls autoPlay loop muted onPlaying={viewed} onClick={(e) => e.stopPropagation()} /> : <img src={imageUrl(src)} style={xf} draggable={false} onPointerDown={drag} onDoubleClick={dbl} />}
       {video ? <button className="btn" onClick={grab} title="save the frame shown now as a picture on the card"><L.Camera /> Grab frame</button> : null}
       <span className="dim">{msg || `${at >= 0 && list!.length > 1 ? `${at + 1} / ${list!.length} · ` : ''}${src} — ${at >= 0 && list!.length > 1 ? 'arrow keys for previous / next · ' : ''}pinch / ctrl-scroll to zoom · double-click 1× / 2.5× · click outside or Esc to close`}</span>
     </div>

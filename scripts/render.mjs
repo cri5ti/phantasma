@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
-import { projectDir, flag, run, ROOT, WORK, PROJECT_FILE } from './lib.mjs';
+import { projectDir, flag, run, readShaderLibrary, ROOT, WORK, PROJECT_FILE } from './lib.mjs';
 
 const dir = projectDir();
 const projectPath = path.join(dir, PROJECT_FILE);
@@ -61,7 +61,7 @@ const preview = !!flag('preview');
 const draft = !!flag('draft') || preview;
 const still = !!flag('still');
 const props = {
-  project, media, assetBase: null, useProxies: draft,
+  project, media, assetBase: null, useProxies: draft, shaderLib: readShaderLibrary(),
   renderScale: preview ? 0.25 : draft ? 0.5 : 1,
   maskScale: preview ? 0.25 : draft ? 0.35 : 0.5,
 };

@@ -4,7 +4,7 @@ A music-video generator. A **project** is a folder with a song and footage; one 
 composition renders it. Everything the app knows about a project is plain JSON on disk.
 
 This document is the map: what the parts are, how they talk, and the rules to follow when changing them.
-Feature specs live next to it (`lyrics.md`); user-facing usage is in `docs/reference.md` (the root `README.md` is the overview).
+Feature specs live next to it (`lyrics.md`); user-facing usage is in [`docs/`](../docs/README.md) (the root `README.md` is the overview).
 
 ## 1. The stages
 
@@ -30,7 +30,7 @@ npm run edit -- <projectDir>          scripts/edit.mjs
   └─ Vite dev server (vite.config.ts) on :5190
        ├─ serves the React editor (src/editor)
        └─ "phantasma-api" middleware (/api/*)
-            ├─ project file read/write, backups, scenes, media, render jobs     (vite.config.ts)
+            ├─ project file read/write, backups, shaders, media, render jobs     (vite.config.ts)
             └─ server/storyApi.ts  →  /api/story  /api/stock  /api/ai  /api/media
                  ├─ server/planApi.ts    /api/plan/*    image upload into <project>/ideas/
                  ├─ server/lyrics.ts     /api/lyrics/*  transcribe · separate · refine (jobs)
@@ -56,7 +56,7 @@ morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/seg
   ideas/                       raw images pasted/dropped on Plan boards (user content, commit-worthy)
   morph/<mesh>.json            morph meshes + morph/<mesh>/<layer>/ their layer files: own pixels, painted masks,
                                refined cuts (user content; design/morph.md)
-  scenes/*.frag                per-project GLSL scene layers
+  shaders/{generators,effects,transitions}/   per-project GLSL (the library: mvgen/shaders, same layout)
   mv.project.json             the Project (see §4). Written by the editor, atomic rename, rolling backups
   lyrics/versions/<id>.json    saved sheet versions (user content: commit-worthy, NOT regenerable)
   lyrics/chat.json             lyrics chat thread
@@ -111,6 +111,9 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 - Interactive chat (lyrics) runs a tool loop on the server: read tools resolve against a sheet snapshot posted by the
   client; **write tools never mutate — they return proposals** that the user accepts in the UI (§ lyrics.md).
 - Provider differences are hidden in the server layer; the client only picks `'claude' | 'openai'`.
+- **Plan → Generate** ([generate.md](generate.md)) is its own path: `server/generateApi.ts` runs jobs through the
+  gateways in `server/gateways/` (OpenAI, Anthropic, APIMart, the local image model, a fake that mocks APIMart). It never
+  falls back from one provider to another and never retries a request that may be paid for.
 
 ## 7. Conventions for coding agents
 
@@ -152,10 +155,15 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 | Timeline model (tracks, stacking, comps) | `src/core/timeline.ts` (pure), `src/editor/tracks.ts` (editing actions), `Timeline.tsx` |
 | Optical flow (smooth slow motion) | `analyze/flow.py` (RAFT, bakes `_phantasma/flow/<id>-x<N>.mp4`), `server/flowApi.ts` (jobs), `src/editor/flowActions.ts`, layer param `flow` (`comp/common.ts`), file swap in `MediaLayer` |
 | Preview cache (green bar) | `server/previewCache.ts` (background `renderFrames` → `_phantasma/pcache/f<frame>-<hash>.jpg`), `src/editor/previewCache.ts` (per-frame content hash, fill / prefetch, `MV skip`) |
-| Colour grading | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (filter math), `ColorDef` in `MV.tsx` (SVG filter), `GradeBox` in `Inspector.tsx` |
+| Clip effects | `src/comp/effects/` (registry + pipeline; add a built-in there), `src/core/effects.ts` (data, tolerant reads), `useEffects.ts` (footage canvas), `src/editor/{EffectsPanel,EffectChoices,effectActions}`; keyframe paths `e.<effectId>.<key>` (`dopesheet.ts`) |
+| Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math), `ColorDef` in `MV.tsx` (SVG filter), `comp/effects/grade.ts` (the same on the GPU) |
+| Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` + `/_lib/shaders/` in `vite.config.ts`; a render gets the library as the `shaderLib` prop (`server/shaderLib.ts`, `scripts/lib.mjs`) |
+| Transitions | `src/core/transitions.ts` (model, windows), `src/comp/transDefs.ts` (names / params), `MV.tsx` `Stack` + `ShaderTransition`, `src/comp/tap.ts` (clips hand their picture to the shader) |
+| Add dropdowns | `src/editor/PickMenu.tsx` (+ effect, + Generator, transition picker) |
 | DAW mix → video (bounce, analysis, hookup) | `src/editor/daw/mixdown.ts` (watch → chunked offline render → `PUT /api/daw/out` → JS analysis), `src/core/mixAnalysis.ts` (port of `analyze.py`'s features), `songFile` / `analysisDir` / `feedsVideo` in `src/core/daw.ts` (used by `MV.tsx`; mirrored in `scripts/render.mjs`) |
 | History (actions, snapshots, scopes) | `design/history.md` — `src/core/history.ts`, `src/editor/history/*`, `store.edit` (the action log), `server/historyApi.ts` |
 | Tooltips | `src/editor/Tooltip.tsx`: `TooltipHost` upgrades every `title` (convention: `short text (Key) — detail`); `tip(text, detail, keys)` for explicit ones |
 | DAW stage (stems, blocks, mixer, fx) | `src/core/daw.ts` (pure: silence → blocks, tempo estimate, split/carve, grid + snap, fx defaults), `src/editor/daw/engine.ts` (decode, peaks, strips, scheduling), `effects.ts` (Web Audio graphs, any `BaseAudioContext`), `state.ts` (UI state + session edits), `Arrange.tsx` (canvas + hit-testing), `Fx.tsx` |
 | Morph transitions (layers, mattes, occlusion) | `design/morph.md` — `src/gen/morph.ts` (model + WebGL render), `morphMask.ts` (masks → baked layer textures), `morphOps.ts` (editor ops), `src/editor/MorphEditor.tsx`, `server/morphApi.ts`, `analyze/{pairflow,segworker,maps,faces}.py` |
 | Media panel / media folders | `src/editor/MediaPanel.tsx`, `scripts/lib.mjs` (`mediaFolders`, mirrored in `server/mediaFolders.ts`) |
+| Timeline import (FCPXML from DaVinci Resolve / Final Cut) | `src/core/fcpxml.ts` (parser, pure) → `fcpxmlComp.ts` (compositions), `server/timelineApi.ts` (find, read, locate files), `src/editor/timelineImport.ts` |

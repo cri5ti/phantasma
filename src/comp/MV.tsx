@@ -8,28 +8,32 @@ import { drawMorph, morphPair, preloadMorphs, rigIdOf, type MorphPair } from '..
 import { morphKeys } from '../gen/keyedPicture';
 import { bgRefs } from '../gen/bgfade';
 import { assetsVersion, configureAssets, onAssets, preloadImages } from '../gen/assets';
-import { preloadScenes, watchScenes } from '../gen/scene';
+import { applyTransition, isShaderId, preloadShaders, provideLibrary, shaderError, shaderInfo, watchShaders } from '../gen/userShaders';
 import { isRigId, preloadRigs, watchRigs } from '../gen/rig';
 import { loadAnalysis, type AudioData } from '../core/audio';
 import { tracked } from '../core/loading';
 import { analysisDir, feedsVideo, songFile } from '../core/daw';
+import { effectsOf } from '../core/effects';
 import { evalParams } from '../core/params';
+import { newTap, tapChanged, type Tap } from './tap';
 import { Tempo } from '../core/tempo';
+import { during, nearFrame } from '../core/frames';
 import { isRemapped, sourceRate, sourceTime } from '../core/remap';
-import { allLayers, auditionOf, belowAt, flowCovers, normalizeProject, renderedClips, shiftLyrics } from '../core/timeline';
-import { clipSpan, shape, transOut, transParams, transWindows, winProgress, type TransWindow } from '../core/transitions';
+import { allLayers, auditionOf, belowAt, flowCovers, normalizeProject, renderedClips, shiftLyrics, stackOrder } from '../core/timeline';
+import { clipSpan, isShaderTrans, shape, transOut, transParams, transWindows, winProgress, type TransWindow } from '../core/transitions';
 import type { Layer, MediaItem, Project, Track } from '../core/types';
 import { SYSTEM_FONTS } from '../gen/shapes';
 import {
-  CAM_IDENTITY, CAMERA_PARAMS, cameraCss, fitRect, cameraState, COMMON_PARAMS, COMP_PARAMS, css3d, cssFilter, GRADE_PARAMS, gradeSpec, tintMatrix, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS,
+  CAM_IDENTITY, CAMERA_PARAMS, cameraCss, cameraMatrix, mediaRect, cameraState, COMMON_PARAMS, layerMatrix, COMP_PARAMS, css3d, cssFilter, frameNeed, tintMatrix, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS,
   type GradeSpec,
   type CamState,
 } from './common';
-import { KEY_PARAMS, keySpec, type KeyView } from './chromaKey';
-import { buildMask, drawGen, evalCtx, scratch, type Env } from './draw';
+import type { KeyView } from './chromaKey';
+import { buildMask, drawGen, evalCtx, frameCtx, scratch, type Env } from './draw';
+import { effectPad, flatEffects, layerEffects, NO_SIDES, runEffects, stepsKey, type Step } from './effects';
 import { ExactVideo } from './ExactVideo';
 import { feedbackFrame } from './feedback';
-import { isRemote, useKeyer } from './useKeyer';
+import { isRemote, setSourceFrame, useEffectsCanvas } from './useEffects';
 
 export type MVProps = {
   project: Project;
@@ -51,8 +55,12 @@ export type MVProps = {
   comp?: string | null;
   /** editor preview cache: frames it shows from its cache render only the audio here */
   skip?: (frame: number) => boolean;
-  /** editor: show just this clip, as its raw footage (picking the key colour) or its key matte */
+  /** editor: show just this clip, as what goes into one of its key effects (picking the colour) or that key's matte */
   keyView?: KeyView | null;
+  /** editor: this clip of the composition alone (isolation), shown even when switched off */
+  solo?: string | null;
+  /** render: the sources of the library shaders (mvgen/shaders, by path); the editor fetches them */
+  shaderLib?: Record<string, string>;
 };
 
 /** nesting deeper than this renders nothing (guards against comp loops) */
@@ -135,15 +143,17 @@ function useFonts(project: Project) {
 }
 
 /**
- * Images + scene files used by generator layers / masks: preloaded before the first frame renders (Remotion), hot-reloaded
+ * Images + shader files used by generator layers / masks / effects: preloaded before the first frame renders (Remotion), hot-reloaded
  * in the editor. Returns a version that changes whenever something finished loading, so the canvases redraw.
  */
 function useGenAssets(project: Project, asset: (p: string) => string, media: Map<string, MediaItem>) {
   configureAssets(asset, media);
   const ver = useSyncExternalStore(onAssets, assetsVersion);
   const uses = useMemo(
-    () => allLayers(project).flatMap((l) => [{ gen: l.gen, params: l.params as Record<string, unknown> }, ...l.masks.map((m) => ({ gen: m.gen, params: m.params as Record<string, unknown> }))])
-      .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen === 'bgfade' || u.gen?.startsWith('scene:') || isRigId(u.gen)),
+    () => allLayers(project).flatMap((l) => [{ gen: l.gen, params: l.params as Record<string, unknown> }, ...l.masks.map((m) => ({ gen: m.gen, params: m.params as Record<string, unknown> })),
+      ...effectsOf(l).filter((e) => e.enabled).map((e) => ({ gen: e.type as string | undefined, params: e.params as Record<string, unknown> })),
+      ...(isShaderTrans(l.trans?.type) ? [{ gen: l.trans!.type as string | undefined, params: (l.trans!.params ?? {}) as Record<string, unknown> }] : [])])
+      .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen === 'bgfade' || isShaderId(u.gen) || isRigId(u.gen)),
     [project.layers, project.comps],
   );
   // Morph transitions between two pictures: their mesh, pictures, flow and layer pixels (loaded before the first frame)
@@ -154,26 +164,27 @@ function useGenAssets(project: Project, asset: (p: string) => string, media: Map
   const rendering = getRemotionEnvironment().isRendering;
   useLayoutEffect(() => {
     if (!uses.length && !morphs.length) return;
-    const h = delayRender(`Loading scenes / images`);
-    Promise.all([preloadScenes(uses), preloadRigs(uses), preloadMorphs(morphs).then(() => []), preloadImages([...uses.filter((u) => u.gen === 'image' || u.gen === 'mesh').map((u) => String(u.params.src ?? '')).filter((r) => !r.startsWith('layer:')), ...uses.filter((u) => u.gen === 'faces').flatMap((u) => faceRefs(u.params)), ...uses.filter((u) => u.gen === 'bgfade').flatMap((u) => bgRefs(u.params))])])
-      .then(([sceneProblems, rigProblems]) => {
-        const problems = [...sceneProblems, ...rigProblems];
-        // the editor shows scene errors on the layer; a final render must not silently drop a layer
-        if (problems.length && rendering) cancelRender(new Error(`scene / skeleton error:\n${problems.join('\n')}`));
+    const h = delayRender(`Loading shaders / images`);
+    Promise.all([preloadShaders(uses), preloadRigs(uses), preloadMorphs(morphs).then(() => []), preloadImages([...uses.filter((u) => u.gen === 'image' || u.gen === 'mesh').map((u) => String(u.params.src ?? '')).filter((r) => !r.startsWith('layer:')), ...uses.filter((u) => u.gen === 'faces').flatMap((u) => faceRefs(u.params)), ...uses.filter((u) => u.gen === 'bgfade').flatMap((u) => bgRefs(u.params))])])
+      .then(([shaderProblems, rigProblems]) => {
+        const problems = [...shaderProblems, ...rigProblems];
+        // the editor shows these errors on the layer / effect; a final render must not silently drop one
+        if (problems.length && rendering) cancelRender(new Error(`shader / skeleton error:\n${problems.join('\n')}`));
         else continueRender(h);
       })
       .catch((e) => cancelRender(e));
   }, [key]);
   useEffect(() => {
     if (!rendering) {
-      watchScenes();
+      watchShaders();
       watchRigs();
     }
   }, []);
   return ver;
 }
 
-export const MV: React.FC<MVProps> = ({ project: raw, media, assetBase, useProxies, renderScale = 1, maskScale = 0.5, comp: compId, skip, mixVersion, keyView }) => {
+export const MV: React.FC<MVProps> = ({ project: raw, media, assetBase, useProxies, renderScale = 1, maskScale = 0.5, comp: compId, skip, mixVersion, keyView, solo, shaderLib }) => {
+  provideLibrary(shaderLib);
   const frame = useCurrentFrame();
   const { fps, width: W, height: H } = useVideoConfig();
   // old files (one row per layer, no tracks) are packed onto tracks on the fly
@@ -185,14 +196,14 @@ export const MV: React.FC<MVProps> = ({ project: raw, media, assetBase, useProxi
   const audio = useAnalysis(asset, !!song, analysisDir(project), dawMix ? mixVersion : undefined);
   const fontVer = useFonts(project);
   const mediaMap = useMemo(() => new Map(media.map((m) => [m.id, m])), [media]);
-  useGenAssets(project, asset, mediaMap); // re-renders (→ redraws) when scenes / images land
+  const assets = useGenAssets(project, asset, mediaMap); // re-renders (→ redraws) when shaders / images land
   const tempo = useMemo(() => new Tempo(project.tempo, audio?.meta.beats ?? [], project.duration), [project.tempo, audio, project.duration]);
   const sub = compId ? project.comps?.find((c) => c.id === compId) : undefined;
   // a comp edited on its own plays the song from its audition point: local 0 = song time `off`
   const off = sub ? auditionOf(project, sub.id) : 0;
   const t = frame / fps;
   const env: Env = {
-    t, fps, W, H, media: mediaMap, project, depth: 0,
+    t, fps, W, H, media: mediaMap, project, depth: 0, assets,
     audio: audio?.shifted(off) ?? null, tempo: tempo.shifted(off), lyrics: shiftLyrics(project.lyrics, off),
     layers: (sub ?? project).layers,
   };
@@ -209,7 +220,7 @@ export const MV: React.FC<MVProps> = ({ project: raw, media, assetBase, useProxi
     <AbsoluteFill style={{ background: sub ? sub.background ?? '#000' : project.background }}>
       {audioEl}
       <AbsoluteFill style={{ isolation: 'isolate', overflow: 'hidden' }}>
-        <Stack c={sub ?? project} env={env} cam={cam} k={k} />
+        <Stack c={sub ?? project} env={env} cam={cam} k={k} solo={solo} />
       </AbsoluteFill>
     </AbsoluteFill>
   );
@@ -241,15 +252,27 @@ function clipMorph(w: TransWindow, tp: Record<string, unknown>, env: Env): Morph
  * span widened by its transitions (core/transitions.ts): a cross fade ramps the incoming clip's opacity over the
  * outgoing one; a morph draws both as one in-between picture (in the incoming clip's slot).
  */
-const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: CamState; k: StackOpts }> = ({ c, env, cam, k }) => {
+const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: CamState; k: StackOpts; solo?: string | null }> = ({ c, env, cam, k, solo }) => {
   const all = renderedClips(c);
   // looking at one clip's key: it alone
   const focus = k.keyView ? all.filter((l) => l.id === k.keyView!.id) : [];
-  const stack = focus.length ? focus : all;
+  // an isolated clip: it alone too, but still clipped to what is under it in the full picture
+  const lone = !focus.length && solo ? c.layers.filter((l) => l.id === solo) : [];
+  const stack = focus.length ? focus : lone.length ? lone : all;
+  const under = lone.length ? stackOrder(c).filter((l) => l.id === solo || all.includes(l)) : stack;
   const wins = transWindows(c.layers);
   const shown = new Set(stack.map((l) => l.id));
   const fps = env.fps;
   const t = env.t;
+  const taps = useRef(new Map<string, Tap>());
+  const tapOf = (id: string) => { let x = taps.current.get(id); if (!x) taps.current.set(id, (x = newTap())); return x; };
+  // a transition shader that can run: its file compiles and both clips have pictures of their own (a composition is
+  // composited by the page, so it cross fades instead)
+  const shaded = (w: TransWindow | undefined) => !!w && isShaderTrans(w.tr.type) && shown.has(w.from.id) && shown.has(w.to.id)
+    && [w.from, w.to].every((l) => l.kind === 'gen' || (l.kind !== 'comp' && !!l.media && env.media.has(l.media)))
+    && !!shaderInfo(w.tr.type)?.transition && !shaderError(w.tr.type);
+  // the clips tap their pictures a little ahead, so the first frame of the transition has them
+  const feeds = (w: TransWindow | undefined) => !!w && t >= w.w0 - 0.5 && t < w.w1 && shaded(w);
   return (
     <>
       {stack.map((l, i) => {
@@ -257,25 +280,34 @@ const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: 
         let tmul = 1;
         let morph: MorphInfo | null = null;
         const tin = wins.get(l.id);
-        if (tin && t >= tin.w0 && t < tin.w1) {
+        let shader: ShaderInfo | null = null;
+        if (tin && during(t, tin.w0, tin.w1)) {
           const x = winProgress(tin, t), tp = transParams(tin.tr);
           const pair = tin.tr.type === 'morph' && shown.has(tin.from.id) ? clipMorph(tin, tp, env) : null;
           // the incoming clip draws the in-between of both; its own picture waits underneath, invisible
           if (pair) { morph = { from: tin.from, pair, x, tp }; tmul = 0; }
+          else if (shaded(tin)) { shader = { w: tin, progress: shape(tp.easing, x), tp }; tmul = 0; }
           else tmul *= shape(tp.curve ?? tp.easing, x);
         }
         const tout = transOut(c.layers, l);
-        if (tout && t >= tout.w0 && t < tout.w1) {
+        if (tout && during(t, tout.w0, tout.w1)) {
           const x = winProgress(tout, t), tp = transParams(tout.tr);
           if (tout.tr.type === 'morph' && shown.has(tout.to.id) && clipMorph(tout, tp, env)) tmul = 0; // drawn by the incoming clip
+          else if (shaded(tout)) tmul = 0; // likewise
           else if (tp.fadeOut === true) tmul *= 1 - shape(tp.curve ?? tp.easing, x);
         }
+        const tap = feeds(tin) || feeds(tout) ? tapOf(l.id) : undefined;
         // generators and compositions draw from env.t; footage plays in a Sequence placed on the enclosing timeline
-        const on = t >= span.start && t < span.end;
+        const on = during(t, span.start, span.end);
         // the Sequence starts on a rounded frame: keep footage invisible on a frame that falls just outside its span
         if (!on) tmul = 0;
-        const props: LayerProps = { ...k, layer: l, below: belowAt(stack, i, t), env, cam, tmul };
-        if (l.kind === 'gen') return on && tmul > 0 ? <GenLayer key={l.id} {...props} /> : null;
+        // footage with such a transition at an end hands out its frames all along: changing that mid-clip would make the
+        // video element reload its frame, and a tap switching on has the last one to hand
+        const watched = isShaderTrans(tin?.tr.type) || isShaderTrans(tout?.tr.type);
+        const props: LayerProps = { ...k, layer: l, below: belowAt(under, under.indexOf(l), t), env, cam, tmul, tap, watched };
+        // after both clips of the cut (they come first in the stack): the transition made of their pictures
+        const over = shader ? <ShaderTransition {...props} tmul={1} tap={undefined} s={shader} from={tapOf(shader.w.from.id)} into={tapOf(l.id)} /> : null;
+        if (l.kind === 'gen') return <React.Fragment key={l.id}>{on && (tmul > 0 || tap) ? <GenLayer {...props} /> : null}{over}</React.Fragment>;
         if (l.kind === 'comp') return on && tmul > 0 ? <CompLayer key={l.id} {...props} /> : null;
         // a time-remapped clip (its own, or a comp around it) asks for the source second of this very moment: no Sequence
         if (env.warp !== undefined || isRemapped(l)) {
@@ -283,17 +315,20 @@ const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: 
             <React.Fragment key={l.id}>
               {on ? <MediaLayer {...props} exact /> : null}
               {morph ? <MorphLayer {...props} tmul={1} m={morph} /> : null}
+              {over}
             </React.Fragment>
           );
         }
         const from = (env.f0 ?? 0) + Math.round(span.start * fps);
-        const dur = Math.max(1, Math.round((span.end - span.start) * fps));
+        // (and reaches every frame the span does: rounded down it would drop the footage a frame early)
+        const dur = Math.max(1, Math.ceil(span.end * fps - 1e-6) - Math.round(span.start * fps));
         return (
           <React.Fragment key={l.id}>
             <Sequence from={from} durationInFrames={dur} layout="none" name={l.name}>
               <MediaLayer {...props} preRoll={l.start - span.start} />
             </Sequence>
             {morph ? <MorphLayer {...props} tmul={1} m={morph} /> : null}
+            {over}
           </React.Fragment>
         );
       })}
@@ -312,6 +347,10 @@ interface LayerProps extends StackOpts {
   preRoll?: number;
   /** media: video shows the source second computed for env.t (time remap), outside any Sequence */
   exact?: boolean;
+  /** a transition shader is reading this clip's picture */
+  tap?: Tap;
+  /** media: a transition shader will, or did */
+  watched?: boolean;
 }
 
 function fadeFactor(l: Layer, t: number) {
@@ -331,49 +370,53 @@ function filterRegion(r: { x: number; y: number; w: number; h: number }, W: numb
 }
 
 /**
- * Per-layer SVG colour filter, referenced from the CSS filter chain as url(#id): the tint matrix, then the colour grade
- * (per-channel curves → hue / saturation → vibrance). See gradeSpec in comp/common.ts.
+ * Per-layer SVG colour filter, referenced from the CSS filter chain as url(#id): the colour effects (each one per-channel
+ * curves → hue / saturation → vibrance, see gradeSpec in comp/common.ts), then the layer's tint matrix.
  */
-const ColorDef: React.FC<{ id: string; tint: string | null; grade: GradeSpec | null; region?: React.SVGProps<SVGFilterElement> }> = ({ id, tint, grade, region }) => {
+const ColorDef: React.FC<{ id: string; tint: string | null; grades: GradeSpec[]; region?: React.SVGProps<SVGFilterElement> }> = ({ id, tint, grades, region }) => {
   const nodes: React.ReactNode[] = [];
   let last = 'SourceGraphic';
-  if (tint) { nodes.push(<feColorMatrix key="t" in={last} type="matrix" values={tint} result="t" />); last = 't'; }
-  if (grade?.tables) {
-    const [r, g, b] = grade.tables;
-    nodes.push(
-      <feComponentTransfer key="c" in={last} result="c">
-        <feFuncR type="table" tableValues={r} />
-        <feFuncG type="table" tableValues={g} />
-        <feFuncB type="table" tableValues={b} />
-      </feComponentTransfer>,
-    );
-    last = 'c';
-  }
-  if (grade?.matrix) { nodes.push(<feColorMatrix key="m" in={last} type="matrix" values={grade.matrix} result="m" />); last = 'm'; }
-  const v = grade?.vibrance ?? 0;
-  if (v) {
-    // vibrance = blend toward a (de)saturated copy, weighted by how muted each pixel is:
-    //   chroma = (|R−G| + |G−B| + |B−R|) / 2 = max − min ; weight w = |v| · (1 − chroma)
-    // The weight maps carry alpha ½ so the premultiplied arithmetic keeps the layer's alpha; ×2 restores the colour.
-    const a = Math.abs(v);
-    const wRow = `${-a / 2} ${-a / 2} ${-a / 2} 0 ${a}`;
-    const iRow = `${a / 2} ${a / 2} ${a / 2} 0 ${1 - a}`;
-    nodes.push(
-      <feColorMatrix key="v0" in={last} type="saturate" values={v > 0 ? '2.2' : '0'} result="vt" />,
-      <feColorMatrix key="v1" in={last} type="matrix" values="0.5 -0.5 0 0 0.5  0 0.5 -0.5 0 0.5  -0.5 0 0.5 0 0.5  0 0 0 0 1" result="vd" />,
-      <feComponentTransfer key="v2" in="vd" result="va">
-        <feFuncR type="table" tableValues="1 0 1" />
-        <feFuncG type="table" tableValues="1 0 1" />
-        <feFuncB type="table" tableValues="1 0 1" />
-      </feComponentTransfer>,
-      <feColorMatrix key="v3" in="va" type="matrix" values={`${wRow}  ${wRow}  ${wRow}  0 0 0 0 0.5`} result="vw" />,
-      <feColorMatrix key="v4" in="va" type="matrix" values={`${iRow}  ${iRow}  ${iRow}  0 0 0 0 0.5`} result="vi" />,
-      <feComposite key="v5" in="vt" in2="vw" operator="arithmetic" k1={1} result="v6" />,
-      <feComposite key="v7" in={last} in2="vi" operator="arithmetic" k1={1} result="v8" />,
-      <feComposite key="v9" in="v6" in2="v8" operator="arithmetic" k2={1} k3={1} result="v10" />,
-      <feColorMatrix key="v11" in="v10" type="matrix" values="2 0 0 0 0  0 2 0 0 0  0 0 2 0 0  0 0 0 1 0" />,
-    );
-  }
+  grades.forEach((grade, i) => {
+    const n = (s: string) => `${s}_${i}`;
+    if (grade.tables) {
+      const [r, g, b] = grade.tables;
+      nodes.push(
+        <feComponentTransfer key={n('c')} in={last} result={n('c')}>
+          <feFuncR type="table" tableValues={r} />
+          <feFuncG type="table" tableValues={g} />
+          <feFuncB type="table" tableValues={b} />
+        </feComponentTransfer>,
+      );
+      last = n('c');
+    }
+    if (grade.matrix) { nodes.push(<feColorMatrix key={n('m')} in={last} type="matrix" values={grade.matrix} result={n('m')} />); last = n('m'); }
+    const v = grade.vibrance;
+    if (v) {
+      // vibrance = blend toward a (de)saturated copy, weighted by how muted each pixel is:
+      //   chroma = (|R−G| + |G−B| + |B−R|) / 2 = max − min ; weight w = |v| · (1 − chroma)
+      // The weight maps carry alpha ½ so the premultiplied arithmetic keeps the layer's alpha; ×2 restores the colour.
+      const a = Math.abs(v);
+      const wRow = `${-a / 2} ${-a / 2} ${-a / 2} 0 ${a}`;
+      const iRow = `${a / 2} ${a / 2} ${a / 2} 0 ${1 - a}`;
+      nodes.push(
+        <feColorMatrix key={n('v0')} in={last} type="saturate" values={v > 0 ? '2.2' : '0'} result={n('vt')} />,
+        <feColorMatrix key={n('v1')} in={last} type="matrix" values="0.5 -0.5 0 0 0.5  0 0.5 -0.5 0 0.5  -0.5 0 0.5 0 0.5  0 0 0 0 1" result={n('vd')} />,
+        <feComponentTransfer key={n('v2')} in={n('vd')} result={n('va')}>
+          <feFuncR type="table" tableValues="1 0 1" />
+          <feFuncG type="table" tableValues="1 0 1" />
+          <feFuncB type="table" tableValues="1 0 1" />
+        </feComponentTransfer>,
+        <feColorMatrix key={n('v3')} in={n('va')} type="matrix" values={`${wRow}  ${wRow}  ${wRow}  0 0 0 0 0.5`} result={n('vw')} />,
+        <feColorMatrix key={n('v4')} in={n('va')} type="matrix" values={`${iRow}  ${iRow}  ${iRow}  0 0 0 0 0.5`} result={n('vi')} />,
+        <feComposite key={n('v5')} in={n('vt')} in2={n('vw')} operator="arithmetic" k1={1} result={n('v6')} />,
+        <feComposite key={n('v7')} in={last} in2={n('vi')} operator="arithmetic" k1={1} result={n('v8')} />,
+        <feComposite key={n('v9')} in={n('v6')} in2={n('v8')} operator="arithmetic" k2={1} k3={1} result={n('v10')} />,
+        <feColorMatrix key={n('v11')} in={n('v10')} type="matrix" values="2 0 0 0 0  0 2 0 0 0  0 0 2 0 0  0 0 0 1 0" result={n('v12')} />,
+      );
+      last = n('v12');
+    }
+  });
+  if (tint) nodes.push(<feColorMatrix key="t" in={last} type="matrix" values={tint} />);
   return (
     <svg width={0} height={0} style={{ position: 'absolute' }} aria-hidden>
       <filter id={id} colorInterpolationFilters="sRGB" {...region}>{nodes}</filter>
@@ -381,22 +424,38 @@ const ColorDef: React.FC<{ id: string; tint: string | null; grade: GradeSpec | n
   );
 };
 
-/** the layer's colour filter (tint + grade), or none when both are neutral */
-function useTint(c: Record<string, any>, layer: Layer, ec: ReturnType<typeof evalCtx>, region?: React.SVGProps<SVGFilterElement>): { tid: string | null; def: React.ReactNode } {
+/** the layer's colour filter (colour effects + tint), or none when there is nothing to do */
+function useColorFilter(c: Record<string, any>, grades: GradeSpec[], region?: React.SVGProps<SVGFilterElement>): { tid: string | null; def: React.ReactNode } {
   const id = 'col' + useId().replace(/[^\w-]/g, '');
   const tint = tintMatrix(c);
-  const grade = gradeSpec(evalParams(layer.params, GRADE_PARAMS, ec));
-  return tint || grade ? { tid: id, def: <ColorDef id={id} tint={tint} grade={grade} region={region} /> } : { tid: null, def: null };
+  return tint || grades.length ? { tid: id, def: <ColorDef id={id} tint={tint} grades={grades} region={region} /> } : { tid: null, def: null };
 }
 
-const GenLayer: React.FC<LayerProps> = ({ layer, below, env, cam, renderScale, maskScale, tmul = 1 }) => {
+/** run pixel effects over a stage-sized canvas, in place (generated pictures: nothing around them to grow into) */
+function effectsOnCanvas(canvas: HTMLCanvasElement, layer: Layer, env: Env, steps: Step[], matte = false) {
+  if (!steps.length) return;
+  const w = canvas.width, h = canvas.height, k = w / env.W;
+  const out = runEffects(layer.id, { img: canvas, w, h, sx: k, sy: h / env.H, unit: k, pad: NO_SIDES, need: NO_SIDES, res: k }, steps, frameCtx(env, layer), matte);
+  if (out.img === canvas) return;
+  const ctx = canvas.getContext('2d')!;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(out.img, 0, 0, w, h);
+}
+
+const GenLayer: React.FC<LayerProps> = ({ layer, below, env, cam, renderScale, maskScale, keyView, tmul = 1, tap }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   const ec0 = evalCtx(env, layer);
   const c = evalParams(layer.params, COMMON_PARAMS, ec0);
-  const tint = useTint(c, layer, ec0);
+  const fx = tap ? flatEffects(layer, ec0, c) : layerEffects(layer, ec0, keyView);
+  const look = fx.view;
+  const color = useColorFilter(tap ? { ...c, tintAmt: 0 } : c, fx.filters);
   const d3 = css3d(c, env.W, env.H, false);
   const cw = Math.round(env.W * renderScale);
   const ch = Math.round(env.H * renderScale);
+  // faded right out: nothing to draw (a full-screen shader costs the same whether it shows or not)
+  const unseen = !look && !tap && c.opacity * fadeFactor(layer, env.t) * tmul <= 0;
   useLayoutEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
@@ -408,6 +467,7 @@ const GenLayer: React.FC<LayerProps> = ({ layer, below, env, cam, renderScale, m
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, cw, ch);
+    if (unseen) return;
     const tr = evalParams(layer.params, TRAIL_PARAMS, evalCtx(env, layer));
     if (tr.trailMode === 'feedback') {
       // previous frame transformed + faded, current frame on top — one generator draw per frame
@@ -453,6 +513,8 @@ const GenLayer: React.FC<LayerProps> = ({ layer, below, env, cam, renderScale, m
       ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
       drawGen(ctx, layer.gen, layer.params, env, layer, true);
     }
+    effectsOnCanvas(canvas, layer, env, fx.pixel, look === 'matte');
+    if (look) { setSourceFrame(layer.id, canvas, cw, ch); return; }
     const mask = buildMask(layer, below, env, maskScale);
     if (mask) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -461,10 +523,22 @@ const GenLayer: React.FC<LayerProps> = ({ layer, below, env, cam, renderScale, m
       ctx.globalCompositeOperation = 'source-over';
     }
   });
+  // looking at a key: the picture without its opacity, blend, colour or masks
+  const outer: React.CSSProperties = look
+    ? { ...fill, transform: cameraCss(cam, c.depth), ...d3.wrap }
+    : { ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t) * tmul, transform: cameraCss(cam, c.depth), ...d3.wrap };
+  if (tap) {
+    // the canvas holds the picture (transform, effects and masks drawn in)
+    tap.paint = (g, k) => {
+      if (!ref.current) return false;
+      paintClip(g, ref.current, { x: 0, y: 0, w: env.W, h: env.H }, cameraMatrix(cam, c.depth, env.W, env.H), c, c.blur, c.opacity * fadeFactor(layer, env.t), k);
+      return true;
+    };
+  }
   return (
-    <div style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t) * tmul, transform: cameraCss(cam, c.depth), ...d3.wrap }}>
-      {tint.def}
-      <canvas ref={ref} width={cw} height={ch} style={{ ...fill, transform: d3.transform, filter: cssFilter(c, tint.tid) }} />
+    <div style={outer}>
+      {color.def}
+      <canvas ref={ref} width={cw} height={ch} style={{ ...fill, transform: d3.transform, filter: look ? undefined : cssFilter(c, color.tid) }} />
     </div>
   );
 };
@@ -482,7 +556,7 @@ function useMaskUrl(canvas: HTMLCanvasElement | null): string | null {
   return url;
 }
 
-const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, useProxies, maskScale, keyView, tmul = 1, preRoll = 0, exact }) => {
+const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, useProxies, maskScale, keyView, tmul = 1, preRoll = 0, exact, tap, watched }) => {
   const item = layer.media ? env.media.get(layer.media) : undefined;
   const ec = evalCtx(env, layer);
   const c = evalParams(layer.params, COMMON_PARAMS, ec);
@@ -490,19 +564,58 @@ const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, usePr
   const maskUrl = useMaskUrl(buildMask(layer, below, env, maskScale));
   // where the fitted footage sits, in stage px: with `cover` it reaches past the stage, and the element takes that whole
   // rect, so scaling / moving the clip brings the rest of the picture into view
-  const r = fitRect(m.fit, item?.width ?? 0, item?.height ?? 0, env.W, env.H, m.focusX, m.focusY);
-  const tint = useTint(c, layer, ec, filterRegion(r, env.W, env.H));
-  const spec = keySpec(evalParams(layer.params, KEY_PARAMS, ec));
-  const look = keyView?.id === layer.id ? keyView.view : null;
-  const keyed = !!item && (!!spec || !!look);
+  const r = mediaRect(m, item?.width ?? 0, item?.height ?? 0, env.W, env.H);
+  const fx = tap ? flatEffects(layer, ec, c) : layerEffects(layer, ec, keyView);
+  const look = fx.view;
+  // effects that work on pixels (or a transition shader reading them): the footage goes through a canvas, which an edge
+  // blur may grow past the footage
+  const processed = !!item && (fx.pixel.length > 0 || !!look || !!tap);
+  const grows = fx.pixel.some((s) => s.def.kind === 'edge');
+  const need = grows ? frameNeed(c, cam, r, m.flipX, env.W, env.H) : NO_SIDES;
+  const pad = effectPad(fx.pixel, need);
+  const out = { x: r.x - pad.l, y: r.y - pad.t, w: r.w + pad.l + pad.r, h: r.h + pad.t + pad.b };
+  // (the filter region also covers the mirrored picture)
+  const span = m.flipX ? { ...out, x: Math.min(out.x, env.W - out.x - out.w), w: Math.max(out.x + out.w, env.W - out.x) - Math.min(out.x, env.W - out.x - out.w) } : out;
+  const color = useColorFilter(tap ? { ...c, tintAmt: 0 } : c, fx.filters, filterRegion(span, env.W, env.H));
   // the file the clip plays: with optical flow its interpolated copy, which has the same timing, only more frames, and
   // starts at source second `from` — swap the file and shift the in-point; outside its range the original frames play
   const flow = item && layer.kind === 'video' && m.flow && item.flow && flowCovers(item.flow, layer, item) ? item.flow : null;
   const src = !item ? '' : asset(flow ? (useProxies && flow.proxy ? flow.proxy : flow.src) : useProxies && item.proxy ? item.proxy : item.src);
-  const keyer = useKeyer(layer.id, {
-    active: keyed, spec, view: look === 'pick' ? 'source' : look === 'matte' ? 'matte' : 'result',
-    fullW: item?.width ?? 0, image: layer.kind === 'image' ? src : null,
+  // a picture an edge blur grows is kept at stage resolution (as the clip shows it), not the footage's own
+  const res = Math.max(0.25, Math.abs(c.scale * (1 + (cam.zoom - 1) * c.depth)));
+  const effects = useEffectsCanvas(layer.id, {
+    active: processed, steps: fx.pixel, matte: look === 'matte', f: frameCtx(env, layer), rw: r.w, rh: r.h,
+    itemW: item?.width ?? 0, need, res, image: layer.kind === 'image' ? src : null,
+    sig: processed ? [stepsKey(fx.pixel, env.t), look, !!tap, r.w, r.h, pad.l, pad.t, pad.r, pad.b, res, env.assets, item?.width].join('|') : '',
+    drawn: () => tapChanged(tap),
   });
+  // footage played out with Loop and Hold last frame both off: nothing shows. (A transition rolling past the end of a
+  // clip that stops with its footage still gets the last frame.)
+  const ranOut = (() => {
+    if (!item || layer.kind !== 'video' || m.loop || m.hold || !(item.duration > 0) || isRemapped(layer)) return false;
+    const speed = Math.max(0, m.speed), at = (t: number) => m.offset + (t - layer.start) * speed;
+    return speed > 0 && at(env.t) >= item.duration - 1e-4 && (env.t < layer.end - 1e-6 || at(layer.end) > item.duration + speed / env.fps);
+  })();
+  if (tap) {
+    tap.paint = (g, k) => {
+      const cv = effects.canvas.current;
+      if (ranOut) return true; // nothing left to paint
+      if (!cv?.dataset.drawn) return false;
+      let M = cameraMatrix(cam, c.depth, env.W, env.H).multiply(layerMatrix(c, env.W, env.H));
+      if (m.flipX) M = M.translate(env.W / 2, 0).scale(-1, 1).translate(-env.W / 2, 0);
+      // (the clip's blur is applied to the footage before its scale)
+      paintClip(g, cv, out, M, c, c.blur * Math.abs(c.scale), c.opacity * fadeFactor(layer, env.t), k);
+      const mask = buildMask(layer, below, env, maskScale);
+      if (mask) {
+        g.save();
+        g.setTransform(new DOMMatrix().scale(k).multiply(cameraMatrix(cam, c.depth, env.W, env.H)));
+        g.globalCompositeOperation = 'destination-in';
+        g.drawImage(mask, 0, 0, env.W, env.H);
+        g.restore();
+      }
+      return true;
+    };
+  }
   if (!item) return null;
   const d3 = css3d(c, env.W, env.H, true);
   const base = flow ? flow.from ?? 0 : 0;
@@ -510,18 +623,19 @@ const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, usePr
   const mediaStyle: React.CSSProperties = {
     position: 'absolute', left: r.x, top: r.y, width: r.w, height: r.h, maxWidth: 'none', maxHeight: 'none',
     // (these two only act while the media's size is unknown and the rect is the stage)
-    objectFit: m.fit,
+    objectFit: m.stretch === 1 ? m.fit : 'fill',
     objectPosition: `${m.focusX * 100}% ${m.focusY * 100}%`,
     // mirrored about the stage centre
     transform: m.flipX ? 'scaleX(-1)' : undefined,
     transformOrigin: `${env.W / 2 - r.x}px 50%`,
   };
-  // keyed: the footage element only feeds frames (invisible), the canvas over it shows the result
-  const playStyle: React.CSSProperties = keyed ? { ...mediaStyle, opacity: 0 } : mediaStyle;
-  const feed = keyed ? { onVideoFrame: keyer.onFrame, crossOrigin: isRemote(src) ? ('anonymous' as const) : undefined } : {};
+  // processed: the footage element only feeds frames (invisible), the canvas over it shows the result
+  const playStyle: React.CSSProperties = processed ? { ...mediaStyle, opacity: 0 } : mediaStyle;
+  const canvasStyle: React.CSSProperties = { ...mediaStyle, left: out.x, top: out.y, width: out.w, height: out.h, transformOrigin: `${env.W / 2 - out.x}px 50%` };
+  const feed = processed || watched ? { onVideoFrame: effects.onFrame, crossOrigin: isRemote(src) ? ('anonymous' as const) : undefined } : {};
   let content: React.ReactNode;
   if (layer.kind === 'image') {
-    content = keyed ? null : <Img src={src} style={mediaStyle} />;
+    content = processed ? null : <Img src={src} style={mediaStyle} />;
   } else if (exact) {
     // the source second shown now, in the file that plays (a flow copy starts at `base`, with `factor`× the frames),
     // held on the last frame at its end
@@ -548,22 +662,80 @@ const MediaLayer: React.FC<LayerProps> = ({ layer, below, env, cam, asset, usePr
     ? { ...fill, transform: cameraCss(cam, c.depth), ...d3.wrap }
     : { ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t) * tmul, transform: cameraCss(cam, c.depth), ...maskStyle, ...d3.wrap };
   return (
-    <div style={outer}>
-      {tint.def}
-      <div style={{ ...fill, transform: d3.transform, filter: look ? undefined : cssFilter(c, tint.tid) }}>
+    // (hidden rather than gone: the video element stays loaded)
+    <div style={ranOut ? { ...outer, visibility: 'hidden' } : outer}>
+      {look ? null : color.def}
+      <div style={{ ...fill, transform: d3.transform, filter: look ? undefined : cssFilter(c, color.tid) }}>
         {content}
-        {keyed ? <canvas ref={keyer.canvas} style={mediaStyle} /> : null}
+        {processed ? <canvas ref={effects.canvas} style={canvasStyle} /> : null}
       </div>
     </div>
   );
 };
 
 
+/** one clip's picture onto a transition's stage canvas, as the page would show it: placed, in its look and opacity (3D turns aren't) */
+function paintClip(g: CanvasRenderingContext2D, img: HTMLCanvasElement, r: { x: number; y: number; w: number; h: number }, M: DOMMatrix, c: Record<string, any>, blur: number, alpha: number, k: number) {
+  g.save();
+  g.setTransform(new DOMMatrix().scale(k).multiply(M));
+  g.globalAlpha = Math.max(0, Math.min(1, alpha));
+  g.filter = cssFilter({ ...c, blur: blur * k });
+  g.drawImage(img, r.x, r.y, r.w, r.h);
+  g.restore();
+}
+
+interface ShaderInfo { w: TransWindow; progress: number; tp: Record<string, unknown> }
+
+/**
+ * A shader transition, drawn in the incoming clip's slot with its blend mode: both clips paint their pictures (each with
+ * its own placement, effects, opacity and masks) and the shader makes the in-between. Redrawn when either picture changes.
+ */
+const ShaderTransition: React.FC<LayerProps & { s: ShaderInfo; from: Tap; into: Tap }> = ({ layer, env, renderScale, s, from, into }) => {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const cw = Math.round(env.W * renderScale);
+  const ch = Math.round(env.H * renderScale);
+  const draw = () => {
+    const canvas = ref.current, shader = shaderInfo(s.w.tr.type);
+    if (!canvas || !shader) return;
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    try {
+      const a = scratch(`${layer.id}:trFrom`, cw, ch), b = scratch(`${layer.id}:trTo`, cw, ch);
+      const hasA = !!from.paint?.(a, renderScale), hasB = !!into.paint?.(b, renderScale);
+      if (!hasA || !hasB) {
+        // footage still loading: the picture there is, rather than a hole
+        const g = canvas.getContext('2d')!;
+        g.clearRect(0, 0, cw, ch);
+        if (hasA || hasB) g.drawImage((hasA ? a : b).canvas, 0, 0);
+        return;
+      }
+      const values = evalParams(s.w.tr.params ?? {}, shader.params, evalCtx(env, layer));
+      applyTransition(shader, values, frameCtx(env, layer), a.canvas, b.canvas, s.progress, cw, ch, canvas.getContext('2d')!);
+    } catch (e) {
+      if (getRemotionEnvironment().isRendering) cancelRender(e as Error);
+      else console.error('[phantasma] transition failed', e);
+    }
+  };
+  const live = useRef(draw);
+  live.current = draw;
+  useLayoutEffect(() => {
+    const again = () => live.current();
+    from.subs.add(again);
+    into.subs.add(again);
+    return () => { from.subs.delete(again); into.subs.delete(again); };
+  }, [from, into]);
+  useLayoutEffect(() => { draw(); });
+  return (
+    <div style={{ ...fill, mixBlendMode: layer.blend }}>
+      <canvas ref={ref} width={cw} height={ch} style={fill} />
+    </div>
+  );
+};
+
 interface MorphInfo { from: Layer; pair: MorphPair; x: number; tp: Record<string, unknown> }
 
 /**
  * A Morph transition between two pictures, drawn in the incoming clip's slot with its look (opacity, blend,
- * colour, masks, 3D turn). Each picture is placed exactly like its image clip shows it (fit, focus, flip, offset /
+ * effects — each picture already has its own clip's green screen key —, masks, 3D turn). Each picture is placed exactly like its image clip shows it (fit, focus, flip, offset /
  * rotation / scale) and the warp glides from the outgoing clip's placement to the incoming one's, so the hand-off at
  * both ends of the window is seamless.
  */
@@ -571,7 +743,8 @@ const MorphLayer: React.FC<LayerProps & { m: MorphInfo }> = ({ layer, below, env
   const ref = useRef<HTMLCanvasElement>(null);
   const ec = evalCtx(env, layer);
   const c = evalParams(layer.params, COMMON_PARAMS, ec);
-  const tint = useTint(c, layer, ec);
+  const fx = layerEffects({ ...layer, effects: effectsOf(layer).filter((e) => e.type !== 'key') }, ec);
+  const color = useColorFilter(c, fx.filters);
   const d3 = css3d(c, env.W, env.H, false);
   const cw = Math.round(env.W * renderScale);
   const ch = Math.round(env.H * renderScale);
@@ -589,12 +762,13 @@ const MorphLayer: React.FC<LayerProps & { m: MorphInfo }> = ({ layer, below, env
       const e = evalCtx(env, l);
       const cc = evalParams(l.params, COMMON_PARAMS, e);
       const mm = evalParams(l.params, MEDIA_PARAMS, e);
-      const r = fitRect(mm.fit, w, h, W, H, mm.focusX, mm.focusY);
-      let M = new DOMMatrix().scale(renderScale).translate(W / 2 + cc.x, H / 2 + cc.y).rotate(cc.rotation).scale(cc.scale).translate(-W / 2, -H / 2);
+      const r = mediaRect(mm, w, h, W, H);
+      let M = new DOMMatrix().scale(renderScale).multiply(layerMatrix(cc, W, H));
       if (mm.flipX) M = M.translate(W / 2, 0).scale(-1, 1).translate(-W / 2, 0);
       return M.translate(r.x, r.y).scale(r.w / w, r.h / h);
     };
     drawMorph(ctx, m.pair, m.x, m.tp, place(m.from, m.pair.pics[0]), place(layer, m.pair.pics[1]));
+    effectsOnCanvas(canvas, layer, env, fx.pixel);
     const mask = buildMask(layer, below, env, maskScale);
     if (mask) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -605,8 +779,8 @@ const MorphLayer: React.FC<LayerProps & { m: MorphInfo }> = ({ layer, below, env
   });
   return (
     <div style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t), transform: cameraCss(cam, c.depth), ...d3.wrap }}>
-      {tint.def}
-      <canvas ref={ref} width={cw} height={ch} style={{ ...fill, transform: d3.transform, filter: cssFilter(c, tint.tid) }} />
+      {color.def}
+      <canvas ref={ref} width={cw} height={ch} style={{ ...fill, transform: d3.transform, filter: cssFilter(c, color.tid) }} />
     </div>
   );
 };
@@ -623,7 +797,8 @@ const CompLayer: React.FC<LayerProps> = (props) => {
   const c = evalParams(layer.params, COMMON_PARAMS, ec);
   const m = evalParams(layer.params, COMP_PARAMS, ec);
   const maskUrl = useMaskUrl(buildMask(layer, below, env, maskScale));
-  const tint = useTint(c, layer, ec);
+  // a composition is composited by the page: colour effects work on it, effects that need its pixels don't
+  const color = useColorFilter(c, layerEffects(layer, ec, null, false).filters);
   const depth = env.depth ?? 0;
   if (!sub || depth >= MAX_DEPTH) return null;
   const fps = env.fps;
@@ -635,7 +810,7 @@ const CompLayer: React.FC<LayerProps> = (props) => {
   // before its start (a transition into it): the comp from before its in-point, as far as it goes.
   // Time remap: the comp second the curve says, its last frame held at the end
   const local = remap ? Math.min(sourceTime(layer, env.t, sub.duration), Math.max(0, sub.duration - 1 / fps))
-    : into < 0 ? Math.max(0, off + into) : off + (loop ? into % period : into);
+    : nearFrame(into < 0 ? Math.max(0, off + into) : off + (loop ? nearFrame(into, fps) % period : into), fps);
   // the parent clock runs `dt` ahead of the comp's: song-time views shift by it, and its footage is placed at f0
   const dt = env.t - local;
   const inner: Env = {
@@ -649,8 +824,8 @@ const CompLayer: React.FC<LayerProps> = (props) => {
     : {};
   return (
     <div style={{ ...fill, mixBlendMode: layer.blend, opacity: c.opacity * fadeFactor(layer, env.t) * tmul, transform: cameraCss(cam, c.depth), ...maskStyle, ...d3.wrap }}>
-      {tint.def}
-      <div style={{ ...fill, transform: d3.transform, filter: cssFilter(c, tint.tid), overflow: 'hidden', isolation: 'isolate', background: sub.background }}>
+      {color.def}
+      <div style={{ ...fill, transform: d3.transform, filter: cssFilter(c, color.tid), overflow: 'hidden', isolation: 'isolate', background: sub.background }}>
         <Stack c={sub} env={inner} cam={CAM_IDENTITY} k={k} />
       </div>
     </div>

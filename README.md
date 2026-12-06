@@ -5,240 +5,142 @@
   </picture>
 </p>
 
-*Phantasma* is a music video editor that runs locally in your browser. It helps with the whole process of making a video
-for a song: writing the lyrics, arranging the audio, planning shots, collecting footage, editing and rendering.
+Phantasma is a music video editor that runs locally in the browser. It covers writing lyrics, arranging the audio,
+planning shots, collecting footage, editing and rendering.
 
-![The phantasma editor, with media on the left, the preview in the middle, properties on the right and the timeline below](docs/screenshots/editor.webp)
+![The phantasma editor: media on the left, the preview in the middle, properties on the right and the timeline below](docs/screenshots/editor.webp)
 
-## Main features
+A project is a folder that holds the song, the footage and a JSON file with the edit. Each stage is a tab at the top of the
+editor. Editing and rendering run on the local machine, and the render matches the editor's preview. Data leaves the machine
+only for the AI features, transcription and stock search that are enabled by the user.
 
-- **Plan:** boards for ideas and reference pictures, and a rough layout of shots against the song
-- **Lyrics:** writing lyrics and song structure, and timing the words to the vocal
-- **DAW:** arranging and mixing the song from its stems
-- **Media:** your footage and compositions, plus stock footage search
-- **Edit:** the video timeline, with layers, effects, animation and transitions
-- **Render:** exporting the finished video
-- **Project manager:** all your projects in one place
-
-Each of the first six is a tab along the top of the editor. A project is an ordinary folder containing the song, the
-footage and a JSON file describing the edit.
-
-## Lyrics
-
-![The lyrics sheet next to a timeline measured in bars, with the AI chat on the right](docs/screenshots/lyrics.webp)
-
-Lay out verses and choruses in bars at a planned tempo and write the lines alongside. You can do this before the song has
-been recorded. The sheet shows syllable counts and rhyme letters, and flags lines that are too dense to sing at that
-tempo.
-
-The AI chat can suggest rewrites and alternatives. Its suggestions are applied only when you accept them.
-
-![Rhythm, rhyme and repetition analysis for each verse](docs/screenshots/lyrics-analysis.webp)
-
-Once there is a recording, phantasma can transcribe it and time your lyrics to the vocal word by word. The text stays as
-you wrote it; the transcription is used for timing.
-
-## DAW
-
-![Ten stems arranged on tracks, with the equaliser open on the drums](docs/screenshots/daw.webp)
-
-Put one audio file per instrument in the project's `stems/` folder (Suno's stem export works without changes). Each file
-becomes a track, divided into blocks at the silences, and the tempo is detected from the drums.
-
-You can move, trim and split blocks, loop sections, set levels and pan, and add EQ, compression, filtering, saturation,
-delay and reverb. With **mix → video** switched on, the video uses this mix as its soundtrack.
+- [Plan](#plan)
+- [Lyrics](#lyrics)
+- [DAW](#daw)
+- [Media](#media)
+- [Edit](#edit)
+- [Render](#render)
+- [Project manager and history](#project-manager-and-history)
+- [Quick start](#quick-start)
+- [Documentation](#documentation)
 
 ## Plan
 
-![Idea cards with pictures, tags and links, above a timeline showing where they fall in the song](docs/screenshots/plan.webp)
+![The Plan stage: frames of cards with pictures and tags above a timeline of the song](docs/screenshots/plan.webp)
 
-Cards hold text and pictures. Add `#tags` to filter them and `[[card names]]` to link them, then place them on the
-timeline under the waveform to see how the shots are spread across the song. **Prompt pack** copies the placed cards, with
-their timings and reference pictures, for use in an image or video generator.
+- A canvas of cards with text, pictures, `#tags` and `@name` references, arranged in frames, groups and pages.
+- A blocking timeline under the song's waveform.
+- Text, picture and video generation through several services, or the built-in mock without accounts.
+- Reusable prompt-writing instructions as skills.
 
-An AI side panel is available for brainstorming, along with optional local image generation.
+Details: [Plan](docs/plan.md), [Generation](docs/generate.md), [Skills](docs/skills.md).
+
+## Lyrics
+
+![The Lyrics stage: blocks and lines next to a timeline in bars with layers and an energy curve](docs/screenshots/lyrics.webp)
+
+- Verses and choruses laid out in bars at a planned tempo, before the song exists.
+- Syllable counts and rhyme analysis, arrangement layers, and an energy curve.
+- Word timing against the recorded vocal.
+- AI rewrites that are accepted or rejected per line, and export for song generators.
+
+Details: [Lyrics](docs/lyrics.md).
+
+## DAW
+
+![The DAW: six stem tracks with blocks and an equaliser open on the drums](docs/screenshots/daw.webp)
+
+- Each stem becomes a track cut into blocks at its silences. The tempo is detected from the drums.
+- Move, trim, split and loop blocks. EQ, compression, delay and reverb per track.
+- The mix can be used as the video's soundtrack.
+
+Details: [DAW](docs/daw.md).
 
 ## Media
 
-![The media library, listing compositions and footage](docs/screenshots/media.webp)
+![The Media stage: footage, pictures and compositions](docs/screenshots/media.webp)
 
-The library shows everything in the project's media folders. You can drag files in from the desktop, paste images from
-the clipboard, split a contact sheet into separate pictures, and search and download clips from Pexels and Pixabay.
+- Library of pictures, videos and compositions from the project's media folders.
+- Splitting a picture into tiles.
+- Stock footage search with recorded attribution.
+
+Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 
 ## Edit
 
-The edit area is a layered timeline, shown in the screenshot at the top of this page.
+![The Edit stage with the clip inspector open](docs/screenshots/edit-clip-inspector.webp)
 
-- Multiple tracks and clips, and compositions that can be nested
-- Blend modes, masks, fades, crossfades and colour grading
-- Keyframes on most settings, with a graph editor for the curves
-- Audio-driven animation: settings can follow loudness, frequency bands, onsets, beats and bars
-- Visualizers, shaders, particle effects and animated lyrics
-- 3D rotation, camera parallax, cut-out character rigs and mesh deformation
-- Custom GLSL shaders, reloaded when the file is saved
+- Tracks and clips, nested compositions, blend modes, masks, fades and cross fades.
+- Stackable effects: colour grading, green screen, edge blur and a library of shader effects.
+- Transitions: cross fades, morphs and shader transitions.
+- Keyframes on nearly every setting, with dopesheet and graph editors, and time remapping.
+- Audio-driven animation: settings can follow loudness, frequency bands, onsets, beats and bars.
+- Visualizers, particles, GLSL shader generators and word-timed lyrics.
+- 3D card rotation, camera parallax, cut-out character rigs and mesh deformation.
+- GLSL files in the project, reloaded on save.
 
-### Morphing
+![Five frames of a moon turning into a lantern](docs/screenshots/frames-morph.webp)
 
-![The morph editor, with matching points on two portraits and the blended result below](docs/screenshots/morph-editor.webp)
-
-A morph turns one picture into another. You place matching points on both (an eye, a corner of a frame) and the pixels
-move between those positions as the pictures blend. Areas can be cut out as holes, edges can be kept straight, and
-opacity can be keyframed.
-
-![A vase of flowers divided into layers for the flowers, the pot and the books](docs/screenshots/morph-layers.webp)
-
-Complex pictures can be divided into layers that morph separately. Paint roughly over an object and a local model refines
-the edge. Where an object is hidden in one picture, the missing part can be filled in from the other.
-
-### Time remapping
-
-![A time remap curve for a video clip in the graph editor](docs/screenshots/time-remap.webp)
-
-A clip's playback can be keyframed to slow down, speed up, hold or reverse. For smooth slow motion, optical flow
-generates the in-between frames.
-
-### Green screen
-
-![A keyed green screen picture composited over a room, with the key settings on the right](docs/screenshots/green-screen.webp)
-
-Pick the screen colour and adjust tolerance, softness, spill removal and edges. The matte view shows which parts of the
-picture are kept.
+- [Edit](docs/edit.md): player, timeline, inspector, tempo map
+- [Animation](docs/animation.md)
+- [Transitions](docs/transitions.md)
+- [Effects](docs/effects.md) and [green screen](docs/green-screen.md)
+- [Generators](docs/generators.md)
+- [Morphing](docs/morphing.md): point meshes, layers, mattes, optical flow
+- [Time remapping](docs/time-remap.md): speed, holds, reverse, optical flow
+- [Camera, 3D and character layers](docs/camera-and-3d.md)
+- [Shaders](docs/shaders.md)
 
 ## Render
 
-Render at preview, draft or final quality, either the whole song or a selected range. Long renders are split across
-several processes. The output matches what you see in the editor.
+![The Render stage: quality presets, range, threads and the output list](docs/screenshots/render.webp)
 
-## Other features
+- Preview, Draft and Final quality.
+- Whole song, the A to B range, a custom range or from the playhead.
+- Parallel rendering in slices, and single-frame stills.
 
-- **History:** every edit is listed by name (press **H**). You can save snapshots, branch from them and compare them.
-- **Preview cache:** optionally renders ahead while playback is paused, so demanding scenes play smoothly.
-- **Privacy:** editing and rendering happen locally. Data is sent out only for AI features, transcription and stock
-  search. Web fonts and optional models are downloaded when needed.
+Details: [Render](docs/render.md).
 
-## Installation
+## Project manager and history
 
-Requirements:
+![The project manager](docs/screenshots/manager.webp)
 
-- [Node.js](https://nodejs.org/) 22 or newer
-- [ffmpeg](https://ffmpeg.org/) on your PATH
-- Python 3, available as `python`, with `librosa` installed (`pip install librosa`)
+- The project manager lists, creates and opens projects ([Project manager](docs/project-manager.md)).
+- History records every edit and keeps named snapshots with fork and diff ([History](docs/history.md)).
+
+## Quick start
+
+Requirements: [Node.js](https://nodejs.org/) 22 or later, [ffmpeg](https://ffmpeg.org/) on the PATH, and Python 3 (as
+`python`) with `librosa` (`pip install librosa`).
 
 ```sh
 git clone https://github.com/cri5ti/phantasma.git
 cd phantasma
 npm install
 cp .env.example .env
-```
-
-## Running
-
-The easiest way to run phantasma is through the project manager:
-
-```sh
 npm run manage
 ```
 
-Then open http://localhost:5170.
+Open <http://localhost:5170>, select **New project**, add a song or stems, and select **Open**. **?** opens the keyboard
+shortcuts of the current stage. On Windows, use PowerShell instead of Git Bash.
 
-## Project manager
-
-![The project manager, listing a project with its contents, tags and an Open button](docs/screenshots/manager.webp)
-
-The manager lists the project folders sitting next to the phantasma folder. To use a different location, pass it in:
-
-```sh
-npm run manage -- ../my-videos
-```
-
-From this page you can:
-
-- create a new project folder
-- open a project in the editor, and stop it again
-- see which projects have lyrics, a song, timed words, a storyboard, timeline clips or a rendered video
-- search, and filter by what a project has or lacks
-- tag projects, for example *draft*, *in progress* or *published*
-
-Every project opens under the same address, `http://localhost:5170/p/<folder>/`, so links keep working after the manager
-is restarted.
-
-## Your first project
-
-Press **New project** in the manager, then add your files to the folder it creates:
-
-```
-my-video/
-  song.wav        the track (optional if you're starting with the lyrics)
-  stems/          optional, one file per instrument
-  footage/        pictures and clips
-```
-
-Press **Open**. The first launch analyses the audio and creates smaller preview copies of the footage, which can take a
-while. In the editor, press **?** in any area to see its keyboard shortcuts.
-
-You can also open a single project without the manager, at http://localhost:5190:
-
-```sh
-npm run edit -- ../my-video
-```
-
-On Windows, use PowerShell rather than Git Bash.
-
-## Optional setup
-
-Editing and rendering work without any of the following.
-
-### API keys
-
-Add these to `.env`, either in the phantasma folder or in a project folder.
-
-| Key | Used for |
-|---|---|
-| `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | AI help with lyrics and planning |
-| `OPENAI_API_KEY` | Lyric transcription |
-| `PEXELS_API_KEY`, `PIXABAY_API_KEY` | Stock footage search |
-
-### Local AI tools
-
-Each tool has its own Python environment. The setup steps are at the top of the linked file.
-
-| Feature | Setup |
-|---|---|
-| Optical flow and smooth slow motion | [analyze/morph.py](analyze/morph.py) |
-| Improved matching for morphs between different photos | [analyze/pairflow.py](analyze/pairflow.py) |
-| Matte refinement, filling hidden areas, depth | [analyze/segworker.py](analyze/segworker.py) |
-| Face tracking | [analyze/faces.py](analyze/faces.py) |
-| Image generation | [analyze/imgworker.py](analyze/imgworker.py) |
-
-Vocal isolation and more precise lyric timing need two additional packages:
-
-```sh
-pip install torchaudio==2.8.0 demucs --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
-```
-
-## Commands
-
-```sh
-npm run manage                                  # project manager, at http://localhost:5170
-npm run edit    -- ../my-video                  # open one project directly
-npm run render  -- ../my-video                  # final render
-npm run render  -- ../my-video --draft          # faster, lower quality
-npm run render  -- ../my-video --from 60 --to 75
-npm run still   -- ../my-video --at 62.5        # single frame
-npm run analyze -- ../my-video                  # analyse the audio again
-npm run media   -- ../my-video                  # rescan footage
-```
+The editor works without accounts. API keys (Anthropic or OpenAI for the AI features, OpenAI for transcription, APIMart for
+image and video generation, Pexels and Pixabay for stock footage) and the local AI tools for optical flow and morphing are
+optional ([Getting started](docs/getting-started.md)).
 
 ## Documentation
 
-- [Reference](docs/reference.md): tools, controls and file formats in detail
-- [Design notes](design/): how the code is organised
-
-phantasma is built with React, Vite and [Remotion](https://www.remotion.dev/).
+- [Documentation index](docs/README.md)
+- [Getting started](docs/getting-started.md)
+- [Keyboard shortcuts](docs/shortcuts.md)
+- [Files and formats](docs/files.md)
+- [Design notes](design/)
 
 ## Licence and credits
 
-The code is released under the [MIT licence](LICENSE). Remotion has [its own licence](https://www.remotion.dev/license).
-Some optional models (depth estimation, face parsing, image generation) are limited to non-commercial or research use,
-so check their terms before commercial work. Stock footage remains under its provider's licence, and credits are recorded
-in the project's `stock/credits.json`.
+phantasma is built with React, Vite and [Remotion](https://www.remotion.dev/), which has
+[its own licence](https://www.remotion.dev/license). The code is released under the [MIT licence](LICENSE).
+
+Some optional models (depth estimation, face parsing, image generation) are limited to non-commercial or research use.
+Their terms apply to commercial work. Stock footage remains under its provider's licence, and attribution is recorded in
+the project's `stock/credits.json`.

@@ -1,0 +1,54 @@
+# Media
+
+[Documentation](README.md)
+
+The Media stage lists the footage in the project's media folders and the compositions of the project. The same panel is
+available in [Edit](edit.md) on the left of the player.
+
+![Media library with sixteen thumbnails and usage counts](screenshots/media.webp)
+
+## Library
+
+- Files are added by dragging them in from the desktop or pasting a picture or video (**Ctrl/⌘+V**). They are copied into a
+  media folder and scanned.
+- The badge on a thumbnail is the number of timeline clips that use the file.
+- Views: tiles, list, details (size, duration, fps). A folder tree on the side lists the media folders. A button adds
+  further folders; they are saved in the project.
+- Filters: all, video, image, **hide used**. The filter box matches names.
+- Hovering a thumbnail shows a larger preview. Moving the pointer across it scrubs a clip; holding still plays it. The
+  preview panel button (full view) keeps a permanent preview on the right.
+- Keys: arrows select (**Shift** extends), **Enter** adds the selection at the playhead, **F2** renames the file,
+  **Delete** deletes it, **Ctrl+A** selects all, double-click places on the timeline (compositions: opens them).
+- Panel sizes in Edit: rail (opens as an overlay), docked, full width. **F2** in Edit hides the panel.
+
+![Library with a green-screen picture selected and the preview panel on the right](screenshots/media-preview.webp)
+
+![Context menu of a picture](screenshots/media-menu.webp)
+
+The context menu of a picture: Add at the playhead, Split into tiles…, Rename, Delete file…, Plan board….
+
+## Split into tiles
+
+**Split into tiles…** cuts a contact sheet or grid into *columns × rows* pictures. The output goes to
+`<folder>/<name>/<name>-01.png …` next to the source and is added as footage.
+
+![Tile split dialog with a six-shot sheet, three columns and two rows](screenshots/media-split.webp)
+
+Options: trim of grid lines (px), keying out a green background, covering a label in the top-left corner of each tile,
+name and overwrite.
+
+## Compositions
+
+The **Compositions** list shows timelines that are used as media. **+ New** creates an empty one. See
+[Compositions](compositions.md).
+
+## Stock footage
+
+The **Stock** tab searches Pexels and Pixabay and requires `PEXELS_API_KEY` or `PIXABAY_API_KEY`.
+
+- Hovering a result plays it. Clicking selects it for download. **Download** saves clips to `footage/stock/` (or `stock/`
+  in projects that already use that folder), then rescans and builds proxies.
+- Attribution is written to `stock/credits.json` in the project. Stock clips keep the licence of their provider.
+- Right-click a result to send it to a [Plan](plan.md) board.
+- **Shift+F** in Edit opens stock search. **Enter** in the search box searches. **Esc** closes the preview or clears the
+  selection.

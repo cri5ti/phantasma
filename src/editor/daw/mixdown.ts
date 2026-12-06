@@ -3,6 +3,7 @@
 // saved to _phantasma/daw/mix.wav and analysed in JS next to it (bands / scalars / wave + beats from the DAW grid).
 // The Edit stage, the preview cache, audio-reactive layers and the final render then use it. Runs ~1 s after you
 // leave the DAW stage (or after an undo elsewhere touches the session); never while you're editing in the DAW.
+import { frameCount } from '../../core/frames';
 import { useSyncExternalStore } from 'react';
 import { loadAnalysis } from '../../core/audio';
 import { audible, DAW_DIR, DAW_GRID_LABEL, dawSections, feedsVideo, isDawTempo, mixHash } from '../../core/daw';
@@ -223,7 +224,7 @@ function hookUp(seconds: number) {
   const sec = { start: 0, end: p.audio ? p.duration : dur, bpm: s.bpm, beatOffset: s.offset, beatsPerBar: s.beatsPerBar, label: DAW_GRID_LABEL };
   const t = p.tempo[0];
   const tempoStale = own && (!p.tempo.length || isDawTempo(p.tempo)) && !(t && t.bpm === sec.bpm && t.beatOffset === sec.beatOffset && t.beatsPerBar === sec.beatsPerBar && t.end === sec.end);
-  const durStale = !p.audio && Math.abs(p.duration - dur) > 0.01;
+  const durStale = !p.audio && Math.abs(p.duration - frameCount(dur, p.fps) / p.fps) > 0.001;
   if (!tempoStale && !durStale) return;
   store.edit((d) => {
     if (durStale) d.duration = dur;

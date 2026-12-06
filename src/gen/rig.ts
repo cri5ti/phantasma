@@ -1,6 +1,6 @@
 // Skeleton layers: a 2D cut-out character — sprite parts hung on a bone hierarchy — posed with keyframeable params.
 // The rig lives in the project folder (e.g. rigs/hero.rig.json); layer gen id = "rig:<project-relative path>".
-// The editor polls the file and rebuilds on save, like scene layers.
+// The editor polls the file and rebuilds on save, like project shaders.
 //
 // Rig file (all coordinates in "rig space" = pixels of the art the rig was built against, origin top-left, y down):
 //   {

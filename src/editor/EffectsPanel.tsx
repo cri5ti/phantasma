@@ -1,0 +1,133 @@
+// Inspector → Effects: the clip's effects in the order they apply, each with its settings (keyframeable like any param).
+import * as L from 'lucide-react';
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
+import { GRADE_PRESETS } from '../comp/common';
+import { KEY_PARAMS, type KeyView } from '../comp/chromaKey';
+import { effectDef } from '../comp/effects';
+import { effectRowIds, effectsOf } from '../core/effects';
+import { containerOf } from '../core/timeline';
+import type { Effect, Layer, ParamValue } from '../core/types';
+import { assetsVersion, onAssets } from '../gen/assets';
+import { isLibFile, isShaderId, LIB, loadShader, shaderError, shaderFile } from '../gen/userShaders';
+import { applyLook, copyEffects, editEffect, moveEffect, removeEffect, worksOn } from './effectActions';
+import { anchorOf } from './PickMenu';
+import { insp, pickNext, useFiltering, useInsp } from './insp';
+import { ParamField } from './ParamField';
+import { PlainProp, Section } from './Props';
+import { store, useStore } from './store';
+
+export const EffectsPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
+  const multi = useStore((s) => s.sel.layerIds?.filter((id) => id !== layer.id) ?? []);
+  const clips = useStore((s) => containerOf(s.project, s.comp).layers.filter((l) => l.id === layer.id || s.sel.layerIds?.includes(l.id)));
+  const button = useRef<HTMLButtonElement>(null);
+  const adding = useStore((s) => !!s.fxMenu && s.fxMenu.opener === button.current);
+  useSyncExternalStore(onAssets, assetsVersion); // shaders load, and reload with new params
+  // the dropdown belongs to the clips it was opened for
+  useEffect(() => () => { if (store.state.fxMenu?.opener === button.current) store.set({ fxMenu: null }); }, [layer.id]);
+  const toggle = () => {
+    if (adding) return store.set({ fxMenu: null });
+    insp.setOpen('Effects', true);
+    store.set({ fxMenu: { anchor: anchorOf(button.current!), opener: button.current!, ids: clips.map((l) => l.id) } });
+  };
+  const list = effectsOf(layer);
+  const rowIds = effectRowIds(list);
+  return (
+    <Section id="Effects" title={list.length ? `Effects (${list.length})` : 'Effects'}
+      right={<span className="addmask"><button ref={button} className={adding ? 'on' : ''} onClick={toggle} title="add an effect to the clip">+ effect <L.ChevronDown /></button></span>}>
+      {list.length ? null : <div className="hint">Colour, green screen, edge blur and shader effects. They apply to the clip's picture from the top down.</div>}
+      {list.map((e, i) => <EffectCard key={e.id} layer={layer} fx={e} rowId={rowIds[i]} first={i === 0} last={i === list.length - 1} />)}
+      {list.length && multi.length ? <div className="btns"><button onClick={() => copyEffects(layer, multi)} title="replace the effects of the other selected clips with these (settings and keyframes)">Copy effects to {multi.length} selected</button></div> : null}
+    </Section>
+  );
+};
+
+const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boolean; last: boolean }> = ({ layer, fx, rowId, first, last }) => {
+  const def = effectDef(fx.type);
+  const stored = useInsp((s) => s.open[`fx:${fx.id}`] ?? true);
+  const open = useFiltering() || stored;
+  const set = (key: string) => (v: ParamValue | undefined, merge?: string) =>
+    editEffect(layer.id, fx.id, (e) => { if (v === undefined) delete e.params[key]; else e.params[key] = v as any; }, merge);
+  const defs = def?.params.filter((d) => !d.hidden && !(def.kind === 'key' && d.key === 'kColor')) ?? [];
+  const grouped = new Set(defs.map((d) => d.group)).size > 1;
+  const picked = useInsp((s) => s.pick?.kind === 'fx' && s.pick.layer === layer.id && s.pick.ids.includes(fx.id));
+  const press = (ev: React.MouseEvent<HTMLElement>) => {
+    if (ev.button !== 0 || (ev.target as HTMLElement).closest('button, input, .mtwist')) return;
+    ev.preventDefault(); // no text selection
+    window.getSelection()?.removeAllRanges();
+    (document.activeElement as HTMLElement | null)?.blur();
+    const list = effectsOf(layer).map((e) => e.id);
+    insp.set({ armed: true, current: null, pick: pickNext(insp.state.pick, layer.id, 'fx', fx.id, list, { toggle: ev.metaKey || ev.ctrlKey, range: ev.shiftKey }) });
+  };
+  return (
+    <div className={`mask fx ${open ? 'open' : ''} ${fx.enabled ? '' : 'off'} ${picked ? 'sel' : ''}`}>
+      <div className="mask-h" onMouseDown={press} onContextMenu={(ev) => { if (ev.ctrlKey) ev.preventDefault(); }}
+        title="click: select (⌘ / Ctrl: more, Shift: a range) · ⌘C copies, ⌘V pastes onto the selected clips">
+        <input type="checkbox" checked={fx.enabled} onChange={(ev) => editEffect(layer.id, fx.id, (e) => { e.enabled = ev.target.checked; })} title="on / off" />
+        <span className="mname" onDoubleClick={() => insp.setOpen(`fx:${fx.id}`, !stored)}>
+          <span className="mtwist" onClick={() => insp.setOpen(`fx:${fx.id}`, !stored)} onDoubleClick={(ev) => ev.stopPropagation()} title={open ? 'fold' : 'unfold'}>{open ? <L.ChevronDown /> : <L.ChevronRight />}</span> {def?.name ?? fx.type}
+        </span>
+        <button title="apply earlier (move up)" disabled={first} onClick={() => moveEffect(layer.id, fx.id, -1)}><L.ArrowUp /></button>
+        <button title="apply later (move down)" disabled={last} onClick={() => moveEffect(layer.id, fx.id, 1)}><L.ArrowDown /></button>
+        <button title="reset to the defaults (removes its keyframes)" onClick={() => editEffect(layer.id, fx.id, (e) => { e.params = {}; })}><L.RotateCcw /></button>
+        <button title="remove" onClick={() => removeEffect(layer.id, fx.id)}><L.X /></button>
+      </div>
+      {open ? (
+        <div className="mask-b">
+          {!def ? <div className="hint">Unknown effect “{fx.type}” — it does nothing here.</div> : null}
+          {def && !worksOn(layer, def) ? <div className="hint err">Needs the clip's pixels: it does nothing on a composition.</div> : null}
+          {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
+          {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
+          {fx.type === 'color' || fx.type === 'tones' ? <LookPick layer={layer} /> : null}
+          {defs.map((d, i) => (
+            <React.Fragment key={d.key}>
+              {grouped && d.group !== defs[i - 1]?.group ? <div className="fxgroup">{d.group}</div> : null}
+              <ParamField id={`${rowId}.${d.key}`} def={d} raw={fx.params[d.key]} onChange={set(d.key)} mergeKey={`${layer.id}.${fx.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
+            </React.Fragment>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+const LookPick: React.FC<{ layer: Layer }> = ({ layer }) => (
+  <div className="gradebox">
+    <select value="" onChange={(e) => applyLook([layer.id], e.target.value)} title="start from a look: sets this clip's Color and Tones effects">
+      <option value="" disabled>Look…</option>
+      {Object.keys(GRADE_PRESETS).map((k) => <option key={k} value={k}>{k}</option>)}
+    </select>
+  </div>
+);
+
+/** a shader's file (the library's or the project's), with its errors */
+export const ShaderStatus: React.FC<{ id: string }> = ({ id }) => {
+  const err = shaderError(id);
+  return (
+    <>
+      <div className="shader-row">
+        <span className="scene-file" title={`edit ${isLibFile(shaderFile(id)) ? 'the file in mvgen/shaders (every project uses it)' : 'the file in your code editor'} — it reloads on save`}>{shaderFile(id).replace(LIB, 'mvgen/shaders/')}</span>
+        <button onClick={() => void loadShader(shaderFile(id), true)} title="read the file again"><L.RefreshCw /></button>
+      </div>
+      {err ? <pre className="scene-error">{err}</pre> : null}
+    </>
+  );
+};
+
+/** green screen: the screen colour, picked on the player, and a look at the matte */
+const KeyControls: React.FC<{ layer: Layer; fx: Effect; rowId: string; set: (key: string) => (v: ParamValue | undefined, merge?: string) => void }> = ({ layer, fx, rowId, set }) => {
+  const view = useStore((s) => (s.keyView?.id === layer.id && s.keyView.fx === fx.id ? s.keyView.view : null));
+  const color = typeof fx.params.kColor === 'string' ? fx.params.kColor : String(KEY_PARAMS.find((d) => d.key === 'kColor')!.default);
+  const look = (v: KeyView['view']) => store.set({ keyView: view === v ? null : { id: layer.id, fx: fx.id, view: v } });
+  // leaving the clip puts the player back to normal
+  useEffect(() => () => { if (store.state.keyView?.fx === fx.id) store.set({ keyView: null }); }, [layer.id, fx.id]);
+  return (
+    <PlainProp id={`${rowId}.kColor`} label="Screen" search="colour color green screen">
+      <div className="keybox">
+        <input type="color" value={color.slice(0, 7)} title="screen colour" onChange={(e) => set('kColor')(e.target.value, `${layer.id}.${fx.id}.kColor`)} />
+        <button className={view === 'pick' ? 'on' : ''} onClick={() => look('pick')} title="click the screen on the player to take its colour (Esc cancels)"><L.Pipette /> Pick</button>
+        <button className={view === 'matte' ? 'on' : ''} onClick={() => look('matte')} title="show the matte on the player: white = kept, black = keyed out"><L.Contrast /> Matte</button>
+      </div>
+    </PlainProp>
+  );
+};
+

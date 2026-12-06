@@ -4,6 +4,7 @@ import { produce, type Draft } from 'immer';
 import { useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
 import { Tempo } from '../core/tempo';
+import { alignProject, frameCount } from '../core/frames';
 import { emptyStoryboard } from '../core/storyboard';
 import { auditionOf, containerOf } from '../core/timeline';
 import type { MediaItem, Project, StockRef, Storyboard } from '../core/types';
@@ -17,7 +18,7 @@ import { syncMainSheet, syncSheetFromTimed } from '../core/lyricSync';
  * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
  * project before and after the edit and returns the project to keep. Pure functions (src/core).
  */
-const RULES: ((before: Project, after: Project) => Project)[] = [syncMainSheet, syncDawLyrics, syncSheetFromTimed];
+const RULES: ((before: Project, after: Project) => Project)[] = [(before, after) => alignProject(after, before), syncMainSheet, syncDawLyrics, syncSheetFromTimed];
 
 export interface Selection {
   layerId?: string;
@@ -78,6 +79,8 @@ export interface UIState {
   hoverRef: { ref: StockRef; x: number; y: number; w: number; h: number } | null;
   /** clip shown big over the player */
   peek: StockRef | null;
+  /** a clip of the open composition shown alone on the player, the others faded on the timeline */
+  isolate: string | null;
   /** timeline shows only this group's layers (playback unchanged) */
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail */
@@ -102,18 +105,24 @@ export interface UIState {
   sideOff: boolean;
   /** timeline edit mode: normal (clips move alone) or ripple (later clips on every track follow moves, trims, deletes) */
   editMode: 'normal' | 'ripple';
-  /** preview cache (previewCache.ts): on, how many seconds from the playhead, what the background render is doing */
+  /** preview cache (previewCache.ts): on, how many seconds from the playhead (0 = the A/B range), what the background render is doing */
   pcache: boolean;
   pcacheSecs: number;
   pcacheStatus: { phase: string; done: number; total: number; error: string } | null;
   /** background jobs (server/jobs.ts) — see jobs.ts */
   jobs: import('./jobs').JobView[];
+  /** the generations in the Jobs panel: running, and ended but not dismissed — see jobs.ts */
+  gens: import('../core/gen').GenRow[];
   /** selected keyframes (dopesheet) */
   keySel: KeyRef[];
+  /** transform HUD on the player: move / scale / rotate the selected clip and its transform center with the mouse */
+  xform: boolean;
   /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
   meshEdit: 'off' | 'mesh' | 'animate';
   /** green screen key on the player: picking the screen colour on a clip's raw footage, or looking at its matte */
   keyView: KeyView | null;
+  /** the "add effect" dropdown: where it hangs and the clips it adds to */
+  fxMenu: { anchor: { left: number; right: number; top: number; bottom: number }; ids: string[]; opener?: Element } | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
   meshRadius: number;
 }
@@ -171,10 +180,13 @@ class Store {
       aiRun: null,
       hoverRef: null,
       peek: null,
+      isolate: null,
       focusGroup: null,
       footMenu: null,
+      xform: (() => { try { return localStorage.getItem('mv.xform') === '1'; } catch { return false; } })(),
       meshEdit: 'off',
       keyView: null,
+      fxMenu: null,
       meshRadius: 120,
       dope: [],
       graph: [],
@@ -186,8 +198,9 @@ class Store {
       trackSel: null,
       scan: null,
       jobs: [],
+      gens: [],
       pcache: (() => { try { return localStorage.getItem('mv.pcache') === '1'; } catch { return false; } })(),
-      pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs')) || 10; } catch { return 10; } })(),
+      pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs') ?? 10); } catch { return 10; } })(),
       pcacheStatus: null,
       editMode: (() => { try { return localStorage.getItem('mv.tl.editMode') === 'ripple' ? 'ripple' : 'normal'; } catch { return 'normal'; } })(),
       sideOff: (() => { try { return localStorage.getItem('mv.side.off') === '1'; } catch { return false; } })(),
@@ -208,6 +221,9 @@ class Store {
     if (c && !this.state.project.comps?.some((x) => x.id === c)) {
       this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [], graph: [] };
     }
+    // isolation ends with its clip: deleted, undone, or another composition opened
+    const iso = this.state.isolate;
+    if (iso && !containerOf(this.state.project, this.state.comp).layers.some((l) => l.id === iso)) this.state = { ...this.state, isolate: null };
     this.listeners.forEach((l) => l());
   }
 
@@ -227,10 +243,10 @@ class Store {
     return containerOf(this.state.project, this.state.comp).duration;
   }
 
-  /** seek the player (and the store) */
+  /** seek the player (and the store): the playhead is always on a frame */
   seek(t: number) {
-    const p = this.state.project;
-    t = Math.max(0, Math.min(this.duration - 1 / p.fps, t));
+    const fps = this.state.project.fps;
+    t = Math.max(0, Math.min(frameCount(this.duration, fps) - 1, Math.round(t * fps))) / fps;
     this.setTime(t);
     this.seekHandler?.(t);
   }
@@ -262,6 +278,7 @@ class Store {
     let after = produce(before, fn);
     if (after === before) return;
     for (const rule of RULES) after = rule(before, after);
+    if (after === before) return; // less than a frame: nothing changed
     const now = Date.now();
     const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && now - this.lastMerge.at < 1200 && this.ptr === this.steps.length - 1 && this.ptr > 0;
     if (coalesce) {
@@ -280,6 +297,22 @@ class Store {
     }
     this.lastMerge = merge ? { key: merge, at: now } : null;
     this.state = { ...this.state, project: after, canUndo: this.ptr > 0, canRedo: false, saveState: 'dirty', histVer: this.state.histVer + 1 };
+    this.emit();
+    this.scheduleSave();
+  }
+
+  /**
+   * A change that is not the person's: something arriving from outside (a generation finishing). It is written into
+   * every state of the log it applies to, so it adds no action and undo / redo never take it back.
+   */
+  amend(fn: (d: Draft<Project>) => void) {
+    let changed = false;
+    for (const step of this.steps) {
+      const next = produce(step.state, fn);
+      if (next !== step.state) { step.state = next; changed = true; }
+    }
+    if (!changed) return;
+    this.state = { ...this.state, project: this.steps[this.ptr].state, saveState: 'dirty', histVer: this.state.histVer + 1 };
     this.emit();
     this.scheduleSave();
   }
@@ -409,6 +442,9 @@ export function useCompAudio(): AudioData | null {
   const shift = useStore((s) => compShift(s));
   return audio?.shifted(shift) ?? null;
 }
+
+/** the closest the timeline zooms in (px per second): a frame 60 px wide */
+export const maxZoom = (fps: number) => Math.max(600, fps * 60);
 
 export const fmtTime = (t: number) => {
   const m = Math.floor(t / 60);

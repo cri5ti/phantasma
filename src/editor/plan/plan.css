@@ -28,6 +28,23 @@
 .ps-board.on { background: #1d2540; border-color: var(--accent-2); }
 .ps-board.drop, .ps-board.hot { outline: 2px dashed var(--mod); outline-offset: -2px; background: #14302a; }
 .ps-board .ps-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-board.ps-page, .ps-board.ps-frame { font-size: 12px; }
+.ps-node { position: relative; display: flex; flex-direction: column; gap: 1px; }
+.ps-node.ins-before::before, .ps-node.ins-after::after { content: ''; position: absolute; left: var(--ind, 6px); right: 4px; height: 2px; border-radius: 1px; background: var(--accent-2); z-index: 2; pointer-events: none; }
+.ps-node.ins-before::before { top: -1px; }
+.ps-node.ins-after::after { bottom: -1px; }
+.ps-board.dragging { opacity: .5; }
+.ps-board .ps-twist { flex: none; width: 15px; height: 15px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--fg-dim); margin-right: -4px; }
+.ps-board button.ps-twist:hover { color: var(--fg); }
+.ps-board .ps-twist svg { width: 13px; height: 13px; }
+.ps-board .ps-kind { flex: none; display: inline-flex; color: var(--fg-dim); }
+.ps-board .ps-kind svg { width: 12px; height: 12px; }
+.ps-board.ps-page .ps-kind { color: var(--accent-2); }
+.ps-board.ps-frame .ps-kind { color: #7a86ad; }
+.ps-board .ps-global { flex: none; display: inline-flex; color: var(--accent-2); }
+.ps-board .ps-global svg { width: 11px; height: 11px; }
+.ps-board:hover .ps-global { display: none; } /* the toggle among the row's buttons shows it then */
+.ps-act button.on { color: var(--accent-2); }
 .ps-board input { flex: 1; min-width: 0; padding: 0 4px; }
 .ps-board i { font-style: normal; color: var(--fg-dim); font-size: 10px; }
 .ps-act { display: none; gap: 1px; }
@@ -40,6 +57,15 @@
 
 /* ---- cards ---- */
 .bcard { box-sizing: border-box; }
+/* a card that opens a nested page: a stack of sheets behind it, a blue top edge, and a counter of the cards on the page */
+.bcard.pg-paged { border-top-color: var(--accent-2); box-shadow: 3px 3px 0 0 var(--bg-3), 3px 3px 0 1px var(--line), 6px 6px 0 0 var(--bg-3), 6px 6px 0 1px var(--line), 0 4px 14px #0008; }
+.pg-badge { align-self: flex-end; display: inline-flex; align-items: center; gap: 3px; margin-top: 2px; padding: 0 6px; font-size: 10px; line-height: 15px; border-radius: 8px; background: var(--bg-0); border: 1px solid var(--accent-2); color: var(--fg); cursor: pointer; }
+.pg-badge svg { width: 10px; height: 10px; }
+.pg-badge:hover { background: var(--accent-2); }
+/* the top card of a page: it is the page's heading, so it stays put */
+.bcard.pg-head { cursor: default; border-top-color: var(--accent-2); box-shadow: 0 0 0 2px var(--accent-2), 0 4px 14px #0008; }
+/* the title is sized with the card's text (+ / −) */
+.bc-title { font-weight: 600; font-size: calc(var(--bc-fs, 11.5px) * 1.1); line-height: 1.25; overflow-wrap: anywhere; }
 .bc-img { display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; border-radius: 4px; margin: 3px 0; object-fit: contain; background: #0006; }
 .bcard.sel .bc-img.main { cursor: zoom-in; }
 .bc-img.main { width: 100%; max-height: 360px; margin: 0; }
@@ -50,6 +76,29 @@
 .bc-ref { color: var(--mod); }
 .bc-ref::before { content: '[['; opacity: .5; }
 .bc-ref::after { content: ']]'; opacity: .5; }
+/* @name: a reference to a named card, with a tiny picture of it */
+.bc-at { color: #ffc46b; font-weight: 600; background: #ffc46b1f; border-radius: 4px; padding: 0 3px; }
+.bc-at-pic { display: inline-block; width: 2.5em; height: 2.5em; object-fit: cover; border-radius: 4px; vertical-align: middle; margin: 1px 5px 1px -2px; cursor: zoom-in; }
+.bc-peek { position: fixed; z-index: 750; pointer-events: none; display: flex; flex-direction: column; gap: 3px; padding: 5px; background: var(--bg-2); border: 1px solid #ffc46b; border-radius: 8px; box-shadow: 0 14px 40px #000c; }
+.bc-peek img { display: block; max-width: 360px; border-radius: 4px; }
+.bc-peek b { color: #ffc46b; font-size: 11px; }
+.bc-title.named { color: #ffc46b; }
+/* spring-loaded drag: the target closes in on itself while held over, then opens; the cards in hand ride along */
+.pg-spring { animation: pg-spring 1s linear forwards; }
+@keyframes pg-spring { from { outline: 2px solid transparent; outline-offset: 10px; } 20% { outline: 2px solid var(--accent-2); outline-offset: 8px; } to { outline: 4px solid var(--accent-2); outline-offset: 0; } }
+.pg-carry { position: fixed; left: 0; top: 0; z-index: 800; transform-origin: 0 0; opacity: .85; pointer-events: none; }
+.pg-carry * { pointer-events: none !important; }
+body.pg-carrying, body.pg-carrying * { cursor: grabbing !important; }
+.bc-editing { display: flex; flex-direction: column; gap: 3px; }
+.bc-title-in { width: 100%; font-weight: 600; font-size: calc(var(--bc-fs, 11.5px) * 1.1); background: var(--bg-0); border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; }
+.bc-pop { position: absolute; left: 0; top: 100%; margin-top: 3px; z-index: 60; min-width: 190px; max-width: 280px; background: var(--bg-2); border: 1px solid var(--accent-2); border-radius: 6px; padding: 3px; box-shadow: 0 10px 30px #000b; cursor: default; font-size: 11px; }
+.bc-pop-it { display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.bc-pop-it.on { background: var(--bg-3); }
+.bc-pop-it img, .bc-pop-it svg { width: 22px; height: 22px; object-fit: cover; border-radius: 3px; flex: none; }
+.bc-pop-it svg { padding: 3px; color: var(--fg-dim); }
+.bc-pop-it b { color: #ffc46b; }
+.bc-pop-it i { font-style: normal; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; }
+.bc-pop-none { padding: 4px 6px; color: var(--fg-dim); }
 .bc-cam { font-size: 10.5px; color: var(--fg-dim); display: flex; gap: 4px; align-items: center; }
 .bc-cam svg { width: 11px; height: 11px; }
 .bc-slot { display: inline-flex; gap: 3px; align-items: center; font: 10px ui-monospace, monospace; color: var(--mod); cursor: pointer; }
@@ -59,8 +108,60 @@
 .bc-edit.grow textarea { min-height: 0; resize: none; overflow: hidden; background: transparent; border: 0; border-radius: 0; padding: 0; margin: 0; outline: none; font: inherit; font-size: 11.5px; line-height: 1.35; color: inherit; display: block; }
 .bc-busy { font-size: 10px; color: var(--key); display: flex; gap: 5px; align-items: center; }
 .bc-suggest { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: 10px; }
-.bc-resize { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; opacity: 0; background: linear-gradient(135deg, transparent 50%, var(--fg-dim) 50%); border-bottom-right-radius: 5px; }
-.bcard:hover .bc-resize, .bcard.sel .bc-resize { opacity: .7; }
+/* resize handles: a strip centred on every edge and a square on every corner, in screen px (--inv = 1 / zoom, capped).
+   --bw / --bt: the side and top border they straddle (offsets count from inside it) */
+.bc-resize { position: absolute; z-index: 3; --t: calc(10px * var(--inv, 1)); --c: calc(14px * var(--inv, 1)); --bw: 0px; --bt: 0px; }
+.bcard > .bc-resize { --bw: 1px; --bt: 3px; }
+.bcard.img-only > .bc-resize { --bt: 1px; }
+.bgroup > .bc-resize { --bw: 2px; --bt: 2px; }
+.rz-n, .rz-s { left: calc(var(--c) / 2 - var(--bw) / 2); right: calc(var(--c) / 2 - var(--bw) / 2); height: var(--t); cursor: ns-resize; }
+.rz-w, .rz-e { top: calc(var(--c) / 2 - var(--bt) / 2); bottom: calc(var(--c) / 2 - var(--bw) / 2); width: var(--t); cursor: ew-resize; }
+.rz-n { top: calc(var(--t) / -2 - var(--bt) / 2); } .rz-s { bottom: calc(var(--t) / -2 - var(--bw) / 2); } .rz-w { left: calc(var(--t) / -2 - var(--bw) / 2); } .rz-e { right: calc(var(--t) / -2 - var(--bw) / 2); }
+.rz-nw, .rz-ne, .rz-sw { width: var(--c); height: var(--c); }
+.rz-nw, .rz-sw { left: calc(var(--c) / -2 - var(--bw) / 2); } .rz-ne { right: calc(var(--c) / -2 - var(--bw) / 2); }
+.rz-nw, .rz-ne { top: calc(var(--c) / -2 - var(--bt) / 2); } .rz-sw { bottom: calc(var(--c) / -2 - var(--bw) / 2); }
+.rz-nw { cursor: nwse-resize; } .rz-ne, .rz-sw { cursor: nesw-resize; }
+/* the bottom right one also covers the visible grip, which stays inside */
+.rz-se { right: calc(var(--c) / -2 - var(--bw) / 2); bottom: calc(var(--c) / -2 - var(--bw) / 2); width: calc(12px + var(--c) / 2 + var(--bw) / 2); height: calc(12px + var(--c) / 2 + var(--bw) / 2); cursor: nwse-resize; }
+.rz-se::after { content: ''; position: absolute; left: 0; top: 0; width: 12px; height: 12px; opacity: 0; background: linear-gradient(135deg, transparent 50%, var(--fg-dim) 50%); border-bottom-right-radius: 5px; }
+.bcard:hover > .rz-se::after, .bcard.sel > .rz-se::after, .bgroup:hover > .rz-se::after, .bgroup.sel > .rz-se::after, .bframe.sel > .rz-se::after { opacity: .7; }
+.ptl-pop .bc-resize { display: none; }
+
+/* ---- card text: size, set height, basic markdown ---- */
+.bcard.bcard.sized .bc-text, .bcard.sized .bc-edit.grow textarea { font-size: var(--bc-fs); }
+.bcard.bcard.sized .bc-tags-row { font-size: calc(var(--bc-fs) - .5px); }
+.bc-text { position: relative; overflow-wrap: anywhere; }
+/* clipped, but not its resize handles, which reach past the border */
+/* (overflow-clip-margin takes no calc(): a registered length hands it the computed pixels) */
+@property --bc-clip-m { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.bcard.fixed-h { --bc-clip-m: calc(7px * var(--inv, 1) + 2px); overflow: clip; overflow-clip-margin: var(--bc-clip-m); }
+.bcard.fixed-h > * { flex-shrink: 0; }
+.bcard.fixed-h > .bc-fit { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
+/* writing in it: the same height, the editor scrolls. Nothing is clipped, so the @ and / popups can hang below the card */
+.bcard.fixed-h:has(> .bc-editing) { overflow: visible; }
+.bcard.fixed-h:has(> .bc-editing) > .bc-img.main { flex-shrink: 1; min-height: 0; }
+.bcard.fixed-h > .bc-editing, .bcard.fixed-h > .bc-editing > .bc-edit { flex: 1 1 0; min-height: 0; }
+.bcard.fixed-h .bc-edit.grow textarea { flex: 1 1 0; min-height: 2.7em; overflow: hidden auto; overscroll-behavior: contain; }
+/* styled rather than left to the system, so it shows also where scrollbars are the fading kind (macOS) */
+.bcard.fixed-h > .bc-fit::-webkit-scrollbar, .bcard.fixed-h .bc-edit textarea::-webkit-scrollbar { width: 7px; }
+.bcard.fixed-h > .bc-fit::-webkit-scrollbar-thumb, .bcard.fixed-h .bc-edit textarea::-webkit-scrollbar-thumb { background: #ffffff30; border-radius: 4px; cursor: default; }
+.bcard.fixed-h > .bc-fit::-webkit-scrollbar-thumb:hover, .bcard.fixed-h .bc-edit textarea::-webkit-scrollbar-thumb:hover { background: #ffffff55; }
+@supports not selector(::-webkit-scrollbar) { .bcard.fixed-h > .bc-fit, .bcard.fixed-h .bc-edit textarea { scrollbar-width: thin; scrollbar-color: #ffffff30 transparent; } }
+.bc-li { padding-left: calc(var(--depth, 0) * 1.2em + 1.5em); text-indent: -1.5em; }
+.bc-mk { display: inline-block; min-width: 1.5em; text-indent: 0; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.bc-ic, .bc-code pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+.bc-ic { background: var(--bg-0); border-radius: 3px; padding: 0 3px; }
+.bc-code { position: relative; background: var(--bg-0); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; margin: 2px 0; }
+.bc-code pre { margin: 0; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
+.bc-copy { position: absolute; top: 2px; right: 2px; display: inline-flex; padding: 2px 3px; line-height: 1; font-size: 11px; background: var(--bg-2); opacity: 0; cursor: pointer; }
+.bc-code:hover .bc-copy { opacity: 1; }
+/* copy the whole card: tucked in its top right corner, over the resize corner */
+.bc-card-copy { position: absolute; top: 3px; right: 3px; z-index: 4; display: inline-flex; padding: 2px; line-height: 1; background: var(--bg-2); opacity: 0; pointer-events: none; cursor: pointer; }
+.bc-card-copy svg { width: 11px; height: 11px; }
+.bcard:hover > .bc-card-copy, .bc-card-copy:focus-visible { opacity: .9; pointer-events: auto; }
+.bcard > .bc-card-copy:hover { opacity: 1; }
+/* a code block at the very top has its own copy button: it steps aside */
+.bcard:not(:has(> .bc-img, > .bc-clip, > .bc-title)) > .bc-fit > .bc-text > .bc-code:first-child .bc-copy { right: 20px; }
 .board-canvas.over { outline: 2px dashed var(--mod); outline-offset: -3px; }
 .board-drop { position: absolute; inset: 0; display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 15px; color: var(--mod); background: #0d2a2255; pointer-events: none; }
 .plan-lightbox { position: fixed; inset: 0; z-index: 900; background: #000d; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; cursor: zoom-out; }
@@ -87,6 +188,12 @@
 .pctx .inp { display: flex; align-items: center; gap: 8px; padding: 2px 8px; }
 .pctx .inp svg { width: 14px; height: 14px; color: var(--fg-dim); flex: none; }
 .pctx .inp input { flex: 1; min-width: 0; }
+.pctx .sld { display: flex; align-items: center; gap: 8px; padding: 2px 8px; white-space: nowrap; }
+.pctx .sld .ip-slider { width: 90px; flex: 1; }
+.pctx .sld > i { font-style: normal; color: var(--fg-dim); font: 10px ui-monospace, monospace; min-width: 24px; text-align: right; }
+.pctx .sld .rst { width: auto; padding: 1px 3px; }
+.pctx .sld .rst svg { width: 12px; height: 12px; }
+.pctx .sld .rst:disabled { opacity: .3; }
 .pctx .sub { display: none; position: absolute; left: 100%; top: -5px; }
 .pctx .it:hover > .sub { display: flex; }
 
@@ -103,7 +210,65 @@ input.bg-label { background: var(--bg-0); border: 1px solid var(--line); border-
 
 .bgroup .bcard.in-group { position: relative; flex: none; }
 .bg-empty { padding: 8px; font-size: 11px; }
-.board-canvas.moving .bcard.sel, .board-canvas.moving .bgroup.sel { pointer-events: none; opacity: .85; }
+.board-canvas.moving .bcard.sel, .board-canvas.moving .bgroup.sel, .board-canvas.moving .bframe.sel { pointer-events: none; opacity: .85; }
+
+/* ---- frames: a dotted rectangle; its content is placed as on the board, and scrolled when it reaches outside ---- */
+.bframe { position: absolute; box-sizing: border-box; border-radius: 8px; outline: 1.5px dotted #7a86ad; outline-offset: -1px; background: #ffffff03; cursor: default; }
+.bframe.sel { outline: 2px dotted var(--accent-2); }
+.bframe.sel, .bframe.sel .bframe { cursor: move; }
+/* until a frame is selected, a strip along its edges selects it */
+.bf-edge { position: absolute; z-index: 3; cursor: pointer; --t: calc(10px * var(--inv, 1)); }
+.bf-edge.n, .bf-edge.s { left: 0; right: 0; height: var(--t); }
+.bf-edge.w, .bf-edge.e { top: 0; bottom: 0; width: var(--t); }
+.bf-edge.n { top: calc(var(--t) / -2); } .bf-edge.s { bottom: calc(var(--t) / -2); } .bf-edge.w { left: calc(var(--t) / -2); } .bf-edge.e { right: calc(var(--t) / -2); }
+.bframe:has(> .bf-edge:hover, > .bf-label:hover) { outline-color: var(--accent-2); }
+.bframe.over { outline-color: var(--mod); background: #3ddc9712; }
+.bf-label { position: absolute; left: 0; bottom: 100%; max-width: 100%; padding: 0 4px 3px; font-weight: 600; font-size: 12px; line-height: 16px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.bframe.sel > .bf-label { color: var(--fg); cursor: move; }
+input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom: 3px; padding: 0 4px; background: var(--bg-0); border: 1px solid var(--accent-2); border-radius: 4px; color: var(--fg); cursor: text; }
+.bf-view { position: absolute; inset: 0; border-radius: inherit; }
+.bf-view.scroll { overflow: auto; overscroll-behavior: contain; }
+.bf-view.scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.bf-view.scroll::-webkit-scrollbar-thumb { background: #ffffff30; border-radius: 4px; cursor: default; }
+.bf-view.scroll::-webkit-scrollbar-thumb:hover { background: #ffffff55; }
+.bf-view.scroll::-webkit-scrollbar-corner { background: transparent; }
+@supports not selector(::-webkit-scrollbar) { .bf-view.scroll { scrollbar-width: thin; scrollbar-color: #ffffff30 transparent; } }
+.bf-pane { position: absolute; width: 0; height: 0; cursor: default; }
+.bf-size { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+/* beside a scrollbar the resize edges move just outside the frame */
+.bf-view.scroll ~ .rz-e { right: calc(-1 * var(--t)); }
+.bf-view.scroll ~ .rz-s { bottom: calc(-1 * var(--t)); }
+.bf-view.scroll ~ .rz-ne { right: calc(-1 * var(--c)); }
+.bf-view.scroll ~ .rz-sw { bottom: calc(-1 * var(--c)); }
+.bf-view.scroll ~ .rz-se { right: -9px; bottom: -9px; width: 12px; height: 12px; }
+.bf-view.scroll ~ .bf-edge.e { right: calc(-1 * var(--t)); }
+.bf-view.scroll ~ .bf-edge.s { bottom: calc(-1 * var(--t)); }
+.board-canvas.framing, .board-canvas.framing * { cursor: crosshair !important; }
+.board-world .marquee.frame { border: 1.5px dotted var(--accent-2); border-radius: 8px; }
+.bc-float { position: fixed; z-index: 90; width: 0; height: 0; }
+
+/* ---- references: the list at the top of a card, and names that could mean several cards ---- */
+.bc-amb { color: #ff9a9a; font-weight: 600; background: #ff5c5c22; border-radius: 4px; padding: 0 3px; text-decoration: underline wavy #ff6b6b99; text-underline-offset: 2px; }
+.bc-refs { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.bc-refchip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; padding: 0 6px 0 1px; font-size: 10px; line-height: 16px; border-radius: 9px; background: #ffc46b14; border: 1px solid #ffc46b38; color: var(--fg); cursor: pointer; }
+.bc-refchip:hover { border-color: #ffc46b; }
+.bc-refchip img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; flex: none; }
+.bc-refchip svg { width: 10px; height: 10px; margin-left: 4px; flex: none; color: #ffc46b; }
+.bc-refchip b { color: #ffc46b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-refchip i { font-style: normal; color: var(--fg-dim); max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-refchip.amb { background: #ff5c5c1c; border-color: #ff6b6b88; }
+.bc-refchip.amb b, .bc-refchip.amb svg { color: #ff9a9a; }
+.bc-pop-it .amb { color: #ff9a9a; }
+.bc-refchip.bad { background: #ff5c5c1c; border-color: #ff6b6b; border-style: dashed; }
+.bc-refchip.bad b, .bc-refchip.bad svg { color: #ff8080; }
+.rr { width: 270px; padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; cursor: default; }
+.rr-h { color: var(--fg-dim); }
+.rr-h b { color: #ff8080; }
+.rr-name { display: flex; align-items: center; gap: 6px; }
+.rr-name input { flex: 1; min-width: 0; }
+.rr-list { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--line); padding-top: 4px; }
+.bc-pop-it small { margin-left: auto; display: inline-flex; gap: 3px; align-items: center; min-width: 0; max-width: 120px; overflow: hidden; white-space: nowrap; color: var(--fg-dim); font-size: 10px; }
+.bc-pop-it small svg { width: 10px; height: 10px; padding: 0; }
 
 /* ---- card parts ---- */
 .bc-thumbs { display: flex; gap: 3px; flex-wrap: wrap; }
@@ -167,7 +332,7 @@ input.bg-label { background: var(--bg-0); border: 1px solid var(--line); border-
 .ptl-lanes { position: absolute; left: 0; right: 0; bottom: 0; }
 .ptl-lane { position: absolute; left: 0; right: 0; border-bottom: 1px solid #1f2330; }
 .ptl-lane:nth-child(odd) { background: #ffffff04; }
-.ptl-block { position: absolute; display: flex; gap: 5px; align-items: center; background: #26304f; border: 1px solid #3a4a78; border-left: 4px solid var(--accent-2); border-radius: 4px; overflow: hidden; cursor: grab; padding: 0 14px 0 6px; color: var(--fg); }
+.ptl-block { position: absolute; display: flex; gap: 5px; align-items: center; background: #26304f; border: 1px solid #3a4a78; border-left: 4px solid var(--accent-2); border-radius: 4px; overflow: clip; overflow-clip-margin: 8px; cursor: grab; padding: 0 14px 0 6px; color: var(--fg); }
 .ptl-block.sel { outline: 2px solid var(--accent-2); outline-offset: 0; z-index: 2; background: #2e3b66; }
 .ptl-block img.ptl-img, .ptl-block video.ptl-img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .ptl-block .ptl-t.over { position: relative; z-index: 1; align-self: flex-end; background: #000b; padding: 0 5px; border-radius: 3px; margin-bottom: 2px; max-width: 100%; }
@@ -177,17 +342,21 @@ input.bg-label { background: var(--bg-0); border: 1px solid var(--line); border-
 .ptl-block > button { position: absolute; right: 8px; top: 1px; padding: 0 2px; background: none; border: none; opacity: 0; }
 .ptl-block:hover > button { opacity: .8; }
 .ptl-block > button svg { width: 11px; height: 11px; }
-.ptl-block .h { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 3; }
-.ptl-block .h.l { left: 0; }
-.ptl-block .h.r { right: 0; }
+/* edge handles are centred on the border; .in: another block touches that edge, so each keeps to its own side */
+.ptl-block .h { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 3; }
+.ptl-block .h.l { left: -8px; }
+.ptl-block .h.r { right: -5px; }
+.ptl-block .h.l.in { left: 0; }
+.ptl-block .h.r.in { right: 0; }
 .ptl-block .h:hover { background: #ffffff33; }
 .ptl-ghost { position: absolute; border: 2px dashed var(--mod); border-radius: 4px; background: #3ddc9722; pointer-events: none; overflow: hidden; display: flex; align-items: center; z-index: 4; }
 .ptl-ghost span { font-size: 10.5px; padding: 0 6px; white-space: nowrap; color: var(--mod); }
 .ptl-empty { position: absolute; left: 20px; top: 60px; right: 20px; pointer-events: none; }
 
 /* a card that is only a picture is just the picture */
-.bcard.img-only { padding: 0; overflow: hidden; border-top-width: 1px; gap: 0; }
-.bcard.img-only .bc-img.main { max-height: none; width: 100%; margin: 0; border-radius: 0; }
+.bcard.img-only { padding: 0; border-top-width: 1px; gap: 0; }
+.bcard.img-only .bc-img.main { max-height: none; width: 100%; margin: 0; border-radius: 5px; }
+.bcard.img-only .bc-img.main:has(~ :not(.bc-resize, .bc-card-copy)) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .bcard.img-only .bc-thumbs { padding: 3px; }
 
 /* ---- links: a line while both cards are on screen, a dot beside the card when the other end is out of view ---- */
@@ -221,7 +390,7 @@ input.bg-label { background: var(--bg-0); border: 1px solid var(--line); border-
 .bc-thumbs .bc-clip:hover { opacity: 1; }
 .bc-thumbs .bc-clip.on { opacity: 1; border-color: var(--accent-2); }
 .bc-thumbs .bc-clip .bc-clip-tag { display: none; }
-.bcard.img-only .bc-clip.bc-img.main { max-height: none; border-radius: 0; }
+.bcard.img-only .bc-clip.bc-img.main { max-height: none; }
 .plan-lightbox video { max-width: 92vw; max-height: 84vh; border-radius: 4px; cursor: default; }
 /* a clip with a tracker: the bottom quarter sets the resting frame (its marker shows only there), the rest opens it full screen */
 .bc-clip-track { position: absolute; left: 0; right: 0; bottom: 0; height: 25%; min-height: 14px; cursor: ew-resize; }
