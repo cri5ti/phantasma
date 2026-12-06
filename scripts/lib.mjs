@@ -132,3 +132,10 @@ export function usedMediaIds(dir) {
   visit(p);
   return ids;
 }
+
+/** the library shaders (mvgen/shaders) by path: a render takes their sources as input (MVProps.shaderLib) */
+export function readShaderLibrary() {
+  const dir = path.join(ROOT, 'shaders');
+  if (!fs.existsSync(dir)) return {};
+  return Object.fromEntries(walk(dir).filter((f) => /\.(frag|glsl)$/i.test(f)).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+}

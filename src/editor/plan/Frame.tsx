@@ -1,0 +1,111 @@
+// A frame on the canvas: a dotted rectangle, with an optional label, around cards, groups and other frames. They keep
+// their own places; moving the frame moves them, resizing it moves only its bounds, and what then lies outside is
+// reached with the frame's scrollbars. A frame is selected by a click on its edge (or label); only then is it dragged
+// and resized. Until then the space inside it is like the board's own.
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { FRAME_H, FRAME_W } from '../../core/plan';
+import type { BoardItem } from '../../core/types';
+import { Handles, type Edge } from './Card';
+import { scrolls } from './frames';
+
+const PAD = 10;
+const SIDES = ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'];
+/** the strips along the edges that select a frame (a selected one has resize handles there) */
+const EDGES = ['n', 's', 'w', 'e'];
+
+export const FrameView: React.FC<{
+  b: BoardItem;
+  selected: boolean;
+  editing: boolean;
+  /** cards are held over it */
+  over: boolean;
+  children: React.ReactNode;
+  /** a press on the frame itself (its edge, its label, or empty space inside it) */
+  onDown: (e: React.MouseEvent) => void;
+  onEdit: (on: boolean) => void;
+  onPatch: (fn: (x: BoardItem) => void) => void;
+  onResize: (e: React.MouseEvent, edge: Edge) => void;
+  /** a right-click on it; `edge`: on its edge or label */
+  onContext: (e: React.MouseEvent, edge: boolean) => void;
+  /** double-click on empty space inside it */
+  onAddAt: (e: React.MouseEvent) => void;
+  /** what is inside moved (scrolled, or the scrollbars came or went) */
+  onLayout: () => void;
+}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout }) => {
+  const w = b.w ?? FRAME_W, h = b.h ?? FRAME_H;
+  const view = useRef<HTMLDivElement>(null);
+  const pane = useRef<HTMLDivElement>(null);
+  /** whether the content reaches past the bounds; `nx`, `ny`: how far left of / above them; `sw`, `sh`: the scrolled
+   *  size. Unset until measured, so a frame drawn anew keeps its scroll. */
+  const [lay, setLay] = useState<{ over: boolean; nx: number; ny: number; sw: number; sh: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const p = pane.current;
+    if (!p) return;
+    const run = () => {
+      let x0 = 0, y0 = 0, x1 = w, y1 = h;
+      for (const k of [...p.children] as HTMLElement[]) {
+        const l = k.offsetLeft - b.x, t = k.offsetTop - b.y;
+        x0 = Math.min(x0, l); y0 = Math.min(y0, t);
+        x1 = Math.max(x1, l + k.offsetWidth); y1 = Math.max(y1, t + k.offsetHeight);
+      }
+      const out = x0 < -0.5 || y0 < -0.5 || x1 > w + 0.5 || y1 > h + 0.5;
+      const nx = x0 < -0.5 ? Math.ceil(PAD - x0) : 0, ny = y0 < -0.5 ? Math.ceil(PAD - y0) : 0;
+      // the scrolled size: to the far end of the content, and at least far enough to rest on the frame's own corner
+      const next = { over: out, nx, ny, sw: x1 > w + 0.5 ? Math.ceil(nx + x1 + PAD) : nx ? Math.ceil(nx + w) : 0, sh: y1 > h + 0.5 ? Math.ceil(ny + y1 + PAD) : ny ? Math.ceil(ny + h) : 0 };
+      setLay((o) => (o && o.over === next.over && o.nx === next.nx && o.ny === next.ny && o.sw === next.sw && o.sh === next.sh ? o : next));
+    };
+    run();
+    const ro = new ResizeObserver(run);
+    [...p.children].forEach((k) => ro.observe(k));
+    return () => ro.disconnect();
+  });
+  // The scroll is counted from the frame's own corner, so it holds when the content starts reaching further left or
+  // up, and when the frame is drawn anew. Otherwise the element's own scroll is the truth (typing, say, moves it).
+  const from = useRef<{ nx: number; ny: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = view.current;
+    if (!el || !lay) return;
+    if (!lay.over) { from.current = null; scrolls.delete(b.id); el.scrollLeft = 0; el.scrollTop = 0; return; }
+    if (from.current?.nx !== lay.nx || from.current?.ny !== lay.ny) {
+      const s = scrolls.get(b.id) ?? { x: 0, y: 0 };
+      el.scrollLeft = lay.nx + s.x;
+      el.scrollTop = lay.ny + s.y;
+      from.current = { nx: lay.nx, ny: lay.ny };
+    }
+    scrolls.set(b.id, { x: el.scrollLeft - lay.nx, y: el.scrollTop - lay.ny });
+  }, [lay]);
+  useLayoutEffect(() => { onLayout(); }, [lay]);
+  const { over: spills, nx, ny, sw, sh } = lay ?? { over: false, nx: 0, ny: 0, sw: 0, sh: 0 };
+
+  /** the event is the frame's own: not a card's or a nested frame's */
+  const own = (e: React.SyntheticEvent) => { const t = e.target as HTMLElement; return t === e.currentTarget || t === view.current || t === pane.current || t.parentElement === view.current; };
+  const onScrollbar = (e: React.MouseEvent) => { const el = view.current!; return e.target === el && (e.nativeEvent.offsetX >= el.clientWidth || e.nativeEvent.offsetY >= el.clientHeight); };
+  return (
+    <div
+      data-id={b.id}
+      className={`bframe ${selected ? 'sel' : ''} ${over ? 'over' : ''}`}
+      style={{ left: b.x, top: b.y, width: w, height: h }}
+      onMouseDown={(e) => { if (!own(e)) return; if (onScrollbar(e)) { e.stopPropagation(); return; } onDown(e); }}
+      onContextMenu={(e) => { const t = e.target as HTMLElement; if (own(e)) onContext(e, false); else if (t.parentElement === e.currentTarget && t.classList.contains('bc-resize')) onContext(e, true); }}
+      onDoubleClick={(e) => { if (!own(e)) return; e.stopPropagation(); if (!onScrollbar(e)) onAddAt(e); }}
+    >
+      {editing ? (
+        <input className="bf-label" autoFocus placeholder="label (optional)" defaultValue={b.title ?? ''}
+          onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+          onBlur={(e) => { const v = e.target.value.trim(); if (v !== (b.title ?? '')) onPatch((x) => { x.title = v || undefined; }); onEdit(false); }}
+          onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur(); }} />
+      ) : b.title ? (
+        <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{b.title}</div>
+      ) : null}
+      <div className={`bf-view ${spills ? 'scroll' : ''}`} ref={view}
+        onScroll={(e) => { if (!spills || e.target !== view.current) return; const el = view.current!; scrolls.set(b.id, { x: el.scrollLeft - nx, y: el.scrollTop - ny }); onLayout(); }}>
+        <div className="bf-pane" ref={pane} style={{ left: nx - b.x, top: ny - b.y }}>{children}</div>
+        {spills ? <div className="bf-size" style={{ width: sw || 1, height: sh || 1 }} /> : null}
+      </div>
+      {selected ? <Handles sides={SIDES} title="drag any edge to resize the frame" onResize={onResize} /> : EDGES.map((s) => (
+        <div key={s} className={`bf-edge ${s}`} title="click to select the frame" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => e.stopPropagation()} />
+      ))}
+    </div>
+  );
+};

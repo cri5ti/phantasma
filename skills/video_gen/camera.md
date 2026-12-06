@@ -1,0 +1,5 @@
+- Shot sizes: extreme wide · wide · full · medium · medium close-up · close-up · extreme close-up · insert.
+- Angles: eye level · low · high · overhead · dutch · over the shoulder · point of view.
+- Lenses: 18–24 mm wide and deep · 35 mm natural · 50 mm portrait-neutral · 85 mm+ compressed, shallow focus.
+- Movements: static · pan · tilt · dolly in / out · truck · crane · orbit · handheld · steadicam follow · rack focus.
+- One main movement per clip, with its speed. Say where the framing ends up.

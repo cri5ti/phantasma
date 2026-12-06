@@ -1,10 +1,14 @@
-// A small context menu (right-click on cards / the canvas): items with icons, separators, flyout submenus and an input row.
+// A small context menu (right-click on cards / the canvas): items with icons, separators, flyout submenus, an input row
+// and a slider row.
+import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Slider } from '../Slider';
 
 export type MenuItem =
   | { sep: true }
   | { label: string; icon?: React.ReactNode; hint?: string; title?: string; disabled?: boolean; danger?: boolean; on?: boolean; run?: () => void; sub?: MenuItem[] }
-  | { input: string; icon?: React.ReactNode; onSubmit: (v: string) => void };
+  | { input: string; icon?: React.ReactNode; onSubmit: (v: string) => void }
+  | { slider: string; icon?: React.ReactNode; value: number; min: number; max: number; step: number; onChange: (v: number) => void; onReset?: () => void };
 
 export const ContextMenu: React.FC<{ x: number; y: number; items: MenuItem[]; close: () => void }> = ({ x, y, items, close }) => {
   const ref = useRef<HTMLDivElement>(null);
@@ -37,6 +41,16 @@ const Items: React.FC<{ items: MenuItem[]; close: () => void }> = ({ items, clos
           <div key={i} className="inp">
             {it.icon}
             <input placeholder={it.input} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && e.currentTarget.value.trim()) { it.onSubmit(e.currentTarget.value); close(); } }} />
+          </div>
+        );
+      }
+      if ('slider' in it) {
+        return (
+          <div key={i} className="sld">
+            <span className="ic">{it.icon}</span><span>{it.slider}</span>
+            <Slider value={it.value} min={it.min} max={it.max} step={it.step} onChange={it.onChange} />
+            <i>{it.value}</i>
+            <button className="rst" disabled={!it.onReset} onClick={() => it.onReset?.()} title="back to the default"><L.RotateCcw /></button>
           </div>
         );
       }

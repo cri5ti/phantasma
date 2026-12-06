@@ -1,0 +1,104 @@
+/* skills: the call on a card, its Run line, the questions of a run, the completion popup and the Skills dialog */
+.sk-call { color: var(--accent); font-weight: 600; font-family: var(--mono, ui-monospace, monospace); font-size: .95em; }
+
+.sk-run { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--line); font-size: 10.5px; min-width: 0; cursor: default; }
+.sk-run button { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; padding: 2px 7px; }
+.sk-run svg { width: 11px; height: 11px; flex: none; }
+.sk-run .go { border-color: var(--accent-2); }
+.sk-run .via { background: none; border: 0; padding: 0; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; display: block; margin-left: auto; }
+.sk-run .via:hover { color: inherit; text-decoration: underline; }
+.sk-run.bad span { display: inline-flex; align-items: center; gap: 4px; color: #ff8a80; margin-right: auto; }
+.sk-run.next { justify-content: flex-start; }
+
+.sk-body { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; }
+.sk-head { display: flex; align-items: center; gap: 5px; }
+.sk-head svg { width: 13px; height: 13px; color: var(--accent); }
+.sk-ask { display: flex; flex-direction: column; gap: 8px; cursor: default; text-align: left; }
+.sk-q { display: flex; flex-direction: column; gap: 4px; }
+.sk-qt small { color: var(--fg-dim); }
+.sk-opts { display: flex; flex-wrap: wrap; gap: 4px; }
+.sk-opts button { font-size: 10.5px; padding: 2px 8px; border-radius: 10px; }
+.sk-opts button.on { border-color: var(--accent); background: var(--bg-3); color: var(--accent); }
+.sk-q input { width: 100%; font-size: 11px; padding: 3px 6px; background: var(--bg-0); border: 1px solid var(--line); border-radius: 4px; color: inherit; }
+.sk-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.sk-acts button { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; padding: 2px 8px; }
+.sk-acts svg { width: 11px; height: 11px; }
+.sk-acts .grow { flex: 1; }
+
+.bc-pop.sk-pop { max-width: 380px; min-width: 240px; }
+.sk-pop .bc-pop-it i { flex: 1; min-width: 0; }
+.sk-pop .bc-pop-it small { color: var(--fg-dim); font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em; }
+.sk-pop .bc-pop-it small.paged { text-transform: none; letter-spacing: 0; }
+.sk-pop .sk-manage { border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; }
+.sk-pop .sk-manage svg { width: 18px; height: 18px; }
+
+.sk-dlg { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; height: min(66vh, 640px); }
+.sk-side { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.sk-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.sk-group { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); padding: 8px 4px 2px; }
+.sk-none { font-size: 11px; color: var(--fg-dim); padding: 0 4px; opacity: .7; }
+.sk-list .sk-item { display: flex; flex-direction: column; align-items: stretch; gap: 1px; text-align: left; padding: 4px 7px; background: none; border: 1px solid transparent; flex: none; }
+.sk-list .sk-item:hover { background: var(--bg-2); }
+.sk-list .sk-item.on { background: var(--bg-3); border-color: var(--accent-2); }
+.sk-item span { display: flex; align-items: center; gap: 6px; }
+.sk-item small { color: var(--fg-dim); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-item.hidden b { opacity: .55; }
+.sk-item em { font-style: normal; font-size: 9.5px; color: var(--fg-dim); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; display: inline-flex; align-items: center; gap: 3px; }
+.sk-item em.bad { color: #ff8a80; border-color: #ff8a8066; }
+.sk-item em svg { width: 9px; height: 9px; }
+.sk-new { display: flex; flex-wrap: wrap; gap: 5px; border-top: 1px solid var(--line); padding-top: 8px; }
+.sk-new input { flex: 1 1 100%; background: var(--bg-0); border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; color: inherit; }
+.sk-new > button { margin-left: auto; }
+.sk-seg { display: inline-flex; }
+.sk-seg button { border-radius: 0; }
+.sk-seg button:first-child { border-radius: 5px 0 0 5px; }
+.sk-seg button:last-child { border-radius: 0 5px 5px 0; border-left: 0; }
+.sk-seg button.on { background: var(--bg-3); color: var(--accent); }
+.sk-main { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
+.sk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.sk-bar .grow, .sk-leave .grow { flex: 1; }
+.sk-files { display: flex; flex-wrap: wrap; gap: 3px; border-bottom: 1px solid var(--line); padding-bottom: 5px; }
+.sk-files button { font-size: 11px; padding: 2px 8px; }
+.sk-files button.on { border-color: var(--accent-2); background: var(--bg-3); }
+.sk-files input { font-size: 11px; width: 130px; background: var(--bg-0); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; color: inherit; }
+.sk-leave { display: flex; align-items: center; gap: 6px; border: 1px solid var(--accent-2); border-radius: 6px; padding: 5px 8px; }
+.sk-text { flex: 1; min-height: 120px; resize: none; background: var(--bg-0); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 12px/1.5 var(--mono, ui-monospace, Menlo, monospace); }
+.sk-text[readonly] { color: var(--fg-dim); }
+.sk-help summary { cursor: pointer; color: var(--fg-dim); font-size: 11px; }
+.sk-help pre { margin: 4px 0 0; font-size: 11px; max-height: 190px; overflow: auto; }
+.sk-path { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* the AI panel */
+.sk-in { position: relative; display: flex; flex-direction: column; }
+.sk-in .bc-pop { top: auto; bottom: 100%; margin: 0 0 3px; right: 0; max-width: none; }
+.ai-skill { display: flex; align-items: center; gap: 6px; font-size: 11px; min-width: 0; }
+.ai-skill button { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; font-size: 11px; }
+.ai-skill .name { border-radius: 10px; border-color: var(--accent-2); color: var(--accent); }
+.ai-skill .x { background: none; border: 0; padding: 1px 3px; margin-left: auto; }
+.ai-skill svg { width: 12px; height: 12px; }
+.ai-skill .dim { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ai-ask { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--accent-2); border-radius: 6px; padding: 7px 8px; font-size: 12px; max-height: 45vh; overflow: auto; }
+.ai-msg .ai-prompt { display: flex; flex-direction: column; gap: 4px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 7px; }
+.ai-msg .ai-prompt:hover { border-color: var(--accent-2); }
+.ai-msg .ai-prompt pre { margin: 0; font-family: inherit; font-size: 12px; line-height: 1.45; }
+.ai-msg .ai-prompt > div { display: flex; align-items: center; gap: 5px; }
+.ai-msg .ai-prompt .grow { flex: 1; }
+.ai-msg .ai-prompt button { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 1px 7px; }
+.ai-msg .ai-prompt svg { width: 12px; height: 12px; }
+.ai-msg .ai-prompt .grip { cursor: grab; color: var(--fg-dim); display: inline-flex; }
+
+/* @card and the song's built-ins, in a request to a skill */
+.sk-word { color: var(--mod); font-weight: 600; }
+
+/* which model a /command in a text box will use: a thin bar on the box */
+.sk-model { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; padding: 1px 6px; font-size: 10px; line-height: 15px; text-align: left; color: var(--fg-dim); background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px; cursor: default; }
+button.sk-model { cursor: pointer; }
+button.sk-model:hover { color: inherit; border-color: var(--accent-2); }
+.sk-model svg { width: 11px; height: 11px; flex: none; color: var(--accent); }
+.sk-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sk-model small { margin-left: auto; font-size: 9.5px; white-space: nowrap; flex: none; }
+.sk-model.test small, .sk-model.test svg { color: #ffc46b; }
+/* joined to a box that has a frame (a card edited in place has none) */
+.bc-edit:not(.grow) textarea:has(+ .sk-model), .sk-in textarea:has(+ .sk-model) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.bc-edit:not(.grow) textarea + .sk-model, .sk-in textarea + .sk-model { margin-top: -2px; border-top-left-radius: 0; border-top-right-radius: 0; }
+.sk-in textarea + .sk-model { margin-top: 0; border-top: 0; }

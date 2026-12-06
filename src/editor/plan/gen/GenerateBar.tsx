@@ -1,0 +1,268 @@
+// Plan → Generate: what (text / images / video), through which gateway, with which model — then the prompt (`@card` =
+// the selected cards, `@name` = a named card), the references it brings, the model's own parameters, the price, a
+// preview of the exact request, and Generate, which puts waiting cards on the board.
+import * as L from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { cleanParams, composeRequest, fmtCost, focusCards, promptPlace, GEN_WHATS, mediaOf, refName, refNumbersOf, refTag, ROLE_LABEL, rolesFor, shapeOf, timesCost, type GatewayId, type GatewayInfo, type GenSpec, type GenWhat, type Preview, type RefRole, type TaskCard } from '../../../core/gen';
+import { priceWant, withKnownChoices } from '../../../core/genPrice';
+import { GEN_TYPES, cardLabel } from '../../../core/lyricBoard';
+import { boardCards, imageUrl, stillOf } from '../../../core/plan';
+import { findSkill, invocationOf } from '../../../core/skills';
+import { useStore } from '../../store';
+import { useLLM } from '../../usePersist';
+import { Img, TextEditor, useNames } from '../Card';
+import { runFromBar } from '../skills/run';
+import { useSkills } from '../skills/state';
+import { pl, usePlan } from '../state';
+import { fetchBalance, fetchGateways, fetchModels, fetchPreview, fetchPrices, type Models, type Prices } from './api';
+import { PreviewDialog, showHistory } from './Dialogs';
+import { ModelPicker } from './ModelPicker';
+import { Params, ShapeBox } from './Params';
+import { gen, useDraft, useSettings } from './state';
+import { generate, useFinished } from './watch';
+
+const TABS: Record<GenWhat, { label: string; icon: React.ReactNode }> = {
+  text: { label: 'Text', icon: <L.Type /> },
+  image: { label: 'Images', icon: <L.Image /> },
+  video: { label: 'Video', icon: <L.Film /> },
+};
+const NO_CARDS: never[] = [];
+/** counts are picked, not typed: a half-typed number must never become a number of paid requests */
+const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+
+/** where the waiting cards of a request go */
+export interface Placer {
+  /** the frame that takes them */
+  frame?: string;
+  /** a spot for each of `n` cards of a result shaped `aspect` (stored positions, those of the frame) */
+  spots: (n: number, aspect: number | undefined) => { x: number; y: number }[];
+  /** they are on the board: bring them into view */
+  shown: (ids: string[]) => void;
+}
+
+export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; close: () => void; children?: React.ReactNode }> = ({ boardId, placer, close, children }) => {
+  const s = useSettings();
+  const d = useDraft();
+  const sel = usePlan((x) => x.sel);
+  const storyboard = useStore((x) => x.project.storyboard);
+  const plan = useStore((x) => x.project.plan);
+  const sheet = useStore((x) => x.project.sheet);
+  const project = useMemo(() => ({ storyboard, plan }), [storyboard, plan]);
+  const cards = useMemo(() => boardCards(project, boardId) ?? NO_CARDS, [project, boardId]);
+  const [llm] = useLLM();
+  const what = s.what;
+
+  const [gateways, setGateways] = useState<GatewayInfo[] | null>(null);
+  const [gwError, setGwError] = useState('');
+  useEffect(() => { fetchGateways().then(setGateways, (e) => setGwError(e.message)); }, []);
+  const offered = (gateways ?? []).filter((g) => g.whats.includes(what));
+  // nothing chosen yet: the fake one, so that nothing is spent by accident
+  const gateway = offered.find((g) => g.id === s.gateway[what] && g.available) ?? offered.find((g) => g.id === 'fake') ?? offered.find((g) => g.available);
+
+  const [list, setList] = useState<{ key: string; data?: Models; error?: string }>({ key: '' });
+  const [reload, setReload] = useState(0);
+  const refreshing = useRef(false);
+  const listKey = gateway ? `${gateway.id}:${what}` : '';
+  useEffect(() => {
+    if (!gateway) return;
+    let alive = true;
+    const force = refreshing.current;
+    refreshing.current = false;
+    setList((l) => ({ key: listKey, data: l.key === listKey ? l.data : undefined }));
+    fetchModels(gateway.id, what, force).then((data) => { if (alive) { setList({ key: listKey, data }); if (force) pl.toast(data.warning ?? `${data.models.length} model(s) from ${gateway.label}`); } }, (e) => alive && setList({ key: listKey, error: e.message }));
+    return () => { alive = false; };
+  }, [listKey, reload]);
+  const models = list.key === listKey ? list.data?.models ?? [] : [];
+  const preferred = what === 'text' && gateway?.id === (llm.provider === 'claude' ? 'anthropic' : 'openai') ? llm.model : undefined;
+  // nothing picked yet: a favourite, else the first. The default holds while the bar is open, so starring doesn't switch.
+  const defaulted = useRef<Record<string, string>>({});
+  const favourites = (gateway && Array.isArray(s.fav[gateway.id]) ? s.fav[gateway.id] : []);
+  const model = models.find((m) => m.id === s.model[listKey]) ?? models.find((m) => m.id === defaulted.current[listKey]) ?? models.find((m) => m.id === preferred) ?? models.find((m) => favourites.includes(m.id)) ?? models[0];
+  if (model) defaulted.current[listKey] = model.id;
+
+  const [priceList, setPriceList] = useState<Prices & { key: string }>({ key: '', prices: {}, pending: 0 });
+  useEffect(() => {
+    if (!gateway?.priced || !models.length) return;
+    let alive = true, t: ReturnType<typeof setTimeout>;
+    const load = () => fetchPrices(gateway.id, what).then((r) => { if (!alive) return; setPriceList({ key: listKey, ...r }); if (r.pending) t = setTimeout(load, 1200); }, () => { /* no prices: the list goes without */ });
+    void load();
+    return () => { alive = false; clearTimeout(t); };
+  }, [listKey, models.length, list.data?.fetchedAt]);
+  const priced: Prices = priceList.key === listKey ? priceList : { prices: {}, pending: gateway?.priced ? models.length : 0 };
+
+  const finished = useFinished();
+  const [balance, setBalance] = useState('');
+  useEffect(() => { setBalance(''); if (!gateway) return; let alive = true; fetchBalance(gateway.id).then((t) => alive && setBalance(t ?? ''), (e) => alive && setBalance(`balance: ${e.message}`)); return () => { alive = false; }; }, [gateway?.id, finished]);
+
+  // ---- the prompt ------------------------------------------------------------------------------------------------
+  const focus = useMemo(() => focusCards(project, boardId, sel), [project, boardId, sel]);
+  const follow = focus.length ? '@card' : '';
+  useEffect(() => { if (d.pristine && d.template !== follow) gen.write(follow, true); }, [follow, d.pristine, d.template]);
+  const typed = (v: string) => { if (v !== gen.get().d.template) gen.draft({ template: v, pristine: false }); };
+  const insert = (token: string) => gen.write(`${gen.get().d.template.trimEnd()}${gen.get().d.template.trim() ? ' ' : ''}${token} `);
+  const names = useNames();
+  const place = useMemo(() => promptPlace(project, boardId, sel), [project, boardId, sel]);
+  /** the names that point at one card from here, nearest first */
+  const handles = useMemo(() => names.from(place).flatMap((f) => (f.hit ? [{ ...f.hit, away: f.here ? undefined : names.pageName(f.hit.board) }] : [])), [names, place]);
+
+  const x = useMemo(() => composeRequest(d.template, { project, boardId, selected: sel, reindex: s.reindex, tagStyle: model?.tagStyle }, model?.slots ?? [], d.roles), [d.template, d.roles, project, boardId, sel, s.reindex, model]);
+  const pkey = `${listKey}:${model?.id}`;
+  const values = s.params[pkey] ?? {};
+  const params = useMemo(() => (model ? cleanParams(model.params, values) : {}), [model, s.params[pkey]]);
+  const want = priceWant(what, values, x.refs.some((r) => r.role === 'video'));
+  /** the model's controls, with the choices its price list gives away */
+  const controls = model ? withKnownChoices(model, priced.prices[model.id]).params : [];
+  const style = storyboard?.brief.style.trim() ?? '';
+
+  const spec: GenSpec | null = useMemo(() => {
+    if (!gateway || !model) return null;
+    const prompt = what !== 'text' && s.style && style ? `${x.text}\n\nStyle: ${style}`.trim() : x.text;
+    const textual = cards.filter((c) => !['group', 'ref', 'stock', 'media', 'frame'].includes(c.kind) && !c.gen);
+    const task = what === 'text' ? {
+      mode: s.textMode, types: s.textMode === 'cards' ? s.types : [], perType: s.perType,
+      cards: textual.map((c): TaskCard => ({ id: c.id, kind: c.kind, title: c.title, text: c.text, tags: c.tags, links: c.links, pinned: c.pinned })),
+      focus: textual.filter((c) => sel.includes(c.id)).map((c) => c.id),
+      sheet, brief: storyboard ? { prompt: storyboard.brief.prompt, style: storyboard.brief.style } : undefined,
+    } : undefined;
+    return { what, gateway: gateway.id, model: model.id, prompt, template: d.template, refs: x.refs, params, task, from: { board: boardId, cards: sel }, invalid: [...new Set(x.invalid.map((i) => i.token))], tagStyle: model.tagStyle };
+  }, [gateway?.id, model, what, x, params, s.style, s.textMode, s.types, s.perType, cards, sel, sheet, storyboard, d.template]);
+
+  // ---- what would be sent: price and problems, asked for as the request changes ------------------------------------
+  const specKey = useMemo(() => (spec ? JSON.stringify({ ...spec, task: spec.task ? { ...spec.task, sheet: undefined } : undefined }) : ''), [spec]);
+  const [pv, setPv] = useState<{ key: string; preview?: Preview; error?: string }>({ key: '' });
+  useEffect(() => {
+    if (!spec) return;
+    const ac = new AbortController();
+    const t = setTimeout(() => fetchPreview(spec, ac.signal).then((preview) => setPv({ key: specKey, preview }), (e) => { if (!ac.signal.aborted) setPv({ key: specKey, error: e.message }); }), 400);
+    return () => { clearTimeout(t); ac.abort(); };
+  }, [specKey, reload]);
+  const current = pv.key === specKey ? pv : undefined;
+  const errors = current?.error ? [current.error] : current?.preview?.errors ?? [];
+  const warnings = [...(current?.preview?.warnings ?? []), ...(list.key === listKey && list.data?.warning ? [list.data.warning] : []), ...(model?.note ? [model.note] : [])];
+  const asked = what === 'text' ? (s.textMode === 'cards' ? !!s.types.length || !!spec?.prompt.trim() : !!spec?.prompt.trim()) : !!spec?.prompt.trim() || !!spec?.refs.some((r) => r.role !== 'off');
+
+  const [sending, setSending] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  // `/name` in the box: a skill, which writes the prompt first — it runs from a card of its own, not as these words
+  const skills = useSkills();
+  const call = invocationOf(d.template, (n) => !!findSkill(skills.list, n));
+  const called = call ? findSkill(skills.list, call.name) : undefined;
+  const ready = !!spec && !!current?.preview && !errors.length && asked && !sending && !called;
+  const go = async () => {
+    if (called) { void runFromBar(boardId, gen.get().d.template, sel); return; }
+    if (!ready || !spec || !gateway) return;
+    setSending(true);
+    try {
+      await generate(spec, s.count, gateway.label, boardId, placer());
+      setShowPreview(false);
+    } catch (e) { pl.toast(`not sent: ${e instanceof Error ? e.message : e}`); }
+    // a moment, so a double click does not buy it twice
+    setTimeout(() => setSending(false), 600);
+  };
+
+  const [more, setMore] = useState(false);
+  const cost = timesCost(current?.preview?.cost, s.count);
+  const price = cost && (cost.usd !== undefined || cost.credits !== undefined) ? fmtCost(cost) : '';
+  const numbers = refNumbersOf(x.refs);
+  const key = (e: React.KeyboardEvent) => e.stopPropagation();
+
+  return (
+    <div className="selbar gen gb" onKeyDownCapture={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); (e.target as HTMLElement).blur?.(); void go(); } }} onWheel={(e) => e.stopPropagation()}>
+      <div className="row gb-top">
+        <span className="gb-tabs" role="tablist">
+          {GEN_WHATS.map((w) => <button key={w} role="tab" aria-selected={what === w} className={what === w ? 'on' : ''} onClick={() => gen.set({ what: w })}>{TABS[w].icon} {TABS[w].label}</button>)}
+        </span>
+        <span className="gb-via">
+          <small className="dim">via</small>
+          <select value={gateway?.id ?? ''} disabled={!offered.length} onChange={(e) => gen.set({ gateway: { ...s.gateway, [what]: e.target.value as GatewayId } })}
+            title={[gateway ? (gateway.paid ? `${gateway.label} — calls cost money` : gateway.why ?? `${gateway.label} — free`) : 'no gateway', ...offered.filter((g) => !g.available).map((g) => `${g.label}: ${g.why}`)].join('\n')}>
+            {!gateway ? <option value="">{gateways ? '—' : 'loading…'}</option> : null}
+            {offered.map((g) => <option key={g.id} value={g.id} disabled={!g.available}>{g.label}{g.available ? (g.paid ? '' : ' — free') : ' — not set up'}</option>)}
+          </select>
+        </span>
+        <span className="gb-models">
+          <ModelPicker gateway={gateway?.id ?? ''} models={models} model={model} empty={list.error ? 'no models' : gateway ? 'loading…' : '—'} priced={!!gateway?.priced} prices={priced.prices} pending={priced.pending} want={want} onPick={(id) => gen.set({ model: { ...s.model, [listKey]: id } })} />
+          <button onClick={() => { refreshing.current = true; setReload((n) => n + 1); }} disabled={!gateway} title={list.data ? `fetch the models again (this list is from ${new Date(list.data.fetchedAt).toLocaleString()})` : 'fetch the models again'}><L.RefreshCw /></button>
+        </span>
+        <span className="grow" />
+        {balance ? <small className="gb-balance dim" title="what is left at the gateway">{balance}</small> : null}
+        <button onClick={showHistory} title="history: every generation, with its result, size and cost"><L.History /></button>
+        <button onClick={close} title="close"><L.X /></button>
+      </div>
+      {gwError ? <div className="gb-err"><L.TriangleAlert /> {gwError}</div> : null}
+      {list.key === listKey && list.error ? <div className="gb-err"><L.TriangleAlert /> {list.error}</div> : null}
+
+      {what === 'text' ? (
+        <div className="row">
+          <span className="gb-seg">
+            <button className={s.textMode === 'cards' ? 'on' : ''} onClick={() => gen.set({ textMode: 'cards' })} title="the model writes several cards">idea cards</button>
+            <button className={s.textMode === 'reply' ? 'on' : ''} onClick={() => gen.set({ textMode: 'reply' })} title="the prompt as it is; the reply becomes one card">one reply</button>
+          </span>
+          {s.textMode === 'cards' ? (
+            <>
+              {GEN_TYPES.map((t) => <button key={t.id} className={s.types.includes(t.id) ? 'on' : ''} onClick={() => gen.set({ types: s.types.includes(t.id) ? s.types.filter((q) => q !== t.id) : [...s.types, t.id] })} title={t.hint}>{t.label}</button>)}
+              <label className="chk" title="cards per type">× <select value={s.perType} onChange={(e) => gen.set({ perType: Number(e.target.value) })} onKeyDown={key}>{upTo(12).map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="gb-prompt">
+        <TextEditor key={d.v} place={place} value={d.template} tags={[]} rows={2} grow={false} placeholder={what === 'text' && s.textMode === 'cards' ? 'a direction — @card = the selected cards, @name = a named card' : `describe the ${what === 'video' ? 'clip' : what === 'image' ? 'picture' : 'text'} — @card = the selected cards, @name = a named card, paste images`} onChange={typed} onCommit={typed} />
+      </div>
+      <div className="row gb-mentions">
+        <button className="chip" onClick={() => insert('@card')} disabled={!focus.length} title={focus.length ? `@card stands for: ${focus.map((f) => cardLabel(f.card)).join(', ')}` : 'select cards on the board to use them as @card'}>@card{focus.length ? ` · ${focus.length === 1 ? cardLabel(focus[0].card).slice(0, 28) : `${focus.length} cards`}` : ' · nothing selected'}</button>
+        {handles.slice(0, 12).map((h) => { const pic = stillOf(h.card); return <button key={h.name} className="chip" onClick={() => insert(`@${h.name}`)} title={`insert @${h.name}${h.away ? ` — from ${h.away}` : ''}`}>{pic ? <img src={imageUrl(pic)} alt="" /> : null}@{h.name}{h.away ? <i> {h.away}</i> : null}</button>; })}
+        {!d.pristine && d.template !== follow ? <button className="chip" onClick={() => gen.write(follow, true)} title="back to following the selection"><L.RotateCcw /> reset</button> : null}
+        <span className="grow" />
+        <label className="chk" title={`name cards and their pictures by number: @name becomes ${refTag('image', 3, model?.tagStyle)}, and a card’s own @Image1 gets that picture’s number in this request`}><input type="checkbox" checked={s.reindex} onChange={(e) => gen.set({ reindex: e.target.checked })} /> reindex references</label>
+        {what !== 'text' ? <label className="chk" title={style ? `add the brief’s look & style to the prompt: ${style}` : 'write a look & style in the Director brief below'}><input type="checkbox" checked={s.style && !!style} disabled={!style} onChange={(e) => gen.set({ style: e.target.checked })} /> + look &amp; style</label> : null}
+      </div>
+
+      {x.refs.length ? (
+        <div className="gb-refs">
+          {x.refs.map((r) => {
+            const m = mediaOf(r.src);
+            const roles = rolesFor(model?.slots ?? [], m);
+            return (
+              <div key={r.src} className={r.role === 'off' ? 'off' : ''} title={`${r.src} — from ${r.from}`}>
+                {m === 'audio' ? <L.AudioLines /> : <Img src={imageUrl(r.src)} />}
+                <small>{refName(r, numbers, model?.tagStyle)} · {r.from}</small>
+                <select value={r.role} onChange={(e) => gen.draft({ roles: { ...d.roles, [r.src]: e.target.value as RefRole } })} title={roles.length ? 'what it is used as' : `this model takes no ${m}s`}>
+                  {[...roles, 'off' as const].map((o) => <option key={o} value={o}>{ROLE_LABEL[o]}</option>)}
+                </select>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {model ? <Params params={controls} values={values} set={(name, v) => gen.param(pkey, name, v)} open={more} onOpen={setMore} /> : null}
+      {children}
+
+      {called ? <div className="gb-warn"><L.WandSparkles /> /{called.name} {called.scope === 'builtin' ? 'asks the AI directly' : 'is a skill'}: running it puts these words on a card and writes the result beside it, with the model of the Text tab.</div> : null}
+      {asked && !called ? errors.map((e) => <div key={e} className="gb-err"><L.TriangleAlert /> {e}</div>) : null}
+      {called ? null : x.invalid.map((i) => <div key={i.why} className="gb-err gb-invalid"><L.Unlink /> {i.why}</div>)}
+      {called ? null : warnings.map((e) => <div key={e} className="gb-warn"><L.Info /> {e}</div>)}
+      {called ? (
+        <div className="row gb-foot">
+          <span className="grow" />
+          <button className="accent gb-go" onClick={() => void go()} title="Ctrl/⌘+Enter"><L.Play /> Run /{called.name}</button>
+        </div>
+      ) : <div className="row gb-foot">
+        {what !== 'text' && model ? <ShapeBox shape={current?.preview?.shape ?? shapeOf(params)} /> : null}
+        <label className="chk" title="how many requests (each its own card, each paid for)">× <select className="gb-count" value={s.count} onChange={(e) => gen.set({ count: Number(e.target.value) })} onKeyDown={key}>{upTo(8).map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
+        <span className="gb-cost" title={current?.preview?.cost?.note}>
+          {!asked || !spec ? '' : !current ? <span className="dim">checking…</span> : price ? <>cost <b>{price}</b></> : <span className="dim">{current.preview?.cost?.note ?? 'no price known'}</span>}
+          {gateway && !gateway.paid ? <span className="gb-free">{gateway.id === 'fake' ? 'pretend money' : 'free'}</span> : null}
+        </span>
+        <span className="grow" />
+        <button disabled={!current?.preview} onClick={() => setShowPreview(true)} title="the full request: the expanded prompt, references, parameters, size, price"><L.Eye /> Preview</button>
+        <button className="accent gb-go" disabled={!ready} onClick={() => void go()} title="Ctrl/⌘+Enter">
+          <L.Sparkles /> {sending ? 'sending…' : `Generate ${what === 'text' ? 'text' : what}${s.count > 1 ? ` ×${s.count}` : ''}`}{gateway?.paid && price ? ` · ${cost!.estimated ? '≈ ' : ''}${cost!.usd !== undefined ? `$${cost!.usd.toFixed(cost!.usd < 1 ? 3 : 2)}` : `${cost!.credits} cr`}` : ''}
+        </button>
+      </div>}
+      {showPreview && spec && current?.preview && gateway ? <PreviewDialog spec={spec} preview={current.preview} nowhere={x.invalid.map((i) => i.why)} count={s.count} gateway={gateway.label} busy={!ready} onGo={() => void go()} onClose={() => setShowPreview(false)} /> : null}
+    </div>
+  );
+};

@@ -3,7 +3,7 @@
 // tracks (several per row, back to back; move one to another row to stack).
 // Compositing is unchanged — focusing a group only filters what the timeline shows.
 import type { Draft } from 'immer';
-import { shiftKeys } from '../core/params';
+import { shiftLayerKeys } from '../core/effects';
 import { uid } from '../core/project';
 import { containerOf, type Container } from '../core/timeline';
 import type { Group, Layer, ParamMap, Project } from '../core/types';
@@ -90,8 +90,7 @@ export function shiftGroup(dp: Draft<Project>, id: string, dt: number, row?: num
     if (!g.layerIds.includes(l.id)) return;
     l.start = +(l.start + dt).toFixed(4);
     l.end = +(l.end + dt).toFixed(4);
-    (l as Layer).params = shiftKeys(l.params as ParamMap, dt) as any;
-    l.masks.forEach((m) => { m.params = shiftKeys(m.params as ParamMap, dt) as any; });
+    shiftLayerKeys(l as Layer, dt);
   });
 }
 

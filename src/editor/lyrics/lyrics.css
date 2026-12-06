@@ -126,13 +126,13 @@ code { background: var(--bg-3); padding: 0 4px; border-radius: 3px; font-size: 1
 .vt-layer { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
 .vt-bar { position: absolute; left: 0; right: 0; border-top: 1px solid #2a2f3d; font-size: 10px; padding: 1px 4px; display: flex; justify-content: space-between; color: var(--fg-dim); pointer-events: none; }
 .vt-bar b { color: #c7cdda; font-weight: 600; }
-.vt-block { --c: #5b8cff; position: absolute; left: 4px; right: 4px; border-radius: 4px; background: color-mix(in srgb, var(--c) 24%, #151821); border-left: 3px solid var(--c); cursor: grab; overflow: hidden; box-sizing: border-box; }
+.vt-block { --c: #5b8cff; position: absolute; left: 4px; right: 4px; border-radius: 4px; background: color-mix(in srgb, var(--c) 24%, #151821); border-left: 3px solid var(--c); cursor: grab; overflow: clip; overflow-clip-margin: 4px; box-sizing: border-box; }
 .vt-block.sel { box-shadow: 0 0 0 2px var(--c); background: color-mix(in srgb, var(--c) 34%, #151821); }
 .vt-block.linked { background-image: repeating-linear-gradient(135deg, transparent 0 8px, #ffffff08 8px 9px); }
 .vt-block .nm { font-size: 11px; font-weight: 700; padding: 2px 16px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; pointer-events: none; }
 .vt-block .bars { font-size: 10px; color: #c9cfdc99; padding: 0 6px; white-space: nowrap; pointer-events: none; }
 .vt-block .grip { position: absolute; top: 1px; right: 3px; font-size: 11px; color: #ffffff88; cursor: move; z-index: 2; }
-.vt-block .end { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; cursor: ns-resize; z-index: 2; }
+.vt-block .end { position: absolute; left: 0; right: 0; bottom: -4px; height: 8px; cursor: ns-resize; z-index: 2; }
 .vt-block .end:hover { background: color-mix(in srgb, var(--c) 70%, transparent); }
 .vt-block .div { position: absolute; left: 0; right: 0; height: 7px; margin-top: -3px; cursor: ns-resize; z-index: 1; }
 .vt-block .div::after { content: ''; position: absolute; left: 6px; right: 6px; top: 3px; border-top: 1px dashed color-mix(in srgb, var(--c) 55%, transparent); }
@@ -140,11 +140,15 @@ code { background: var(--bg-3); padding: 0 4px; border-radius: 3px; font-size: 1
 .vt-gap { position: absolute; left: 4px; right: 4px; background: repeating-linear-gradient(45deg, #ffffff06 0 6px, transparent 6px 12px); border: 1px dashed #2f3546; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 10px; color: #6b7590; pointer-events: none; }
 .vt-drop { position: absolute; left: 0; right: 0; height: 0; border-top: 3px solid var(--accent); margin-top: -1px; pointer-events: none; }
 .vt-basebpm { position: absolute; top: 2px; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--fg-dim); pointer-events: none; }
-.vt-tempo { position: absolute; left: 3px; right: 3px; background: #ffb03b26; border: 1px solid #ffb03b88; border-radius: 3px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--key); cursor: grab; overflow: hidden; }
+.vt-tempo { position: absolute; left: 3px; right: 3px; background: #ffb03b26; border: 1px solid #ffb03b88; border-radius: 3px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--key); cursor: grab; overflow: clip; overflow-clip-margin: 5px; }
 .vt-tempo.sel { box-shadow: 0 0 0 2px var(--key); }
-.vt-tempo .h, .vt-span .h { position: absolute; left: 0; right: 0; height: 5px; cursor: ns-resize; }
-.vt-tempo .h.top, .vt-span .h.top { top: 0; } .vt-tempo .h.bot, .vt-span .h.bot { bottom: 0; }
-.vt-span { position: absolute; left: 5px; right: 5px; border-radius: 4px; opacity: .82; cursor: grab; overflow: hidden; display: flex; align-items: flex-start; justify-content: center; }
+/* centred on the edge; .in: a neighbour touches it, so each keeps to its own side */
+.vt-tempo .h, .vt-span .h { position: absolute; left: 0; right: 0; height: 8px; cursor: ns-resize; }
+.vt-tempo .h.top { top: -5px; } .vt-tempo .h.bot { bottom: -5px; }
+.vt-span .h.top { top: -4px; } .vt-span .h.bot { bottom: -4px; }
+.vt-tempo .h.in, .vt-span .h.in { height: 5px; }
+.vt-tempo .h.top.in, .vt-span .h.top.in { top: 0; } .vt-tempo .h.bot.in, .vt-span .h.bot.in { bottom: 0; }
+.vt-span { position: absolute; left: 5px; right: 5px; border-radius: 4px; opacity: .82; cursor: grab; overflow: clip; overflow-clip-margin: 4px; display: flex; align-items: flex-start; justify-content: center; }
 .vt-span:hover { opacity: .95; }
 .vt-span.sel { opacity: 1; box-shadow: 0 0 0 2px #fff; }
 .vt-span span { font-size: 10px; font-weight: 600; color: #0b0d12; padding-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; pointer-events: none; }

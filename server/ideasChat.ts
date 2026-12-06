@@ -2,13 +2,15 @@
 // (Claude or OpenAI, resolveLLM falls back to whichever has a key). No tools: it brainstorms, the person decides what
 // becomes a card. The client sends the whole thread each turn (so switching provider mid-conversation just works),
 // plus what is pinned (cards as text, pictures as vision input) and optionally a digest of the board.
-//   POST /api/plan/ai/chat   {messages:[{role,text}], pinned:{cards:[{title?,text}], images:[path]}, board?:[…], provider?, model?}
+//   POST /api/plan/ai/chat   {messages:[{role,text}], pinned:{cards:[{title?,text}], images:[path]}, board?:[…], provider?, model?,
+//                             attach?:[{src,from}] (files the words refer to), skill?:{name,output,instructions,mayAsk}}
 //                            → NDJSON {t:'text'|'thinking',d} … {t:'done'} | {t:'error',msg} | {t:'stopped'}
 //   POST /api/plan/ai/stop
 //   GET|PUT /api/plan/ai/thread   the panel's two conversations (ideas / images) + pins, in <project>/_phantasma/plan-ai.json
 import fs from 'node:fs';
 import path from 'node:path';
 import type OpenAI from 'openai';
+import { chatSkillSystem, withManifest, type SkillSpec } from '../src/core/skills';
 import { getAnthropic, getOpenAI, resolveLLM } from './ai';
 import type { AiLog } from './aiLog';
 
@@ -18,6 +20,10 @@ interface ChatIn {
   messages: { role: 'user' | 'assistant'; text: string }[];
   pinned?: { cards?: { title?: string; text: string }[]; images?: string[] };
   board?: { title?: string; text: string }[];
+  /** pictures the words refer to, by the token they go by */
+  attach?: { src: string; from: string }[];
+  /** a skill is active: its instructions replace the brainstorming ones */
+  skill?: Pick<SkillSpec, 'name' | 'output' | 'instructions' | 'mayAsk'>;
   provider?: string;
   model?: string;
 }
@@ -34,16 +40,18 @@ export function ideasChatApi(project: string, ai: AiLog) {
   const file = path.join(project, '_phantasma', 'plan-ai.json');
   let turnAbort: AbortController | null = null;
 
-  /** pinned pictures: project-relative paths only, read from disk, a few at most */
-  const loadImages = (list: string[] | undefined) => {
-    const out: { mime: string; b64: string }[] = [];
-    for (const rel of (list ?? []).slice(0, 4)) {
-      const abs = path.resolve(project, rel.replace(/^\/+/, ''));
-      const mime = MIME[path.extname(abs).toLowerCase()];
-      if (!mime || !abs.startsWith(project + path.sep) || !fs.existsSync(abs) || fs.statSync(abs).size > MAX_IMG) continue;
-      out.push({ mime, b64: fs.readFileSync(abs).toString('base64') });
-    }
-    return out;
+  /** a picture to show the model: project-relative paths only, read from disk */
+  const loadImage = (rel: string) => {
+    const abs = path.resolve(project, String(rel).replace(/^\/+/, ''));
+    const mime = MIME[path.extname(abs).toLowerCase()];
+    if (!mime || !abs.startsWith(project + path.sep) || !fs.existsSync(abs) || fs.statSync(abs).size > MAX_IMG) return undefined;
+    return { mime, b64: fs.readFileSync(abs).toString('base64') };
+  };
+  /** the files the words refer to (named, so the model knows which is which), then pinned pictures: a few at most */
+  const loadImages = (attach: ChatIn['attach'], pinned: string[] | undefined) => {
+    const named = (Array.isArray(attach) ? attach : []).slice(0, 8).flatMap((a) => { const i = loadImage(a?.src); return i ? [{ ...i, from: String(a.from), src: a.src }] : []; });
+    const loose = (pinned ?? []).filter((p) => !named.some((n) => n.src === p)).slice(0, 4).flatMap((p) => { const i = loadImage(p); return i ? [{ ...i, from: 'a pinned picture', src: p }] : []; });
+    return { all: [...named, ...loose], named: named.length ? [...named, ...loose] : [] };
   };
 
   const context = (i: ChatIn) => {
@@ -61,9 +69,12 @@ export function ideasChatApi(project: string, ai: AiLog) {
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new Error('nothing to answer');
     const { provider, model } = resolveLLM(input.provider, input.model);
     const ctx = context(input);
-    const system = ctx ? `${SYSTEM}\n\n${ctx}` : SYSTEM;
-    const imgs = loadImages(input.pinned?.images);
-    const run = ai.start('plan-ideas', provider, model, system, msgs[msgs.length - 1].text);
+    const base = input.skill?.instructions ? chatSkillSystem(input.skill) : SYSTEM;
+    const system = ctx ? `${base}\n\n${ctx}` : base;
+    const { all: imgs, named } = loadImages(input.attach, input.pinned?.images);
+    const lastOne = msgs[msgs.length - 1];
+    msgs[msgs.length - 1] = { ...lastOne, text: withManifest(lastOne.text, named) };
+    const run = ai.start(input.skill ? `skill-${input.skill.name}` : 'plan-ideas', provider, model, system, msgs[msgs.length - 1].text);
     try {
       if (provider === 'openai') {
         const openai = getOpenAI();
@@ -91,7 +102,7 @@ export function ideasChatApi(project: string, ai: AiLog) {
       } else {
         const last = msgs.length - 1;
         const stream = getAnthropic().messages.stream({
-          model, max_tokens: 4096, system,
+          model, max_tokens: input.skill ? 12000 : 4096, system,
           messages: msgs.map((m, k) => (m.role === 'user' && k === last && imgs.length
             ? { role: 'user' as const, content: [...imgs.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mime as 'image/png', data: im.b64 } })), { type: 'text' as const, text: m.text }] }
             : { role: m.role, content: m.text })),

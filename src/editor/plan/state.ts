@@ -16,7 +16,7 @@ export interface PlanUI {
   ai: boolean;
   timeline: boolean;
   /** a card the canvas should scroll to / start editing */
-  focus: { id: string; edit?: boolean; n: number } | null;
+  focus: { id: string; edit?: boolean; /** zoom to it (a frame) */ fit?: boolean; n: number } | null;
   toast: string | null;
 }
 

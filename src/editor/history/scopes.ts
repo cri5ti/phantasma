@@ -126,7 +126,9 @@ function layerVerb(o: Layer, n: Layer): string {
   if (k.every((x) => x === 'fadeIn' || x === 'fadeOut')) return 'Fade';
   if (k.length === 1 && k[0] === 'enabled') return n.enabled ? 'Show' : 'Hide';
   if (k.length === 1 && k[0] === 'masks') return 'Mask';
+  if (k.length === 1 && k[0] === 'effects') return 'Effects on';
   if (k.length === 1 && k[0] === 'name') return 'Rename';
+  if (k.length === 1 && k[0] === 'tag') return 'Tag';
   return 'Edit';
 }
 
@@ -260,7 +262,8 @@ function cardsVerb(a: BoardItem[], b: BoardItem[]): string | null {
   const keys = new Set(ch.flatMap((c) => changedKeys(A.get(c.id)!, c)));
   if ([...keys].every((k) => k === 'x' || k === 'y')) return `Move ${n(ch.length)}`;
   if (keys.size === 1 && keys.has('slot')) return ch.every((c) => !c.slot) ? 'Unplace from the timeline' : 'Block on the timeline';
-  if (keys.size === 1 && keys.has('w')) return 'Resize card';
+  if ((keys.has('w') || keys.has('h')) && [...keys].every((k) => 'xywh'.includes(k))) return 'Resize card';
+  if (keys.size === 1 && keys.has('textSize')) return 'Text size';
   if (keys.size === 1 && keys.has('tags')) return `Tag ${n(ch.length)}`;
   if (keys.size === 1 && keys.has('text')) return 'Edit card';
   return `Edit ${n(ch.length)}`;
@@ -283,11 +286,12 @@ const storyScope: Scope = {
   describe: (a, b) => (a.storyboard && b.storyboard && a.storyboard.board !== b.storyboard.board ? cardsVerb(a.storyboard.board, b.storyboard.board) : null) ?? (a.storyboard?.brief !== b.storyboard?.brief ? 'Director brief' : 'Main board'),
 };
 const projectScope: Scope = {
-  id: 'project', label: 'Project', keys: ['name', 'width', 'height', 'fps', 'duration', 'background', 'audio', 'mediaFolders', 'bases'],
+  id: 'project', label: 'Project', keys: ['name', 'width', 'height', 'fps', 'duration', 'background', 'audio', 'mediaFolders', 'bases', 'tags'],
   describe: (a, b) => {
     const k = changedKeys(a, b);
     if (k.length === 1 && k[0] === 'duration') return 'Length';
     if (k.length === 1 && k[0] === 'mediaFolders') return 'Media folders';
+    if (k.length === 1 && k[0] === 'tags') return 'Tags';
     return 'Project settings';
   },
 };

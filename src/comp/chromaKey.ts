@@ -10,7 +10,6 @@
 import { parseColor, type ParamDef, type Values } from '../core/params';
 
 export const KEY_PARAMS: ParamDef[] = [
-  { key: 'kOn', label: 'Key out', type: 'bool', default: false, group: 'Key', static: true },
   { key: 'kColor', label: 'Screen colour', type: 'color', default: '#00d040', group: 'Key', static: true },
   { key: 'kTol', label: 'Tolerance', type: 'number', default: 0.45, min: 0, max: 1.5, step: 0.005, group: 'Key', hint: 'how far from the screen colour still counts as screen (0 = only that exact colour)' },
   { key: 'kSoft', label: 'Softness', type: 'number', default: 0.2, min: 0, max: 1, step: 0.005, group: 'Key', hint: 'colour range over which screen fades into subject (semi-transparent hair, motion blur)' },
@@ -32,8 +31,8 @@ export interface KeySpec {
   hole: number;
 }
 
-/** editor only: look at one clip's key — its raw footage (to pick the colour) or its matte */
-export interface KeyView { id: string; view: 'pick' | 'matte' }
+/** editor only: look at one green screen effect of a clip — what goes into it (to pick the colour) or its matte */
+export interface KeyView { id: string; fx: string; view: 'pick' | 'matte' }
 
 /** the same as the `out` shader's despill, for pixels coloured elsewhere (a morph layer's refined cut) */
 export function despill(r: number, g: number, b: number, s: KeySpec): [number, number, number] {
@@ -46,8 +45,8 @@ export function despill(r: number, g: number, b: number, s: KeySpec): [number, n
   return [down(r, Math.max(g, b)), g, b];
 }
 
-export function keySpec(v: Values): KeySpec | null {
-  if (v.kOn !== true) return null;
+/** the key's settings from the green screen effect's params */
+export function keySpec(v: Values): KeySpec {
   const n = (k: string, d: number) => (Number.isFinite(v[k]) ? (v[k] as number) : d);
   const [r, g, b] = parseColor(String(v.kColor ?? '#00d040'));
   return {

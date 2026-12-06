@@ -1,12 +1,27 @@
 // One card on a Plan board: title, text (#tags, [[mentions]]) and its images (first big, the rest as thumbnails), plus the
 // editor that turns a pasted or dropped image into an inline `![](ideas/…)`. Images live in the text, so every card can hold several.
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { cardImages, GROUP_W, imageUrl, isVideoSrc, inlineTags, plainText, segments, wOf } from '../../core/plan';
+import * as L from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { maskCode, mdBlocks, mdInline } from '../../core/cardMarkdown';
+import { generatedFiles, isRejected, noteMarks, unresolvedRefs } from '../../core/gen';
+import { cardLabel } from '../../core/lyricBoard';
+import { boardCards, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, stillOf, wOf } from '../../core/plan';
+import { namesOf, type Found, type Handle, type Names, type Place } from '../../core/planNames';
+import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, isBuiltin } from '../../core/skills';
 import type { BoardItem, MediaItem } from '../../core/types';
 import { mediaRef } from '../../core/storyboard';
 import { RefThumb } from '../stock';
-import { isImageFile, uploadImage } from './actions';
-import { pl } from './state';
+import { store, useStore } from '../store';
+import { copyCard, isImageFile, uploadImage } from './actions';
+import { pl, usePlan } from './state';
+import { BadRefChip } from './RenameRef';
+import { PendingBody } from './gen/PendingCard';
+import { VerdictBar } from './gen/VerdictBar';
+import { AskBody, SkillFooter } from './skills/CardParts';
+import { useCompletion, type AtOption } from './skills/complete';
+import { callsSkill, TextModelBar } from './skills/ModelBar';
+import { useSkills } from './skills/state';
 
 /** an image from ideas/ — the dev server only starts serving a just-created folder a moment after the first file lands, so retry a few times */
 type PicProps = React.ImgHTMLAttributes<HTMLImageElement> & { src: string };
@@ -61,15 +76,252 @@ const Pic: React.FC<React.ImgHTMLAttributes<HTMLImageElement> & { src: string }>
   return <img {...p} src={n ? `${src}${src.includes('?') ? '&' : '?'}r=${n}` : src} onError={(e) => { if (n < 4) setTimeout(() => setN(n + 1), 600 * (n + 1)); onError?.(e); }} />;
 };
 
-/** text with its images shown, #tags as chips (click filters the board) and [[mentions]] marked */
-export const RichText: React.FC<{ text: string; onLoad?: () => void; onImage?: (src: string) => void; hideImages?: boolean }> = ({ text, onLoad, onImage, hideImages }) => (
-  <div className="bc-text">
-    {segments(text).map((s, i) =>
-      s.t === 'text' ? <React.Fragment key={i}>{s.v}</React.Fragment>
-        : s.t === 'img' ? (hideImages ? null : <Img key={i} className="bc-img" src={imageUrl(s.src)} alt={s.alt} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => onImage?.(s.src)} />)
-          : s.t === 'tag' ? <span key={i} className={`bc-tag ${pl.get().tags.includes(s.v.toLowerCase()) ? 'on' : ''}`} onClick={(e) => { e.stopPropagation(); const t = s.v.toLowerCase(); const cur = pl.get().tags; pl.set({ tags: cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t] }); }}>#{s.v}</span>
-            : <span key={i} className="bc-ref">{s.v}</span>)}
-  </div>
+let namesCache: { main: unknown; plan: unknown; names: Names } | undefined;
+/** the project's named cards (title `@name`), recomputed when the boards change (once, for all that ask) */
+export function useNames(): Names {
+  const main = useStore((s) => s.project.storyboard?.board);
+  const plan = useStore((s) => s.project.plan);
+  return useMemo(() => {
+    if (!namesCache || namesCache.main !== main || namesCache.plan !== plan) namesCache = { main, plan, names: namesOf(store.state.project) };
+    return namesCache.names;
+  }, [main, plan]);
+}
+
+/** where the words inside are read from, for their `@names`; unset: the open board */
+export const NameScope = React.createContext<Place | null>(null);
+function usePlace(own?: Place): Place {
+  const around = React.useContext(NameScope);
+  const board = usePlan((s) => s.board);
+  return useMemo(() => own ?? around ?? { board }, [own, around, board]);
+}
+
+/** the names to offer after an `@` at `place`: the current page's first, then the others with their page */
+export function atOptions(names: Names, place: Place): AtOption[] {
+  return names.from(place).map((f) => { const h = f.hit ?? f.clash![0]; return { name: f.name, card: h.card, clash: !!f.clash, page: f.here ? undefined : names.pageName(h.board) }; });
+}
+export function useAtOptions(place: Place): AtOption[] {
+  const names = useNames();
+  return atOptions(names, place);
+}
+
+/** open the card a reference stands for */
+const goTo = (h: Handle) => { if (h.board !== pl.get().board) pl.open(h.board); pl.set({ focus: { id: h.card.id, n: Date.now() } }); };
+
+const swallow = (e: React.SyntheticEvent) => e.stopPropagation();
+
+/** `@name` in a card's words: highlighted, with a thumbnail of the card of that name. Hover for a bigger look, click the
+ *  thumbnail to see it full size. */
+const AtRef: React.FC<{ written: string; h: Handle; from?: string; onImage?: (src: string) => void; onLoad?: () => void }> = ({ written, h, from, onImage, onLoad }) => {
+  const pic = stillOf(h.card);
+  const { peek, rest, hide } = usePeek(pic);
+  return (
+    <span className="bc-at" onMouseEnter={rest} onMouseLeave={hide} title={pic || !from ? undefined : `on ${from}`}>
+      {pic ? <Pic className="bc-at-pic" src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} onMouseDown={swallow} onDoubleClick={swallow} onClick={(e) => { e.stopPropagation(); hide(); onImage?.(pic); }} /> : null}
+      @{written}
+      {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={from} /> : null}
+    </span>
+  );
+};
+
+/** hovering a reference with a picture for a moment: a bigger look */
+function usePeek(pic: string | undefined) {
+  const [peek, setPeek] = useState<DOMRect | null>(null);
+  const wait = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hide = () => { clearTimeout(wait.current); setPeek(null); };
+  const rest = (e: React.MouseEvent) => {
+    if (!pic || e.buttons) return; // not while something is being dragged
+    const el = e.currentTarget;
+    clearTimeout(wait.current);
+    wait.current = setTimeout(() => setPeek(el.getBoundingClientRect()), 150);
+  };
+  useEffect(() => () => clearTimeout(wait.current), []);
+  // a click, a key or a scroll of the board ends the look (the card may move from under the pointer)
+  useEffect(() => {
+    if (!peek) return;
+    const events = ['wheel', 'mousedown', 'keydown'] as const;
+    events.forEach((k) => window.addEventListener(k, hide, { capture: true, passive: true }));
+    return () => events.forEach((k) => window.removeEventListener(k, hide, { capture: true }));
+  }, [peek]);
+  return { peek, rest, hide };
+}
+
+/** one entry of a card's reference list */
+const RefChip: React.FC<{ f: Found; names: Names; onLoad?: () => void }> = ({ f, names, onLoad }) => {
+  const h = f.hit ?? f.clash![0];
+  const pic = f.hit ? stillOf(h.card) : undefined;
+  const page = f.here ? undefined : names.pageName(h.board);
+  const { peek, rest, hide } = usePeek(pic);
+  const turn = useRef(0);
+  return (
+    <button className={`bc-refchip ${f.clash ? 'amb' : ''}`} onMouseEnter={rest} onMouseLeave={hide} onMouseDown={swallow} onDoubleClick={swallow}
+      title={f.clash ? `${names.why(f)}\nclick to visit them in turn` : `@${f.name}${page ? ` — on ${page}` : ''}\nclick to go to the card`}
+      onClick={(e) => { e.stopPropagation(); hide(); goTo(f.clash ? f.clash[turn.current++ % f.clash.length] : h); }}>
+      {f.clash ? <L.TriangleAlert /> : pic ? <Pic src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} /> : <L.AtSign />}
+      <b>{f.name}</b>
+      {f.clash ? <i>×{f.clash.length}</i> : page ? <i>{page}</i> : null}
+      {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={page} /> : null}
+    </button>
+  );
+};
+
+/** in a request to a skill, `@card` and the song's built-ins stand for something */
+const skillWord = (name: string, calls: boolean) => calls && (isBuiltin(name) || name.toLowerCase() === 'card');
+
+/** the cards a card's words name, each once, listed at the top of the card; then the @words that stand for nothing */
+const RefList: React.FC<{ text: string; pics: string[]; place: Place; onLoad?: () => void }> = ({ text, pics, place, onLoad }) => {
+  const names = useNames();
+  const skills = useSkills();
+  if (!text.includes('@')) return null;
+  const refs = new Map<string, Found>();
+  for (const m of mentionSplit(maskCode(text), names.visible(place))) {
+    const f = m.t === 'at' ? names.find(m.v, place) : undefined;
+    if (f && f.hit?.card.id !== place.card) refs.set(f.name.toLowerCase(), f);
+  }
+  const calls = !!invocationOf(text, (n) => !!findSkill(skills.list, n));
+  const bad = new Map<string, string>();
+  for (const r of unresolvedRefs(text, pics, names, place)) {
+    const k = r.name.toLowerCase();
+    if (!bad.has(k) && !skillWord(r.name, calls)) bad.set(k, r.name);
+  }
+  return refs.size || bad.size ? (
+    <div className="bc-refs">
+      {[...refs.values()].map((f) => <RefChip key={f.name} f={f} names={names} onLoad={onLoad} />)}
+      {[...bad].map(([k, name]) => <BadRefChip key={`?${k}`} name={name} names={names} place={place} />)}
+    </div>
+  ) : null;
+};
+
+/** the bigger look at a referenced picture: drawn on the page itself, so the board's zoom doesn't shrink it, above or below
+ *  the reference, wherever there is more room */
+const RefPeek: React.FC<{ at: DOMRect; src: string; name: string; from?: string }> = ({ at, src, name, from }) => {
+  const above = at.top > window.innerHeight - at.bottom;
+  const room = (above ? at.top : window.innerHeight - at.bottom) - 45;
+  return createPortal(
+    <div className="bc-peek" style={{ left: Math.max(8, Math.min(at.left, window.innerWidth - 380)), ...(above ? { bottom: window.innerHeight - at.top + 8 } : { top: at.bottom + 8 }) }}>
+      <img src={src} alt="" style={{ maxHeight: Math.max(80, Math.min(360, room)) }} />
+      <b>@{name}{from ? <span className="dim"> · {from}</span> : null}</b>
+    </div>,
+    document.body,
+  );
+};
+
+const labelKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+/** what a `[[mention]]` can point at on a board; without it (outside a board) mentions are not checked */
+export const CardLabels = React.createContext<Set<string> | null>(null);
+export const labelsOf = (cards: BoardItem[]) => new Set(cards.map((c) => labelKey(cardLabel(c))));
+
+const NO_PICS: string[] = [];
+/** a card's text: the basic markdown (bold, lists, code), #tags as chips (click filters the board), @names and [[mentions]]
+ *  marked (in red when they point nowhere; `@Image1` is the card's own first picture) and, unless hidden, its images */
+export const RichText: React.FC<{ text: string; pics?: string[]; onLoad?: () => void; onImage?: (src: string) => void; hideImages?: boolean }> = ({ text, pics = NO_PICS, onLoad, onImage, hideImages }) => {
+  const names = useNames();
+  const place = usePlace();
+  const labels = React.useContext(CardLabels);
+  // `/name` where a skill is called. Not checked until the skills have been read; only a slash line makes them be read
+  const skills = useSkills();
+  const call = invocationOf(text, (n) => !!findSkill(skills.list, n));
+  const skill = call ? findSkill(skills.list, call.name) : undefined;
+  const own = (v: string) => noteMarks(v, pics, names.missing).map((m, k) => {
+    if (m.t === 'bad' && skillWord(m.v.slice(1), !!call)) return <span key={k} className="sk-word">{m.v}</span>;
+    if (m.t === 'bad') return <span key={k} className="bc-bad" title={m.why}>{m.v}</span>;
+    if (m.t === 'ok' && m.src) return <AtRef key={k} written={m.v.slice(1)} h={{ name: m.v.slice(1), board: '', frames: [], card: { id: '', kind: 'note', tags: [], x: 0, y: 0, image: m.src } }} onImage={onImage} onLoad={onLoad} />;
+    return <React.Fragment key={k}>{m.v}</React.Fragment>;
+  });
+  const named = (v: string) => mentionSplit(v, v.includes('@') ? names.visible(place) : []).map((m, j) => {
+    const f = m.t === 'at' ? names.find(m.v, place) : undefined;
+    return (
+      <React.Fragment key={j}>
+        {f?.hit ? <AtRef written={m.v} h={f.hit} from={f.here ? undefined : names.pageName(f.hit.board)} onImage={onImage} onLoad={onLoad} />
+          : f ? <span className="bc-amb" title={names.why(f)}>@{m.v}</span> : own(m.v)}
+      </React.Fragment>
+    );
+  });
+  /** the first run of the line that calls the skill carries its chip */
+  let called = false;
+  const slashed = (v: string) => {
+    const at = call && !called ? v.indexOf(call.token) : -1;
+    if (!call || at < 0 || v.slice(0, at).trim() || (!skill && !skills.loaded)) return named(v);
+    called = true;
+    return (
+      <>
+        {v.slice(0, at)}
+        {skill && !skill.error ? <span className="sk-call" title={skill.description}>{call.token}</span> : <span className="bc-bad" title={skill?.error ?? `there is no skill ${call.token}`}>{call.token}</span>}
+        {named(v.slice(at + call.token.length))}
+      </>
+    );
+  };
+  const runs = (v: string) => segments(v).map((s, i) =>
+    s.t === 'text' ? <React.Fragment key={i}>{slashed(s.v)}</React.Fragment>
+      : s.t === 'img' ? (hideImages ? null : <Img key={i} className="bc-img" src={imageUrl(s.src)} alt={s.alt} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => onImage?.(s.src)} />)
+        : s.t === 'tag' ? <span key={i} className={`bc-tag ${pl.get().tags.includes(s.v.toLowerCase()) ? 'on' : ''}`} onClick={(e) => { e.stopPropagation(); const t = s.v.toLowerCase(); const cur = pl.get().tags; pl.set({ tags: cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t] }); }}>#{s.v}</span>
+          : !labels || labels.has(labelKey(s.v)) ? <span key={i} className="bc-ref">{s.v}</span> : <span key={i} className="bc-bad" title={`no card on this board is called “${s.v}”`}>[[{s.v}]]</span>);
+  const inline = (v: string): React.ReactNode => mdInline(v).map((p, i) =>
+    p.t === 'bold' ? <b key={i}>{inline(p.v)}</b> : p.t === 'code' ? <code key={i} className="bc-ic">{p.v}</code> : <React.Fragment key={i}>{runs(p.v)}</React.Fragment>);
+  // a line that held only pictures that are shown elsewhere leaves no gap; blank lines at either end go too
+  const blocks = mdBlocks(text).filter((b) => !(hideImages && b.t === 'line' && b.v.trim() && segments(b.v).every((s) => s.t === 'img' || (s.t === 'text' && !s.v.trim()))));
+  const blank = (b: (typeof blocks)[number]) => b.t === 'line' && !b.v.trim();
+  while (blocks.length && blank(blocks[0])) blocks.shift();
+  while (blocks.length && blank(blocks[blocks.length - 1])) blocks.pop();
+  return (
+    <div className="bc-text">
+      {blocks.map((b, i) =>
+        b.t === 'code' ? <CodeBlock key={i} code={b.code} />
+          : b.t === 'li' ? <div key={i} className="bc-li" style={{ '--depth': b.depth } as React.CSSProperties}><span className="bc-mk">{b.marker}</span>{inline(b.v)}</div>
+            : <div key={i} className={blank(b) ? 'blank' : undefined}>{blank(b) ? <br /> : inline(b.v)}</div>)}
+    </div>
+  );
+};
+
+const CodeBlock: React.FC<{ code: string }> = ({ code }) => {
+  const [done, setDone] = useState(false);
+  const copy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try { await navigator.clipboard.writeText(code); setDone(true); setTimeout(() => setDone(false), 1200); }
+    catch (err: any) { pl.toast(`not copied: ${err?.message ?? err}`); }
+  };
+  return (
+    <div className="bc-code">
+      <pre>{code || ' '}</pre>
+      <button className="bc-copy" title="copy to the clipboard" onClick={copy} onDoubleClick={(e) => e.stopPropagation()}>{done ? <L.Check /> : <L.Copy />}</button>
+    </div>
+  );
+};
+
+// ---- a height set by hand -------------------------------------------------------------------------------------
+// A card with a set height scrolls its text, read or written.
+
+const textBox = (card: HTMLElement) => card.querySelector<HTMLElement>(':scope > .bc-fit, :scope > .bc-editing textarea');
+const lineHeight = (el: HTMLElement) => parseFloat(getComputedStyle(el).lineHeight) || 16;
+
+/** a press on the text's scrollbar is the scrollbar's: it neither drags the card nor opens the editor */
+const onScrollbar = (e: React.MouseEvent<HTMLElement>) => e.target === e.currentTarget && e.nativeEvent.offsetX >= e.currentTarget.clientWidth;
+const keepScrollbar = (e: React.MouseEvent<HTMLElement>) => { if (e.button === 0 && onScrollbar(e)) e.stopPropagation(); };
+
+/** how tall a card would be at `width` if its height followed the content, and the least height that still shows a line of text */
+export function naturalHeight(card: HTMLElement, width: number): { nat: number; min: number } {
+  const { width: w, height: h } = card.style;
+  const fixed = card.classList.contains('fixed-h');
+  const box = textBox(card);
+  const top = box?.scrollTop ?? 0;
+  const writing = box instanceof HTMLTextAreaElement;
+  card.classList.remove('fixed-h');
+  card.style.width = `${width}px`;
+  card.style.height = '';
+  if (writing) { box.style.height = '0'; box.style.height = `${box.scrollHeight}px`; } // the editor is as tall as its words
+  const nat = card.offsetHeight;
+  const min = box ? Math.min(nat, Math.ceil(nat - box.offsetHeight + lineHeight(writing ? box : box.firstElementChild as HTMLElement))) : nat;
+  card.style.width = w;
+  card.style.height = h;
+  card.classList.toggle('fixed-h', fixed);
+  if (box) box.scrollTop = top;
+  return { nat, min };
+}
+
+/** which sides a resize handle moves: -1 left / top, 1 right / bottom */
+export interface Edge { x: -1 | 0 | 1; y: -1 | 0 | 1 }
+const EDGES: Record<string, Edge> = { n: { x: 0, y: -1 }, s: { x: 0, y: 1 }, w: { x: -1, y: 0 }, e: { x: 1, y: 0 }, nw: { x: -1, y: -1 }, ne: { x: 1, y: -1 }, sw: { x: -1, y: 1 }, se: { x: 1, y: 1 } };
+export const Handles: React.FC<{ sides: string[]; title: string; onResize: (e: React.MouseEvent, edge: Edge) => void }> = ({ sides, title, onResize }) => (
+  <>{sides.map((s) => <div key={s} className={`bc-resize rz-${s}`} title={s === 'se' ? title : undefined} onMouseDown={(e) => onResize(e, EDGES[s])} />)}</>
 );
 
 /** Insert `md` at the caret of a textarea (keeps undo working in the box), padding it onto its own line. */
@@ -93,6 +345,8 @@ export function imageHandlers(onBusy?: (b: boolean) => void) {
   };
   return {
     onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const own = packFromHtml(e.clipboardData.getData('text/html'));
+      if (own) { e.preventDefault(); e.stopPropagation(); insertAtCaret(e.currentTarget, cardsAsText(own.cards)); return; } // a copied picture card: refer to its file, don't upload it again
       const files = [...e.clipboardData.files].filter((f) => isImageFile(f));
       if (!files.length) return; // plain text pastes as usual
       e.preventDefault();
@@ -109,7 +363,18 @@ export function imageHandlers(onBusy?: (b: boolean) => void) {
   };
 }
 
-/** a textarea that takes pasted images and suggests existing #tags while you type one */
+/** a popup under a text box. Inside a scrolling frame it would be cut off, so there it is drawn on the page itself */
+const Float: React.FC<{ anchor: React.RefObject<HTMLElement | null>; children: React.ReactNode }> = ({ anchor, children }) => {
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = anchor.current;
+    const r = el?.closest('.bf-view.scroll') ? el.getBoundingClientRect() : undefined;
+    setAt((o) => (!r ? null : o && o.left === r.left && o.top === r.bottom ? o : { left: r.left, top: r.bottom }));
+  });
+  return at ? createPortal(<div className="bc-float" style={at}>{children}</div>, document.body) : <>{children}</>;
+};
+
+/** a textarea that takes pasted images, suggests existing #tags while you type one, and pops up the named cards on `@` */
 export const TextEditor: React.FC<{
   value: string;
   tags: string[];
@@ -121,11 +386,26 @@ export const TextEditor: React.FC<{
   className?: string;
   /** size to the text, no scrollbar (the in-card editor) */
   grow?: boolean;
-}> = ({ value, tags, rows = 4, autoFocus, placeholder, onCommit, onChange, className, grow }) => {
+  /** the words are only words: no `/skill` can be called from this box */
+  noSkills?: boolean;
+  /** where its `@names` are read from (default: from the surrounding NameScope) */
+  place?: Place;
+}> = ({ value, tags, rows = 4, autoFocus, placeholder, onCommit, onChange, className, grow, noSkills, place: own }) => {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [partial, setPartial] = useState<string | null>(null);
+  /** what has been typed after an `@` at the caret (null: the popup is closed), and the highlighted row */
+  const [at, setAt] = useState<string | null>(null);
+  const [atRow, setAtRow] = useState(0);
+  const names = useNames();
+  const place = usePlace(own);
   const img = imageHandlers(setBusy);
+  const slash = useCompletion(ref);
+  const skills = useSkills();
+  const [words, setWords] = useState(value);
+  /** the words call a skill: `@lyrics` and its kind mean something in them */
+  const calls = !noSkills && !!invocationOf(words);
+  const modelBar = !noSkills && (slash.picking || callsSkill(words, skills.list));
   const fit = () => { const ta = ref.current; if (grow && ta) { ta.style.height = '0'; ta.style.height = `${ta.scrollHeight}px`; } };
   useLayoutEffect(fit, []);
   const sync = () => {
@@ -133,8 +413,31 @@ export const TextEditor: React.FC<{
     if (!ta) return;
     fit();
     onChange?.(ta.value);
-    const m = ta.value.slice(0, ta.selectionStart).match(/(?:^|[\s(\[,;])#([\p{L}\p{N}_/-]*)$/u);
+    if (!noSkills) slash.sync();
+    setWords(ta.value);
+    const before = ta.value.slice(0, ta.selectionStart);
+    const m = before.match(/(?:^|[\s(\[,;])#([\p{L}\p{N}_/-]*)$/u);
     setPartial(m ? m[1].toLowerCase() : null);
+    const a = before.match(/(?<![\p{L}\p{N}_@])@((?:[^\s@#\[\]][^@\n#\[\]]{0,39})?)$/u);
+    const next = a ? a[1] : null;
+    if (next !== at) setAtRow(0);
+    setAt(next);
+  };
+  const atHits = useMemo((): AtOption[] => {
+    if (at === null) return [];
+    const q = at.toLowerCase();
+    const built: AtOption[] = calls ? BUILTINS.filter((b) => !names.find(b, place)).map((b) => ({ name: b, card: { id: '', kind: 'note', tags: [], x: 0, y: 0, text: BUILTIN_HINT[b] } })) : [];
+    return [...atOptions(names, place), ...built].filter((h) => { const n = h.name.toLowerCase(); return n.startsWith(q) || (!/\s/.test(q) && n.includes(q)); }).slice(0, 10);
+  }, [at, names, place, calls]);
+  const atNone = at !== null && !/\s/.test(at) && !names.visible(place).length && !atHits.length;
+  const row = Math.min(atRow, atHits.length - 1);
+  const pickAt = (name: string) => {
+    const ta = ref.current;
+    if (!ta || at === null) return;
+    const end = ta.selectionStart;
+    ta.setRangeText(`@${name} `, end - at.length - 1, end, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    setAt(null);
   };
   const hits = partial === null ? [] : tags.filter((t) => t.startsWith(partial) && t !== partial).slice(0, 6);
   const pick = (t: string) => {
@@ -158,18 +461,74 @@ export const TextEditor: React.FC<{
         onInput={sync}
         onKeyUp={(e) => { if (!['Tab', 'Escape', 'Enter'].includes(e.key)) sync(); }}
         onClick={sync}
-        onBlur={(e) => { setPartial(null); onCommit(e.target.value); }}
+        onBlur={(e) => { setPartial(null); setAt(null); slash.close(); onCommit(e.target.value); }}
         onKeyDown={(e) => {
           e.stopPropagation();
-          if (e.key === 'Tab' && hits.length) { e.preventDefault(); pick(hits[0]); }
+          if (slash.onKeyDown(e)) return;
+          if (atHits.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setAtRow((row + (e.key === 'ArrowDown' ? 1 : atHits.length - 1)) % atHits.length); }
+          else if (atHits.length && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing))) { e.preventDefault(); pickAt(atHits[row].name); }
+          else if (e.key === 'Escape' && (atHits.length || atNone)) { e.preventDefault(); setAt(null); }
+          else if (e.key === 'Tab' && hits.length) { e.preventDefault(); pick(hits[0]); }
           else if (e.key === 'Escape') { e.preventDefault(); (e.target as HTMLElement).blur(); }
-          else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); (e.target as HTMLElement).blur(); }
+          else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            const ta = e.target as HTMLTextAreaElement;
+            const inCode = (ta.value.slice(0, ta.selectionStart).match(/^[ \t]*```/gm)?.length ?? 0) % 2 === 1;
+            if (inCode && !e.ctrlKey && !e.metaKey) return; // typing a code block: Enter is a new line
+            e.preventDefault(); ta.blur();
+          }
         }}
         {...img}
       />
+      {modelBar ? <TextModelBar /> : null}
+      {atHits.length || atNone ? (
+        <Float anchor={ref}><div className="bc-pop" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}>
+          {atHits.map((h, i) => {
+            const pic = h.card && !h.clash ? stillOf(h.card) : undefined;
+            return (
+              <div key={h.name} className={`bc-pop-it ${i === row ? 'on' : ''}`} onMouseEnter={() => setAtRow(i)} onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); pickAt(h.name); }}>
+                {pic ? <Pic src={imageUrl(pic)} alt="" draggable={false} /> : h.clash ? <L.TriangleAlert className="amb" /> : <L.StickyNote />}
+                <b>@{h.name}</b>
+                <i>{h.clash ? 'several cards have this name' : plainText(h.card?.text).replace(/\s+/g, ' ').slice(0, 28)}</i>
+                {h.page ? <small title={`on the page “${h.page}”`}><L.FileText />{h.page}</small> : null}
+              </div>
+            );
+          })}
+          {atNone ? <div className="bc-pop-none">no named cards to see from here — give a card a title like <b>@maya</b></div> : null}
+        </div></Float>
+      ) : null}
+      {slash.popup ? <Float anchor={ref}>{slash.popup}</Float> : null}
       {busy ? <div className="bc-busy"><span className="spin" /> saving image…</div> : null}
       {hits.length ? <div className="bc-suggest">{hits.map((t) => <span key={t} className="chip" onMouseDown={(e) => { e.preventDefault(); pick(t); }}>#{t}</span>)}<i className="dim">Tab</i></div> : null}
     </div>
+  );
+};
+
+/** the title of the card being edited. A title like `@maya` names the card, so others can refer to it. */
+const TitleField: React.FC<{ title?: string; autoFocus?: boolean; onCommit: (v: string) => void }> = ({ title, autoFocus, onCommit }) => (
+  <input className="bc-title-in" autoFocus={autoFocus} defaultValue={title ?? ''} placeholder="title — or @name, to refer to it" spellCheck={false}
+    onDoubleClick={swallow}
+    onBlur={(e) => { const v = e.target.value.trim(); if (v !== (title ?? '')) onCommit(v); }}
+    onKeyDown={(e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); const text = e.currentTarget.parentElement?.querySelector('textarea'); if (text) text.focus(); else e.currentTarget.blur(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.currentTarget.blur(); }
+    }} />
+);
+
+/** the little button in a card's corner, there on hover: the card onto the clipboard, as Ctrl+C would put it there */
+const CopyCard: React.FC<{ b: BoardItem; at?: { board: string; id: string }; current?: string }> = ({ b, at, current }) => {
+  const [done, setDone] = useState(false);
+  const copy = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const source = (at && boardCards(store.state.project, at.board).find((x) => x.id === at.id)) || b; // a reference copies the card it shows
+    copyCard(source, at?.board, current).catch((err) => pl.toast(`not copied: ${err?.message ?? err}`));
+    setDone(true);
+    setTimeout(() => setDone(false), 1200);
+  };
+  return (
+    <button className="bc-card-copy" title="copy to clipboard" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onDoubleClick={swallow} onClick={copy}>
+      {done ? <L.Check /> : <L.Copy />}
+    </button>
   );
 };
 
@@ -187,7 +546,7 @@ export interface CardProps {
   onDown: (e: React.MouseEvent) => void;
   onEdit: (on: boolean) => void;
   onPatch: (fn: (x: BoardItem) => void) => void;
-  onResize: (e: React.MouseEvent) => void;
+  onResize: (e: React.MouseEvent, edge: Edge) => void;
   onContext: (e: React.MouseEvent) => void;
   /** right-click on one of the card's pictures */
   onImageMenu: (e: React.MouseEvent, src: string) => void;
@@ -195,13 +554,19 @@ export interface CardProps {
   onImage: (src: string) => void;
   /** edits that belong to this node itself rather than the card it shows (a reference's own resting video frame) */
   onPatchOwn?: (fn: (x: BoardItem) => void) => void;
+  /** a nested page: how many cards are on it, and a way to open it (the counter on the card) */
+  page?: { count: number; open: () => void };
+  /** the top card of a page, shown where the page starts: it can be edited, not moved, selected or resized here */
+  header?: boolean;
+  /** where the shown card lives, to accept / reject what was generated on it (unset: no buttons) */
+  judge?: { board: string; id: string };
 }
 
 /** ask a card to show one of its pictures (after "make main") */
 export const showImage = (id: string, src: string) => window.dispatchEvent(new CustomEvent('mv-card-pick', { detail: { id, src } }));
 
 /** A card is a title (optional), text and pictures: the first picture big, the rest as thumbnails to switch between. A card with nothing but pictures is just the picture. Everything else is in the right-click menu. */
-export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn }) => {
+export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge }) => {
   const thumb = media?.thumb ? '/' + media.thumb.split('/').map(encodeURIComponent).join('/') : null;
   const imgs = cardImages(b);
   const [pickSrc, setPickSrc] = useState<string | undefined>();
@@ -215,16 +580,26 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
   const wasSel = useRef(false);
   const extraTags = b.tags.filter((t) => !inlineTags(b.text).includes(t.toLowerCase()) && !inlineTags(b.title).includes(t.toLowerCase()));
   const words = plainText(b.text);
-  const imageOnly = !editing && !!cur && !words && !extraTags.length && !b.stock && !thumb;
+  const imageOnly = !editing && !!cur && !words && !extraTags.length && !b.stock && !thumb && !b.title && !page;
+  const asking = !b.gen && !!cardAsk(b);
+  const waiting = !!b.gen || asking;
+  const made = judge ? generatedFiles(b) : [];
+  const textual = showsText(b);
+  const fixed = textual && typeof b.h === 'number' && b.h > 0;
+  const open = usePlan((s) => s.board);
+  const place = useMemo((): Place => ({ board: judge?.board ?? open, card: judge?.id ?? b.id }), [judge?.board, judge?.id, open, b.id]);
   return (
+    <NameScope.Provider value={place}>
     <div
       data-id={b.id}
-      className={`bcard ${b.kind === 'stock' || b.kind === 'media' ? `k-${b.kind}` : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''}`}
-      style={{ left: inGroup ? undefined : b.x, top: inGroup ? undefined : b.y, width: wOf(b), borderTopColor: b.color }}
+      data-pic={cur}
+      className={`bcard ${b.kind === 'stock' || b.kind === 'media' ? `k-${b.kind}` : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : ''}`}
+      style={{ left: inGroup ? undefined : b.x, top: inGroup ? undefined : b.y, width: wOf(b), height: fixed ? b.h : undefined, borderTopColor: b.color, '--bc-fs': typeof b.textSize === 'number' ? `${b.textSize}px` : undefined } as React.CSSProperties}
       onMouseDown={(e) => { wasSel.current = selected; onDown(e); }}
       onContextMenu={onContext}
-      onDoubleClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('img, .bc-tag')) onEdit(true); }}
+      onDoubleClick={(e) => { e.stopPropagation(); if (!waiting && !(e.target as HTMLElement).closest('img, button, .bc-tag')) onEdit(true); }}
     >
+      {b.text && b.kind !== 'media' ? <RefList text={b.text} pics={imgs} place={place} onLoad={onLoad} /> : null}
       {cur ? <Img at={b.frames?.[cur]} onAt={(f) => (onPatchOwn ?? onPatch)((x) => { (x.frames ??= {})[cur] = f; })} className="bc-img main" src={imageUrl(cur)} alt={b.title ?? ''} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => { if (wasSel.current) onImage(cur); }} onContextMenu={(e) => onImageMenu(e, cur)} /> : null}
       {imgs.length > 1 ? (
         <div className="bc-thumbs">
@@ -233,19 +608,31 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
       ) : null}
       {b.stock ? <RefThumb r={b.stock} draggable={false} /> : null}
       {thumb ? <div className="thumb"><img src={thumb} /><span>{media!.id}</span></div> : null}
+      {b.title && !editing ? <div className={`bc-title ${handleOf(b.title) ? 'named' : ''}`}>{b.title}</div> : null}
       {editing ? (
-        <>
-          <TextEditor value={b.text ?? ''} tags={allTags} autoFocus grow rows={1} placeholder="write — #tags, paste images" onCommit={(v) => { onPatch((x) => { x.text = v; }); onEdit(false); }} />
-        </>
+        // the edit ends when the focus leaves both fields. A picture has no words to edit (its text is only the file), just a title.
+        <div className="bc-editing" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onEdit(false); }}>
+          <TitleField title={b.title} autoFocus={pictureOnly(b)} onCommit={(v) => onPatch((x) => { x.title = v || undefined; })} />
+          {pictureOnly(b) ? null : <TextEditor value={b.text ?? ''} tags={allTags} autoFocus grow rows={1} placeholder="write — #tags, @names, paste images" onCommit={(v) => onPatch((x) => { x.text = v; })} />}
+        </div>
       ) : (
         <>
-          {(words || inlineTags(b.text).length) && b.kind !== 'media' ? <RichText text={b.text!} onLoad={onLoad} hideImages /> : null}
+          {(words || inlineTags(b.text).length) && b.kind !== 'media' ? <div className="bc-fit" onMouseDown={keepScrollbar} onDoubleClick={(e) => { if (onScrollbar(e)) e.stopPropagation(); }}><RichText text={b.text!} pics={imgs} onLoad={onLoad} onImage={onImage} hideImages /></div> : null}
           {extraTags.length ? <div className="bc-tags-row">{extraTags.map((t) => <span key={t} className="bc-tag" onClick={(e) => { e.stopPropagation(); const f = pl.get().tags; pl.set({ tags: f.includes(t) ? f.filter((x) => x !== t) : [...f, t] }); }}>#{t}</span>)}</div> : null}
-          {!b.text && !imgs.length && !b.stock && !thumb && b.kind !== 'media' ? <div className="bc-text dim">double-click to write…</div> : null}
+          {b.gen ? <PendingBody b={b} /> : asking ? (judge ? <AskBody b={b} at={judge} /> : <div className="bc-text dim">waiting for answers…</div>) : !b.text && !b.title && !imgs.length && !b.stock && !thumb && b.kind !== 'media' ? <div className="bc-text dim">double-click to write…</div> : null}
         </>
       )}
-      <div className="bc-resize" title="drag to resize" onMouseDown={onResize} />
+      {made.length && !editing ? <VerdictBar b={b} at={judge!} files={made} /> : null}
+      {judge && !editing ? <SkillFooter b={b} at={judge} /> : null}
+      {page ? (
+        <button className="pg-badge" title={`open this page — ${page.count} card${page.count === 1 ? '' : 's'} on it`} onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); page.open(); }}>
+          <L.Layers /> {page.count}
+        </button>
+      ) : null}
+      {editing ? null : <CopyCard b={b} at={judge} current={cur} />}
+      {header ? null : <Handles sides={Object.keys(EDGES)} title={textual ? 'drag any edge to resize; taller than the text = automatic height' : 'drag any edge to resize'} onResize={onResize} />}
     </div>
+    </NameScope.Provider>
   );
 };
 
@@ -268,7 +655,7 @@ export const GroupView: React.FC<{
   onDown: (e: React.MouseEvent) => void;
   onEdit: (on: boolean) => void;
   onPatch: (fn: (x: BoardItem) => void) => void;
-  onResize: (e: React.MouseEvent) => void;
+  onResize: (e: React.MouseEvent, edge: Edge) => void;
   onContext: (e: React.MouseEvent) => void;
   /** the mosaic moved cards around (so link lines and hit boxes can be re-measured) */
   onLayout?: () => void;
@@ -333,7 +720,7 @@ export const GroupView: React.FC<{
       ) : b.title ? <div className="bg-label">{b.title}</div> : null}
       <div className="bg-body" ref={body}>{children}</div>
       {!React.Children.count(children) ? <div className="bg-empty dim">empty — drag cards in</div> : null}
-      {layout === 'wrap' ? <div className="bc-resize" title="drag to change the width" onMouseDown={onResize} /> : null}
+      {layout === 'wrap' ? <Handles sides={['w', 'e', 'se']} title="drag to change the width" onResize={onResize} /> : null}
     </div>
   );
 };

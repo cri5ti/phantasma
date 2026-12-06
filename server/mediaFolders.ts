@@ -51,3 +51,43 @@ export function projectFolders(project: string): { dir: string; files: number }[
       return { dir: e.name, files: n };
     });
 }
+
+/** where accepted generations go, inside the first media folder */
+export const ACCEPTED_DIR = 'generated';
+
+const slug = (x: string) => x.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60).toLowerCase();
+
+const sameFile = (a: string, b: string) => {
+  const x = fs.statSync(a), y = fs.statSync(b);
+  return (x.ino === y.ino && x.dev === y.dev) || (x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b)));
+};
+
+/**
+ * Make a project file (a generated picture / clip in ideas/) footage: it appears in <media folder>/generated/ as a hard
+ * link (a copy where the disk can't), so the card, undo and the generation history keep their path. A file that already
+ * is footage, or was accepted before, is returned as it is. Returns the footage's project-relative path.
+ */
+export function acceptIntoFootage(project: string, src: string): string {
+  const rel = cleanRel(src);
+  if (!rel || rel.split('/').some((x) => !x || x.startsWith('.'))) throw new Error(`not a project file: ${src}`);
+  const from = path.join(project, rel);
+  if (!fs.existsSync(from) || !fs.statSync(from).isFile()) throw new Error(`${rel} is gone`);
+  const ext = path.extname(rel);
+  if (!MEDIA_EXT.has(ext.toLowerCase())) throw new Error(`${ext || rel} files can't be footage`);
+  if (mediaOnDisk(project).includes(rel)) return rel;
+  const root = mediaFolders(project).folders.find((f) => { const a = path.join(project, f); return !fs.existsSync(a) || fs.statSync(a).isDirectory(); });
+  if (!root) throw new Error('the project has no media folder to put it in (Media ▸ folders)');
+  const dir = root.split('/').pop() === ACCEPTED_DIR ? root : `${root}/${ACCEPTED_DIR}`;
+  fs.mkdirSync(path.join(project, dir), { recursive: true });
+  // footage ids come from file names: a name another footage already has would shuffle the ids at the next scan
+  const taken = new Set((readJson(path.join(project, '_phantasma', 'media.json'))?.media ?? []).map((m: any) => m.id));
+  const stem = path.basename(rel, ext);
+  for (let i = 1; ; i++) {
+    const to = `${dir}/${stem}${i > 1 ? `-${i}` : ''}${ext}`;
+    const abs = path.join(project, to);
+    if (fs.existsSync(abs)) { if (sameFile(from, abs)) return to; continue; }
+    if (taken.has(slug(path.basename(to)))) continue;
+    try { fs.linkSync(from, abs); } catch { fs.copyFileSync(from, abs); }
+    return to;
+  }
+}

@@ -1,5 +1,7 @@
-// Background jobs (server/jobs.ts): flow interpolation, picture analysis, renders, media scans — one list, followed here.
+// What the Jobs panel lists, followed here: generations (server/generateApi.ts: running, and ended but not dismissed)
+// and the other background jobs (server/jobs.ts: flow interpolation, picture analysis, renders, media scans).
 // Polls fast while something runs, slowly otherwise (jobs started by another tab / script show up too).
+import { isGenActive, isUnread, type GenRow } from '../core/gen';
 import { reloadMedia } from './storyActions';
 import { store } from './store';
 
@@ -10,26 +12,36 @@ export interface JobView {
   error?: string; log: string[]; meta: Record<string, any>; cancellable: boolean; lane: string;
 }
 export const jobActive = (j: JobView) => j.state === 'queued' || j.state === 'running';
+/** the other jobs the panel lists: a picture the local model makes for a generation shows as that generation */
+export const otherJobs = (list: JobView[]) => list.filter((j) => !j.meta.gen && j.kind !== 'generate');
 
-let timer: ReturnType<typeof setTimeout> | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
 let started = false;
+/** counts the looks: an answer older than the last one (or than a change made here) is dropped */
+let look = 0;
+
+async function list<T>(path: string): Promise<T[] | null> {
+  try { const j = await (await fetch(path)).json(); return Array.isArray(j.jobs) ? j.jobs : null; } catch { return null; /* server restarting */ }
+}
 
 async function poll() {
-  timer = null;
-  let list: JobView[] | null = null;
-  try { list = (await (await fetch('/api/jobs')).json()).jobs ?? []; } catch { /* server restarting */ }
-  if (list) {
+  clearTimeout(timer);
+  const mine = ++look;
+  const [jobs, gens] = await Promise.all([list<JobView>('/api/jobs'), list<GenRow>('/api/generate/inbox')]);
+  if (mine !== look) return;
+  if (jobs) {
     const before = store.state.jobs;
-    store.set({ jobs: list });
+    store.set({ jobs });
     // a flow job finished since the last look: the media item now has its flow copy
-    if (list.some((j) => j.kind === 'flow' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done')) void reloadMedia();
+    if (jobs.some((j) => j.kind === 'flow' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done')) void reloadMedia();
   }
-  timer = setTimeout(poll, list?.some(jobActive) ? 700 : 6000);
+  if (gens && JSON.stringify(gens) !== JSON.stringify(store.state.gens)) store.set({ gens });
+  clearTimeout(timer);
+  timer = setTimeout(poll, jobs?.some(jobActive) || store.state.gens.some(isGenActive) ? 700 : 6000);
 }
 
 /** look now (after starting something) and keep looking */
 export function kickJobs() {
-  if (timer) clearTimeout(timer);
   void poll();
 }
 export function startJobsWatch() {
@@ -40,11 +52,37 @@ export function startJobsWatch() {
   kickJobs();
 }
 
+const post = (path: string, body: unknown) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => { /* server restarting */ });
+
 export async function cancelJob(id: number) {
-  await fetch('/api/jobs/cancel', { method: 'POST', body: JSON.stringify({ id }) });
+  await post('/api/jobs/cancel', { id });
   kickJobs();
 }
 export async function dismissJob(id?: number) {
-  await fetch('/api/jobs/dismiss', { method: 'POST', body: JSON.stringify({ id }) });
+  await post('/api/jobs/dismiss', { id });
   kickJobs();
+}
+
+// ---- generations in the panel ------------------------------------------------------------------------------------
+
+/** show a change at once, then tell the server */
+function changeGens(gens: GenRow[], path: string, body: unknown) {
+  look++;
+  store.set({ gens });
+  void post(path, body).finally(kickJobs);
+}
+
+/** take ended generations out of the panel (without ids: all of them); the history keeps them */
+export function dismissGen(ids?: string[]) {
+  changeGens(store.state.gens.filter((g) => isGenActive(g) || (!!ids && !ids.includes(g.id))), '/api/generate/dismiss', { ids });
+}
+/** no longer news */
+export function seenGen(ids: string[]) {
+  if (!store.state.gens.some((g) => ids.includes(g.id) && isUnread(g))) return;
+  changeGens(store.state.gens.map((g) => (ids.includes(g.id) && isUnread(g) ? { ...g, notice: 'seen' as const } : g)), '/api/generate/seen', { ids });
+}
+/** a result file was opened (the viewer showed the picture, or played the clip): its generation leaves the panel */
+export function viewedResult(path: string) {
+  // asked of the server: the list here can be a moment behind
+  if (store.state.gens.length) void post('/api/generate/viewed', { path }).finally(kickJobs);
 }

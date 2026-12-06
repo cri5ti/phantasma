@@ -4,19 +4,29 @@
 // stay in the conversation for follow-ups. State and chat logic: ai.ts.
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { boardCards, imageUrl } from '../../core/plan';
+import { mdBlocks } from '../../core/cardMarkdown';
+import { promptPlace } from '../../core/gen';
+import { boardCards, isBox, imageUrl } from '../../core/plan';
+import { findSkill, invocationOf, openInputs } from '../../core/skills';
+import type { SkillAnswer, SkillQuestion } from '../../core/types';
 import { useLLM } from '../usePersist';
 import { store, useStore } from '../store';
 import { genInfo, imageSize, pinImageCard, pinTextCards, uploadImage, isImageFile, type GenInfo } from './actions';
-import { STEP_CHOICES, clearPins, pinFirst, randomSeed, setOpts, deleteMsg, redoIdeas, redoImages, stopImages, userBefore, stopSlot, loadAI, newThread, pin, pinnedPictures, pinSelection, resolvePins, sendIdeas, sendImages, setBoardCtx, setTab, stopIdeas, togglePin, unpin, useAI, type Msg, type Tab } from './ai';
+import { STEP_CHOICES, aiNow, clearPins, dropSkill, pinFirst, randomSeed, setOpts, deleteMsg, redoIdeas, redoImages, stopImages, userBefore, stopSlot, loadAI, newThread, pin, pinnedPictures, pinSelection, resolvePins, sendIdeas, sendImages, setBoardCtx, setTab, stopIdeas, togglePin, unpin, useAI, type Msg, type Tab } from './ai';
+import { useAtOptions } from './Card';
 import { Lightbox } from './Lightbox';
+import { AskForm } from './skills/AskForm';
+import { useCompletion } from './skills/complete';
+import { callsSkill, ModelBar } from './skills/ModelBar';
+import { openSkills, refreshSkills, useSkills } from './skills/state';
 import { pl, usePlan } from './state';
 
 type Provider = 'claude' | 'openai';
 const clean = (s: string) => s.replace(/\*\*|__|`/g, '').trim();
-const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/;
-/** an answer as blocks: bullets are separate ideas (each draggable, each one click from a card) */
-const blocks = (t: string) => t.split('\n').map((l) => { const m = BULLET.exec(l); return { bullet: !!m, text: clean(m ? m[1] : l) }; }).filter((b) => b.text);
+interface Part { bullet: boolean; text: string; /** a fenced block: a prompt, kept to the letter */ code?: boolean }
+/** an answer as blocks: bullets are separate ideas (each draggable, each one click from a card), fenced blocks are prompts */
+const blocks = (t: string): Part[] => mdBlocks(t).map((b): Part => (b.t === 'code' ? { bullet: false, code: true, text: b.code.trim() } : { bullet: b.t === 'li', text: clean(b.v) })).filter((b) => b.text);
+const NUMBERED = /@(image|video|audio)_?[1-9]/i;
 
 const dragText = (e: React.DragEvent, text: string) => { e.dataTransfer.setData('text/plain', text); e.dataTransfer.setData('application/x-mv-ai-text', text); e.dataTransfer.effectAllowed = 'copy'; };
 const dragImage = (e: React.DragEvent, src: string) => { e.dataTransfer.setData('application/x-mv-chat-image', JSON.stringify({ src })); e.dataTransfer.effectAllowed = 'copy'; };
@@ -25,6 +35,7 @@ export const AIPanel: React.FC = () => {
   const tab = useAI((s) => s.tab);
   const list = useAI((s) => s[s.tab]);
   const pins = useAI((s) => s.pins);
+  const skill = useAI((s) => s.skill);
   const boardCtx = useAI((s) => s.board);
   const opts = useAI((s) => s.opts);
   const [menu, setMenu] = useState(false);
@@ -45,6 +56,11 @@ export const AIPanel: React.FC = () => {
   const [refDims, setRefDims] = useState<{ w: number; h: number } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inRef = useRef<HTMLTextAreaElement>(null);
+  const complete = useCompletion(inRef, { at: useAtOptions(promptPlace(project, board, sel)) });
+  const skills = useSkills();
+  const builtIn = !!skill && findSkill(skills.list, skill)?.scope === 'builtin';
+  /** a skill's own questions, to answer before the message goes */
+  const [asking, setAsking] = useState<{ text: string; skill: string; questions: SkillQuestion[] } | null>(null);
   // every picture of this conversation, oldest first: what the viewer's arrow keys step through
   const allPics = list.flatMap((m) => m.images ?? []);
   const isBusy = list.some((m) => m.pending);
@@ -64,19 +80,34 @@ export const AIPanel: React.FC = () => {
   const ref0 = pics[0];
   useEffect(() => { setRefDims(null); if (ref0) void imageSize(ref0).then(setRefDims); }, [ref0]);
   const sz = info?.sizes.find((s) => s.id === size) ?? info?.sizes.find((q) => q.id === '16:9') ?? { w: 1024, h: 576, id: '16:9', label: '' };
-  const selCount = boardCards(project, board).filter((c) => sel.includes(c.id) && c.kind !== 'group' && c.kind !== 'ref').length;
+  const selCount = boardCards(project, board).filter((c) => sel.includes(c.id) && !isBox(c) && c.kind !== 'ref').length;
   const imagesOff = tab === 'images' && info && !info.ready;
 
-  const go = () => {
+  const llmChoice = { provider, model: llm.model && svc?.[provider]?.models?.includes(llm.model) ? llm.model : undefined };
+  /** while a `/command` is in the box: the model it goes to */
+  const modelBar = tab === 'ideas' && (complete.picking || callsSkill(text, skills.list));
+  const send = (t: string, o?: { answers?: SkillAnswer[]; decided?: boolean }) => {
+    setText(''); setEditing(null); complete.close();
+    void sendIdeas(t, llmChoice, o).then((sent) => { if (!sent) setText((now) => now || t); });
+  };
+  const go = async () => {
     const t = text;
     if (!t.trim()) return;
-    setText('');
-    if (editing) setEditing(null);
-    if (tab === 'ideas') void sendIdeas(t, { provider, model: llm.model && svc?.[provider]?.models?.includes(llm.model) ? llm.model : undefined });
-    else void sendImages(t, pics.length && edSize === 'match' ? null : pics.length ? (info?.sizes.find((q) => q.id === edSize) ?? sz) : sz, count);
+    if (tab === 'images') {
+      setText(''); setEditing(null);
+      void sendImages(t, pics.length && edSize === 'match' ? null : pics.length ? (info?.sizes.find((q) => q.id === edSize) ?? sz) : sz, count);
+      return;
+    }
+    if (isBusy) return;
+    if (t.includes('/')) {
+      const list = await refreshSkills();
+      const inv = invocationOf(t, (n) => !!findSkill(list, n));
+      const called = inv ? findSkill(list, inv.name) : undefined;
+      const questions = called && !called.error ? openInputs(called, []) : [];
+      if (questions.length) { setAsking({ text: t, skill: called!.name, questions }); setText(''); setEditing(null); complete.close(); return; }
+    }
+    send(t);
   };
-
-  const llmChoice = { provider, model: llm.model && svc?.[provider]?.models?.includes(llm.model) ? llm.model : undefined };
   const onEdit = (m: Msg) => {
     setText(m.text);
     if (tab === 'ideas') setEditing(m.id);
@@ -100,7 +131,7 @@ export const AIPanel: React.FC = () => {
     if (raw) {
       e.preventDefault();
       const j = JSON.parse(raw) as { board: string; ids: string[] };
-      const cards = boardCards(store.state.project, j.board).filter((c) => j.ids.includes(c.id) && c.kind !== 'group' && c.kind !== 'ref');
+      const cards = boardCards(store.state.project, j.board).filter((c) => j.ids.includes(c.id) && !isBox(c) && c.kind !== 'ref');
       pin(...cards.map((c) => ({ k: 'card' as const, board: j.board, id: c.id })));
       pl.toast(`pinned ${cards.length} card(s) to the conversation`);
     } else if (files.length) {
@@ -119,7 +150,7 @@ export const AIPanel: React.FC = () => {
         <button className={tab === 'ideas' ? 'on' : ''} onClick={() => setTab('ideas')}><L.Lightbulb /> Ideas</button>
         <button className={tab === 'images' ? 'on' : ''} onClick={() => setTab('images')}><L.Image /> Images</button>
         <span className="grow" />
-        <button onClick={() => newThread(tab)} disabled={isBusy || !list.length} title="clear this conversation (pins stay)"><L.Eraser /></button>
+        <button onClick={() => { newThread(tab); if (tab === 'ideas') setAsking(null); }} disabled={isBusy || !list.length} title="clear this conversation (pins stay)"><L.Eraser /></button>
         <button onClick={() => pl.set({ ai: false })} title="hide the panel"><L.X /></button>
       </div>
       {tab === 'ideas' ? (
@@ -190,10 +221,31 @@ export const AIPanel: React.FC = () => {
             </span>
           </div>
         ) : null}
+        {tab === 'ideas' && asking ? (
+          <div className="ai-ask">
+            <div className="sk-head"><L.MessageCircleQuestion /> <b>/{asking.skill}</b> <span className="dim">asks first</span></div>
+            <AskForm key={asking.text} questions={asking.questions} onAnswer={(a, skip) => { setAsking(null); send(asking.text, { answers: a, decided: skip }); }}>
+              <span className="grow" />
+              <button onClick={() => { setText(asking.text); setAsking(null); }} title="back to the message"><L.X /> Cancel</button>
+            </AskForm>
+          </div>
+        ) : null}
+        {tab === 'ideas' && skill ? (
+          <div className="ai-skill">
+            <button className="name" onClick={() => { if (!builtIn) openSkills(skill); }} title={builtIn ? 'built in: what you write is the instruction' : 'this conversation follows the skill — click to see it'}>{builtIn ? <L.Sparkles /> : <L.WandSparkles />} /{skill}</button>
+            <span className="dim">{builtIn ? 'follow-ups stay direct' : 'follow-ups keep its rules'}</span>
+            <button className="x" onClick={dropSkill} title="stop following it: back to ordinary brainstorming"><L.X /></button>
+          </div>
+        ) : null}
         {editing ? <div className="ai-editing"><L.Pencil /> reworking an earlier message — it is sent as a new one, the old one stays <button onClick={() => { setEditing(null); setText(''); }} title="cancel the edit"><L.X /></button></div> : null}
+        <div className="sk-in">
+        {tab === 'ideas' ? complete.popup : null}
         <textarea ref={inRef} value={text} rows={3} disabled={!!imagesOff}
-          placeholder={tab === 'ideas' ? 'Ask for ideas… (Enter sends · paste a picture to show it)' : pics.length ? 'What should change in the pinned picture? (Enter sends)' : 'Describe a picture… (Enter sends · paste a picture to edit it)'}
-          onChange={(e) => setText(e.target.value)}
+          placeholder={tab === 'ideas' ? (skill ? `Reply to /${skill}… (Enter sends)` : 'Ask for ideas… (Enter sends · /ai or a skill, @ for cards · paste a picture)') : pics.length ? 'What should change in the pinned picture? (Enter sends)' : 'Describe a picture… (Enter sends · paste a picture to edit it)'}
+          onChange={(e) => { setText(e.target.value); if (tab === 'ideas') complete.sync(); }}
+          onClick={() => { if (tab === 'ideas') complete.sync(); }}
+          onKeyUp={(e) => { if (tab === 'ideas' && !['Tab', 'Escape', 'Enter'].includes(e.key)) complete.sync(); }}
+          onBlur={complete.close}
           // a pasted picture is pinned in front: in the images tab the next message edits it, in the ideas tab the AI sees it
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
@@ -201,9 +253,11 @@ export const AIPanel: React.FC = () => {
             e.preventDefault();
             void Promise.all(files.map((f) => uploadImage(f, 'pasted'))).then((paths) => { pinFirst(...paths.map((src) => ({ k: 'image' as const, src }))); pl.toast(tab === 'images' ? 'pasted — your next message edits it' : 'pasted — the AI can see it'); }, (err) => pl.toast(`picture not saved: ${err?.message ?? err}`));
           }}
-          onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } if (e.key === 'Escape') { if (isBusy && tab === 'ideas') stopIdeas(); else (e.target as HTMLElement).blur(); } }} />
+          onKeyDown={(e) => { e.stopPropagation(); if (tab === 'ideas' && complete.onKeyDown(e)) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void go(); } if (e.key === 'Escape') { if (isBusy && tab === 'ideas') stopIdeas(); else (e.target as HTMLElement).blur(); } }} />
+        {modelBar ? <ModelBar model={`${provider === 'claude' ? 'Claude' : 'OpenAI'} · ${llmChoice.model ?? svc?.[provider]?.model ?? '…'}`} note={llmOk ? undefined : 'no key'} test={!llmOk} title="the model this command will use: the AI panel’s own, chosen at the top of the panel" /> : null}
+        </div>
         {isBusy && tab === 'ideas' ? <button className="accent stop" onClick={stopIdeas}><L.Square size={12} /> Stop</button>
-          : <button className="accent" disabled={!text.trim() || (tab === 'ideas' && isBusy) || (tab === 'ideas' ? !llmOk : !!imagesOff)} onClick={go}>{tab === 'images' && pics.length ? 'Edit' : tab === 'images' ? 'Generate' : 'Send'}</button>}
+          : <button className="accent" disabled={!text.trim() || (tab === 'ideas' && isBusy) || (tab === 'ideas' ? !llmOk : !!imagesOff)} onClick={() => void go()}>{tab === 'images' && pics.length ? 'Edit' : tab === 'images' ? 'Generate' : 'Send'}</button>}
       </div>
       {zoom ? <Lightbox src={zoom.src} onClose={() => setZoom(null)} list={zoom.list} onNav={(src) => setZoom({ ...zoom, src })} /> : null}
     </div>
@@ -255,15 +309,32 @@ const Message: React.FC<{ m: Msg; tab: Tab; locked: boolean; onEdit: (m: Msg) =>
   );
   const parts = tab === 'ideas' ? blocks(m.text) : [];
   const ideas = parts.filter((b) => b.bullet).map((b) => b.text);
+  const prompts = parts.filter((b) => b.code).map((b) => b.text);
+  // files the question brought that the answer can only call `@Image1`: they go onto the cards made from it
+  const question = tab === 'ideas' ? aiNow().ideas.find((x) => x.id === userBefore('ideas', m.id)) : undefined;
+  const carried = (t: string, prompt = false) => {
+    const files = question?.carry ?? [];
+    return files.length && ((prompt && question?.skill) || NUMBERED.test(t)) ? [t, ...files.map((src) => `![](${src})`)].join('\n') : t;
+  };
   return (
     <div className="ai-msg ai">
       {!m.pending ? <div className="hov"><button className="bin" onClick={() => deleteMsg(tab, m.id)} title="remove this answer from the chat (pictures stay in ideas/)"><L.Trash2 /></button></div> : null}
       {m.alt ? <div className="alt-tag"><L.RotateCw /> another answer</div> : null}
-      {tab === 'ideas' ? parts.map((b, i) => b.bullet ? (
+      {tab === 'ideas' ? parts.map((b, i) => b.code ? (
+        <div key={i} className="ai-prompt">
+          <pre className="txt">{b.text}</pre>
+          <div>
+            <span className="grip" draggable onDragStart={(e) => dragText(e, carried(b.text, true))} title="drag onto the canvas for a card"><L.GripVertical /></span>
+            <span className="grow" />
+            <button onClick={() => { void navigator.clipboard.writeText(b.text).then(() => pl.toast('copied'), (e) => pl.toast(`not copied: ${e?.message ?? e}`)); }}><L.Copy /> Copy</button>
+            <button disabled={m.pending} onClick={() => { pinTextCards([carried(b.text, true)]); }}><L.StickyNote /> Make card</button>
+          </div>
+        </div>
+      ) : b.bullet ? (
         <div key={i} className="idea">
-          <span className="grip" draggable onDragStart={(e) => dragText(e, b.text)} title="drag onto the canvas for a card"><L.GripVertical /></span>
+          <span className="grip" draggable onDragStart={(e) => dragText(e, carried(b.text))} title="drag onto the canvas for a card"><L.GripVertical /></span>
           <span className="txt">{b.text}</span>
-          <button onClick={() => { pinTextCards([b.text]); }} title="a card from this idea"><L.Plus /></button>
+          <button onClick={() => { pinTextCards([carried(b.text)]); }} title="a card from this idea"><L.Plus /></button>
         </div>
       ) : <div key={i} className="txt para">{b.text}</div>) : null}
       {tab === 'images' ? (
@@ -290,9 +361,10 @@ const Message: React.FC<{ m: Msg; tab: Tab; locked: boolean; onEdit: (m: Msg) =>
         <div className="ai-acts">
           <button onClick={() => { void navigator.clipboard.writeText(m.text); pl.toast('copied'); }} title="copy the reply"><L.Copy /></button>
           {userBefore('ideas', m.id) ? <button disabled={locked} onClick={() => onRedo(userBefore('ideas', m.id)!)} title="another answer"><L.RotateCw /> redo</button> : null}
-          <button onClick={() => pinTextCards([parts.map((b) => (b.bullet ? '• ' : '') + b.text).join('\n')])} title="the whole reply as one card"><L.StickyNote /> card</button>
-          {ideas.length > 1 ? <button onClick={() => { pinTextCards(ideas); pl.toast(`${ideas.length} cards made`); }} title="one card per idea"><L.LayoutGrid /> {ideas.length} cards</button> : null}
-          <button onClick={() => window.dispatchEvent(new CustomEvent('mv-ai-open', { detail: { tab: 'images', text: (ideas[0] ?? parts[0]?.text ?? '').slice(0, 400) } }))} title="make a picture from this (the first idea)"><L.Image /> image</button>
+          <button onClick={() => pinTextCards([carried(parts.map((b) => (b.code ? `\`\`\`\n${b.text}\n\`\`\`` : (b.bullet ? '• ' : '') + b.text)).join('\n'))])} title="the whole reply as one card"><L.StickyNote /> card</button>
+          {ideas.length > 1 ? <button onClick={() => { pinTextCards(ideas.map((t) => carried(t))); pl.toast(`${ideas.length} cards made`); }} title="one card per idea"><L.LayoutGrid /> {ideas.length} cards</button> : null}
+          {prompts.length > 1 ? <button onClick={() => { pinTextCards(prompts.map((t) => carried(t, true))); pl.toast(`${prompts.length} cards made`); }} title="one card per prompt"><L.LayoutGrid /> {prompts.length} prompts</button> : null}
+          <button onClick={() => window.dispatchEvent(new CustomEvent('mv-ai-open', { detail: { tab: 'images', text: (prompts[0] ?? ideas[0] ?? parts[0]?.text ?? '').slice(0, 400) } }))} title="make a picture from this (the first idea)"><L.Image /> image</button>
         </div>
       ) : null}
     </div>

@@ -1,6 +1,7 @@
 // Plan stage, pure logic (no React / DOM): boards, inline markup (#tags, ![images](ideas/…), [[mentions]]), the
 // clipboard format for cards, prompt composition for AI-video shots, and the blocking timeline → storyboard bridge.
 // Spec: design/plan.md
+import { codeText, maskCode, shieldCode, stripBold } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
 import { uid } from './project';
 import type { BoardItem, BoardKind, Plan, PlanBoard, Project, Shot } from './types';
@@ -12,22 +13,176 @@ export const IDEAS_DIR = 'ideas';
 
 // ---- boards ------------------------------------------------------------------------------------------
 
-export interface BoardRef { id: string; name: string; board: BoardItem[] }
-
-/** every board in display order: the default one (the storyboard's) first unless `plan.order` says otherwise */
-export function boardsOf(p: Pick<Project, 'storyboard' | 'plan'>): BoardRef[] {
-  const main: BoardRef = { id: MAIN, name: p.plan?.mainName?.trim() || 'Ideas', board: p.storyboard?.board ?? NO_CARDS };
-  const all: BoardRef[] = [main, ...(p.plan?.boards ?? [])];
-  const order = p.plan?.order ?? [];
-  return [...all].sort((a, b) => rank(order, a.id, all) - rank(order, b.id, all));
+export interface BoardRef {
+  id: string;
+  /** a page is named after its card (the card's title, or its words) */
+  name: string;
+  board: BoardItem[];
+  /** 0 for a top-level board; a page sits one deeper than the board it is on */
+  depth: number;
+  /** the board this page is on */
+  parent?: string;
+  /** its `@names` can be used from anywhere */
+  global: boolean;
 }
-const rank = (order: string[], id: string, all: BoardRef[]) => { const i = order.indexOf(id); return i >= 0 ? i : order.length + all.findIndex((b) => b.id === id); };
+
+/** a page's name: its card's title, else the card's words without #tags */
+export const pageLabel = (c: BoardItem) => cardLabel({ ...c, text: (c.text ?? '').replace(/(^|\s)#(?=[\p{L}])[\p{L}\p{N}_/-]*/gu, '$1') });
+
+/** nested page id → the card that opens it and the board that card is on (first one wins if several claim it) */
+export function pageOwners(p: Pick<Project, 'storyboard' | 'plan'>): Map<string, { board: string; card: BoardItem }> {
+  const m = new Map<string, { board: string; card: BoardItem }>();
+  const add = (board: string, cards: BoardItem[]) => { for (const c of cards) if (c.page && !m.has(c.page)) m.set(c.page, { board, card: c }); };
+  add(MAIN, p.storyboard?.board ?? NO_CARDS);
+  for (const b of p.plan?.boards ?? []) add(b.id, b.board);
+  return m;
+}
+
+/** every board in display order, pages right after the card that opens them (indented by depth). Top-level boards: the default one (the storyboard's) first unless `plan.order` says otherwise */
+export function boardsOf(p: Pick<Project, 'storyboard' | 'plan'>): BoardRef[] {
+  const owners = pageOwners(p);
+  const main = { id: MAIN, name: p.plan?.mainName?.trim() || 'Ideas', board: p.storyboard?.board ?? NO_CARDS };
+  const all = [main, ...(p.plan?.boards ?? [])];
+  const byId = new Map(all.map((b) => [b.id, b]));
+  const order = p.plan?.order ?? [];
+  const roots = all.filter((b) => !owners.has(b.id)).sort((a, b) => rank(order, a.id, all) - rank(order, b.id, all));
+  const out: BoardRef[] = [];
+  const seen = new Set<string>();
+  const visit = (b: (typeof all)[number], depth: number, parent?: string) => {
+    if (seen.has(b.id)) return; // a page that (wrongly) holds its own card: shown once, not forever
+    seen.add(b.id);
+    const own = owners.get(b.id);
+    out.push({ id: b.id, name: own ? pageLabel(own.card) : b.name, board: b.board, depth, parent, global: !!(b.id === MAIN ? p.plan?.mainGlobal : (b as { global?: boolean }).global) });
+    for (const c of b.board) {
+      const kid = c.page ? byId.get(c.page) : undefined;
+      if (kid && owners.get(kid.id)?.card === c) visit(kid, depth + 1, b.id);
+    }
+  };
+  roots.forEach((b) => visit(b, 0));
+  return out;
+}
+const rank = (order: string[], id: string, all: { id: string }[]) => { const i = order.indexOf(id); return i >= 0 ? i : order.length + all.findIndex((b) => b.id === id); };
 const NO_CARDS: BoardItem[] = [];
 
 export const boardCards = (p: Pick<Project, 'storyboard' | 'plan'>, id: string): BoardItem[] =>
   id === MAIN ? p.storyboard?.board ?? NO_CARDS : p.plan?.boards.find((b) => b.id === id)?.board ?? NO_CARDS;
 
 export const boardExists = (p: Pick<Project, 'storyboard' | 'plan'>, id: string) => id === MAIN || !!p.plan?.boards.some((b) => b.id === id);
+
+/** the boards a page sits in, nearest first (a top-level board has none) */
+export function pageChain(p: Pick<Project, 'storyboard' | 'plan'>, id: string): string[] {
+  const owners = pageOwners(p);
+  const out: string[] = [];
+  let cur = id;
+  for (let i = 0; i < 100; i++) {
+    const o = owners.get(cur);
+    if (!o || out.includes(o.board)) break;
+    out.push(o.board);
+    cur = o.board;
+  }
+  return out;
+}
+
+// ---- the tree of the side panel: boards, their frames and pages ------------------------------------------------
+
+export interface TreeNode {
+  /** unique across the tree */
+  key: string;
+  type: 'board' | 'page' | 'frame';
+  /** the board it opens (a frame: the board it is on) */
+  board: string;
+  /** frame nodes: the frame */
+  frame?: string;
+  /** boards and pages: their `@names` can be used from anywhere */
+  global?: boolean;
+  name: string;
+  /** cards on the board / page, or in the frame */
+  count: number;
+  /** what places it among its siblings: a card on board `host` (top-level boards have none) */
+  host?: string;
+  card?: string;
+  kids: TreeNode[];
+}
+
+export const frameName = (f: Pick<BoardItem, 'title'>) => f.title?.trim() || 'Frame';
+
+/** top-level boards, each with its frames (nested as on the board) and pages (under the frame their card is in), in the
+ *  order of the board's card list */
+export function planTree(p: Pick<Project, 'storyboard' | 'plan'>): TreeNode[] {
+  const list = boardsOf(p);
+  const byId = new Map(list.map((b) => [b.id, b]));
+  const owners = pageOwners(p);
+  const seen = new Set<string>();
+  const kidsOf = (board: string): TreeNode[] => {
+    const cards = boardCards(p, board);
+    const holders = holderMap(cards);
+    const under = new Map<string, TreeNode[]>(); // frame id ('' = the board itself) → its children
+    const put = (f: string, n: TreeNode) => under.set(f, [...(under.get(f) ?? []), n]);
+    const frames = new Map<string, TreeNode>();
+    for (const c of cards) {
+      const at = framesAround(c.id, cards, holders)[0] ?? '';
+      if (c.kind === 'frame') {
+        const inside = new Set(withMembers([c.id], cards));
+        const n: TreeNode = { key: `f:${board}:${c.id}`, type: 'frame', board, frame: c.id, name: frameName(c), count: cards.filter((x) => x.id !== c.id && inside.has(x.id) && !isBox(x)).length, host: board, card: c.id, kids: [] };
+        frames.set(c.id, n);
+        put(at, n);
+      }
+      const page = c.page ? byId.get(c.page) : undefined;
+      if (page && owners.get(page.id)?.card === c && !seen.has(page.id)) {
+        seen.add(page.id);
+        put(at, { key: page.id, type: 'page', board: page.id, global: page.global, name: page.name, count: page.board.length, host: board, card: c.id, kids: kidsOf(page.id) });
+      }
+    }
+    for (const [id, n] of frames) n.kids = under.get(id) ?? [];
+    return under.get('') ?? [];
+  };
+  return list.filter((b) => b.depth === 0).map((b) => ({ key: b.id, type: 'board', board: b.id, global: b.global, name: b.name, count: b.board.length, kids: kidsOf(b.id) }));
+}
+
+/** drop nested pages that nothing opens any more (their card was deleted, with its page inside it), and `page` links to pages that are gone. Works on a draft. */
+export function prunePlan(p: { storyboard?: { board: BoardItem[] } | null; plan?: Plan }) {
+  const plan = p.plan;
+  if (!plan) return;
+  // a nested page is kept only if it can be reached from a top-level board through the cards' page links
+  const byId = new Map(plan.boards.map((b) => [b.id, b]));
+  const reached = new Set<string>();
+  const walk = (cards: BoardItem[] | undefined) => {
+    for (const c of cards ?? []) {
+      const kid = c.page ? byId.get(c.page) : undefined;
+      if (kid && !reached.has(kid.id)) { reached.add(kid.id); walk(kid.board); }
+    }
+  };
+  walk(p.storyboard?.board);
+  for (const b of plan.boards) if (!b.nested) walk(b.board);
+  const dead = new Set(plan.boards.filter((b) => b.nested && !reached.has(b.id)).map((b) => b.id));
+  if (dead.size) plan.boards = plan.boards.filter((b) => !dead.has(b.id));
+  const ids = new Set(plan.boards.map((b) => b.id));
+  const clean = (cards: BoardItem[] | undefined) => { for (const c of cards ?? []) if (c.page && !ids.has(c.page)) delete c.page; };
+  clean(p.storyboard?.board);
+  for (const b of plan.boards) clean(b.board);
+  if (plan.order) plan.order = plan.order.filter((id) => id === MAIN || ids.has(id));
+}
+
+/** fresh copies of cards: new ids (links and group members follow them). With `pages`, the nested pages under them are copied as well (into `into`); without, a copy is a plain card. */
+export function copyCards(cards: BoardItem[], pages: PlanBoard[] | null, into: PlanBoard[] = [], seen = new Set<string>()): BoardItem[] {
+  const ids = new Map(cards.map((c) => [c.id, uid('b')]));
+  return cards.map((c) => {
+    const n: BoardItem = JSON.parse(JSON.stringify(c));
+    n.id = ids.get(c.id)!;
+    if (n.links) { n.links = n.links.map((l) => ids.get(l)).filter((l): l is string => !!l); if (!n.links.length) delete n.links; }
+    if (n.members) n.members = n.members.map((l) => ids.get(l)).filter((l): l is string => !!l);
+    delete n.page;
+    const src = pages && c.page ? pages.find((q) => q.id === c.page) : undefined;
+    if (src && !seen.has(src.id)) {
+      seen.add(src.id);
+      const pb: PlanBoard = { ...newPlanBoard(src.name), nested: true };
+      into.push(pb);
+      pb.board = copyCards(src.board, pages, into, seen);
+      n.page = pb.id;
+    }
+    return n;
+  });
+}
 
 export const newPlanBoard = (name: string, board: BoardItem[] = []): PlanBoard => ({ id: uid('pb'), name, board });
 export const emptyPlan = (): Plan => ({ boards: [] });
@@ -45,14 +200,14 @@ export type Seg =
   | { t: 'tag'; v: string }
   | { t: 'ref'; v: string };
 
-const TOKEN = /!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]\n]{1,80})\]\]|(^|[\s(\[,;])#([\p{L}][\p{L}\p{N}_/-]*)/gu;
+const TOKEN = /!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]\n]{1,80})\]\]|(^|[\s(\[,;*])#([\p{L}][\p{L}\p{N}_/-]*)/gu;
 const HEX = /^[0-9a-f]{3,8}$/i;
 
-/** split text into plain runs, inline images, #tags and [[mentions]] */
+/** split text into plain runs, inline images, #tags and [[mentions]]; code is plain text */
 export function segments(text: string): Seg[] {
   const out: Seg[] = [];
   let last = 0;
-  for (const m of text.matchAll(TOKEN)) {
+  for (const m of maskCode(text).matchAll(TOKEN)) {
     const at = m.index ?? 0;
     if (m[5] !== undefined && HEX.test(m[5]) && [3, 6, 8].includes(m[5].length)) continue; // a colour like #ff8a4d, not a tag
     const lead = m[4] ?? '';
@@ -80,21 +235,45 @@ export const cardImages = (b: Pick<BoardItem, 'image' | 'text'>): string[] =>
 export function withImages(b: Pick<BoardItem, 'image' | 'text'>, list: string[]): { text: string | undefined; image: undefined } {
   const alt = new Map<string, string>();
   for (const s of b.text ? segments(b.text) : []) if (s.t === 'img') alt.set(s.src, s.alt);
-  const words = (b.text ?? '').replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const words = shieldCode(b.text ?? '', (s) => s.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
   const text = [words, ...list.map((src) => `![${alt.get(src) ?? ''}](${src})`)].filter(Boolean).join('\n');
   return { text: text || undefined, image: undefined };
+}
+
+// ---- @names ---------------------------------------------------------------------------------------------------
+
+/** a card titled `@something` is named: other cards refer to it by writing `@something` */
+export const handleOf = (title: string | undefined): string | undefined => /^\s*@\s*([^@\n]*[^@\s])\s*$/u.exec(title ?? '')?.[1];
+
+/** a card's first still picture (what a reference to it previews) */
+export const stillOf = (b: Pick<BoardItem, 'image' | 'text'>): string | undefined => cardImages(b).find((s) => !isVideoSrc(s));
+
+/** split a run of text at the `@name`s of known names (any case; the longest name wins; a name ends where its word does) */
+export function mentionSplit(text: string, names: string[]): { t: 'text' | 'at'; v: string }[] {
+  if (!names.length || !text.includes('@')) return [{ t: 'text', v: text }];
+  const alts = [...names].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const re = new RegExp(`(?<![\\p{L}\\p{N}_@])@(${alts})(?![\\p{L}\\p{N}_])`, 'giu');
+  const out: { t: 'text' | 'at'; v: string }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) out.push({ t: 'text', v: text.slice(last, m.index) });
+    out.push({ t: 'at', v: m[1] });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ t: 'text', v: text.slice(last) });
+  return out;
 }
 
 /** URL the editor can load an `ideas/…` path from (project folder is the static root) */
 export const imageUrl = (src: string) => (/^(https?:|data:|blob:|\/)/.test(src) ? src : '/' + src.split('/').map(encodeURIComponent).join('/'));
 
-/** text without markup: images dropped, [[x]] → x, #tag → tag */
+/** text without markup: images dropped, [[x]] → x, #tag → tag, bold and code marks gone */
 export const plainText = (text: string | undefined) =>
-  (text ?? '').replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/(^|[\s(\[,;])#(?=[\p{L}])/gu, '$1').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  shieldCode(text ?? '', (s) => stripBold(s.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/(^|[\s(\[,;*])#(?=[\p{L}])/gu, '$1').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')), codeText).trim();
 
 /** text for a prompt: like plainText, but tags written at the end of a line are metadata, not words */
 export const promptText = (text: string | undefined) =>
-  plainText((text ?? '').replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').split('\n').map((l) => l.replace(/(?:^|[ \t]+)#[\p{L}][\p{L}\p{N}_/-]*(?:[ \t]+#[\p{L}][\p{L}\p{N}_/-]*)*[ \t.,;]*$/u, '')).join('\n'));
+  plainText(shieldCode(text ?? '', (s) => s.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').split('\n').map((l) => l.replace(/(?:^|[ \t]+)#[\p{L}][\p{L}\p{N}_/-]*(?:[ \t]+#[\p{L}][\p{L}\p{N}_/-]*)*[ \t.,;]*$/u, '')).join('\n')));
 
 export const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
 export const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
@@ -105,12 +284,31 @@ export const isVideoSrc = (src: string) => VIDEO_EXT.test(src.split(/[?#]/)[0]);
 
 export const wOf = (b: Pick<BoardItem, 'w'>) => b.w ?? CARD_W;
 export const snapTo = (v: number) => Math.round(v / GRID) * GRID;
+/** does the card show text (its words, or the "write…" placeholder)? Only such cards have a text size and a height of their own */
+export const showsText = (b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'stock'>) =>
+  !isBox(b) && b.kind !== 'media' && (!!plainText(b.text) || !!inlineTags(b.text).length || (!cardImages(b).length && !b.stock));
+
+export const TEXT_MIN = 7, TEXT_MAX = 48;
+export const baseTextSize = (kind: BoardKind) => (kind === 'section' ? 15 : 11.5);
+export const textSizeOf = (b: Pick<BoardItem, 'kind' | 'textSize'>) => b.textSize ?? baseTextSize(b.kind);
+/** one notch bigger / smaller, in half px */
+export function stepTextSize(size: number, dir: 1 | -1) {
+  let next = Math.round(size * 1.15 ** dir * 2) / 2;
+  if (next === size) next += dir / 2;
+  return Math.max(TEXT_MIN, Math.min(TEXT_MAX, next));
+}
+
+/** the card a reference shows: the source's content, in the reference's own place and size */
+export const asShown = (ref: BoardItem, card: BoardItem): BoardItem =>
+  ({ ...card, id: ref.id, x: ref.x, y: ref.y, w: ref.w ?? card.w, h: ref.h, textSize: ref.textSize ?? card.textSize, slot: undefined, links: undefined, members: undefined, frames: ref.frames });
 /** height guess for cards not measured yet */
-export function estH(b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'w' | 'title' | 'stock' | 'media'>): number {
-  const w = wOf(b);
+export function estH(b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'w' | 'h' | 'textSize' | 'title' | 'stock' | 'media'>): number {
+  if (b.kind === 'frame') return b.h ?? FRAME_H;
+  if (b.h && showsText(b)) return b.h;
+  const w = wOf(b), k = textSizeOf(b) / 11.5;
   const imgs = cardImages(b).length + (b.stock || b.kind === 'media' ? 1 : 0);
   const chars = plainText(b.text).length;
-  return 64 + (b.title ? 18 : 0) + Math.ceil(chars / Math.max(12, w / 6.2)) * 15 + imgs * Math.round(w * 0.62);
+  return 64 + (b.title ? 18 : 0) + Math.ceil(chars / Math.max(12, w / (6.2 * k))) * Math.round(15 * k) + imgs * Math.round(w * 0.62);
 }
 export function bbox(items: (BoardItem & { h?: number })[], hs: Map<string, number>, ws: Map<string, number> = new Map()) {
   const x0 = Math.min(...items.map((b) => b.x)), y0 = Math.min(...items.map((b) => b.y));
@@ -118,21 +316,74 @@ export function bbox(items: (BoardItem & { h?: number })[], hs: Map<string, numb
   return { x0, y0, x1, y1 };
 }
 
-// ---- groups ---------------------------------------------------------------------------------------------------
+// ---- groups and frames ----------------------------------------------------------------------------------------
+// Both hold cards (`members`). A group lays its cards out itself; a frame is only a rectangle: its cards keep their own
+// positions (board units), it can hold groups and other frames, and content outside its bounds is reached by scrolling.
 
 export const GROUP_W = 640;
 export const GROUP_LAYOUTS: { id: NonNullable<BoardItem['layout']>; label: string }[] = [{ id: 'v', label: 'Vertical' }, { id: 'h', label: 'Horizontal' }, { id: 'wrap', label: 'Mosaic' }];
-/** member id → the group holding it */
-export function parentMap(cards: BoardItem[]): Map<string, string> {
+export const FRAME_W = 480, FRAME_H = 320, FRAME_MIN_W = 80, FRAME_MIN_H = 60;
+/** a group or a frame: something that holds cards, not a card itself */
+export const isBox = (b: Pick<BoardItem, 'kind'>) => b.kind === 'group' || b.kind === 'frame';
+
+const membersBy = (cards: BoardItem[], kind: 'group' | 'frame') => {
   const m = new Map<string, string>();
-  for (const g of cards) if (g.kind === 'group') for (const id of g.members ?? []) m.set(id, g.id);
+  for (const g of cards) if (g.kind === kind) for (const id of g.members ?? []) if (id !== g.id) m.set(id, g.id);
   return m;
+};
+/** member id → the group holding it */
+export const parentMap = (cards: BoardItem[]) => membersBy(cards, 'group');
+/** member id → the frame it is directly in (a card in a group is in the group, and the group in the frame) */
+export const frameMap = (cards: BoardItem[]) => membersBy(cards, 'frame');
+/** member id → the group or frame directly holding it (a group wins, should both claim it) */
+export const holderMap = (cards: BoardItem[]) => new Map([...frameMap(cards), ...parentMap(cards)]);
+
+/** the groups and frames around a card, innermost first */
+export function holdersOf(id: string, holders: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (let cur = holders.get(id); cur && cur !== id && !out.includes(cur); cur = holders.get(cur)) out.push(cur);
+  return out;
 }
-/** the selection plus, for every group in it, the cards inside */
+/** the frames around a card, innermost first */
+export function framesAround(id: string, cards: BoardItem[], holders = holderMap(cards)): string[] {
+  const frames = new Set(cards.filter((c) => c.kind === 'frame').map((c) => c.id));
+  return holdersOf(id, holders).filter((h) => frames.has(h));
+}
+/** the innermost frame that all of these are inside, if any */
+export function enclosingFrame(ids: string[], cards: BoardItem[]): string | undefined {
+  if (!ids.length) return undefined;
+  const holders = holderMap(cards);
+  const chains = ids.map((id) => framesAround(id, cards, holders));
+  return chains[0].find((f) => chains.every((c) => c.includes(f)));
+}
+/** the frame a selection is working in: a single selected frame itself, else the one around the selection */
+export const commonFrame = (ids: string[], cards: BoardItem[]) =>
+  (ids.length === 1 && cards.some((c) => c.id === ids[0] && c.kind === 'frame') ? ids[0] : enclosingFrame(ids, cards));
+/** those of `ids` that are not inside another of them */
+export function outermost(ids: string[], cards: BoardItem[]): string[] {
+  const holders = holderMap(cards), set = new Set(ids);
+  return ids.filter((id) => !holdersOf(id, holders).some((h) => set.has(h)));
+}
+/** the selection plus everything inside the groups and frames in it, however deep */
 export function withMembers(ids: string[], cards: BoardItem[]): string[] {
+  const byId = new Map(cards.map((c) => [c.id, c]));
   const out = new Set(ids);
-  for (const g of cards) if (g.kind === 'group' && out.has(g.id)) (g.members ?? []).forEach((m) => out.add(m));
+  for (const id of out) { const c = byId.get(id); if (c && isBox(c)) for (const m of c.members ?? []) out.add(m); } // (a Set grows while it is walked)
   return [...out];
+}
+/** move cards, with everything inside those that hold cards. Works on a draft. */
+export function shiftCards(cards: BoardItem[], ids: string[], dx: number, dy: number) {
+  if (!dx && !dy) return;
+  const set = new Set(withMembers(ids, cards));
+  for (const c of cards) if (set.has(c.id)) { c.x += dx; c.y += dy; }
+}
+/** put cards into a frame (none: out of every frame). A frame never goes into itself. Works on a draft. */
+export function setFrame(cards: BoardItem[], ids: string[], frame: string | undefined) {
+  const f = frame ? cards.find((c) => c.id === frame && c.kind === 'frame') : undefined;
+  const around = f ? new Set([f.id, ...holdersOf(f.id, holderMap(cards))]) : new Set<string>();
+  const set = new Set(ids.filter((id) => !around.has(id)));
+  for (const c of cards) if (c.kind === 'frame' && c !== f && c.members) c.members = c.members.filter((m) => !set.has(m));
+  if (f) f.members = [...new Set([...(f.members ?? []), ...set])];
 }
 
 // ---- clipboard --------------------------------------------------------------------------------------------
@@ -140,10 +391,11 @@ export function withMembers(ids: string[], cards: BoardItem[]): string[] {
 export const CLIP_MIME = 'application/x-phantasma-cards';
 export interface CardPack { app: 'phantasma-cards'; v: 1; cards: BoardItem[]; /** the board they were copied from */ board?: string }
 
-/** a pack of cards; a group always brings the cards inside it (found in `all`) */
+/** a pack of cards; a group or frame always brings what is inside it (found in `all`) */
 export function packCards(items: BoardItem[], all: BoardItem[] = items, board?: string): CardPack {
   const ids = new Set(withMembers(items.map((c) => c.id), all));
-  const src = [...items, ...all.filter((c) => ids.has(c.id) && !items.includes(c))];
+  const given = new Set(items.map((c) => c.id));
+  const src = [...items, ...all.filter((c) => ids.has(c.id) && !given.has(c.id))];
   return { app: 'phantasma-cards', v: 1, cards: JSON.parse(JSON.stringify(src)), board };
 }
 export function parsePack(raw: string | undefined | null): CardPack | null {
@@ -155,14 +407,19 @@ export function parsePack(raw: string | undefined | null): CardPack | null {
 export function unpackCards(pack: CardPack, at: { x: number; y: number }, hs: Map<string, number> = new Map()): BoardItem[] {
   if (!pack.cards.length) return [];
   const ids = new Map(pack.cards.map((c) => [c.id, uid('b')]));
-  const inner = new Set(pack.cards.flatMap((c) => (c.kind === 'group' ? c.members ?? [] : [])));
-  const free = pack.cards.filter((c) => !inner.has(c.id));
+  const holders = holderMap(pack.cards);
+  const free = pack.cards.filter((c) => !holders.has(c.id));
   const { x0, y0 } = bbox(free.length ? free : pack.cards, hs);
+  const byId = new Map(pack.cards.map((c) => [c.id, c]));
   return pack.cards.map((c) => {
-    const n: BoardItem = { ...JSON.parse(JSON.stringify(c)), id: ids.get(c.id)!, x: snapTo(at.x + c.x - x0), y: snapTo(at.y + c.y - y0) };
+    // what is in a frame keeps its place in it: only the outermost frame is snapped to the grid, the rest moves with it
+    const frame = holdersOf(c.id, holders).reverse().map((h) => byId.get(h)!).find((h) => h.kind === 'frame');
+    const a = frame ?? c;
+    const n: BoardItem = { ...JSON.parse(JSON.stringify(c)), id: ids.get(c.id)!, x: snapTo(at.x + a.x - x0) + c.x - a.x, y: snapTo(at.y + a.y - y0) + c.y - a.y };
     delete n.slot;
     delete n.versions;
     delete n.pinned;
+    delete n.page; // a copy is a plain card: the page stays with the card it was made from
     if (n.links) { n.links = n.links.map((l) => ids.get(l)).filter((l): l is string => !!l); if (!n.links.length) delete n.links; }
     if (n.members) n.members = n.members.map((l) => ids.get(l)).filter((l): l is string => !!l);
     return n;
@@ -180,10 +437,11 @@ export function refTarget(p: Pick<Project, 'storyboard' | 'plan'>, ref: BoardIte
 
 /** reference nodes for the packed cards (groups are skipped): numbered dots in a row from `at`. A reference to a reference points at the original. */
 export function refCards(pack: CardPack, at: { x: number; y: number }, board: string): BoardItem[] {
-  const src = pack.cards.filter((c) => c.kind !== 'group');
+  const src = pack.cards.filter((c) => !isBox(c));
   return src.map((c, i) => ({
     id: uid('b'), kind: 'ref', tags: [], x: snapTo(at.x + i * 40), y: snapTo(at.y), w: c.w,
     ref: c.kind === 'ref' && c.ref ? c.ref : { board: pack.board ?? board, id: c.id }, refView: 'index',
+    ...(c.h ? { h: c.h } : {}), ...(c.kind === 'ref' && c.textSize ? { textSize: c.textSize } : {}),
     ...(c.frames ? { frames: { ...c.frames } } : {}), // a reference's resting video frames are its own, not shared with the source
   }));
 }
@@ -200,6 +458,18 @@ export function refNumbers(p: Pick<Project, 'storyboard' | 'plan'>): Map<string,
     out.set(c.id, n);
   }
   return out;
+}
+
+/** a card that is nothing but pictures (#tags aside) */
+export const pictureOnly = (b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'stock'>) =>
+  !isBox(b) && !['ref', 'stock', 'media'].includes(b.kind) && !b.stock && cardImages(b).length > 0 && segments(b.text ?? '').every((s) => s.t === 'img' || s.t === 'tag' || (s.t === 'text' && !s.v.trim()));
+
+/** a picture card goes to the clipboard as the picture itself; the cards ride along in the HTML flavour, so pasting here still gives cards */
+export const pictureHtml = (src: string, pack: CardPack) => `<img src="${src}" alt="" data-phantasma-cards="${encodeURIComponent(JSON.stringify(pack))}">`;
+export function packFromHtml(html: string | undefined | null): CardPack | null {
+  const raw = /data-phantasma-cards="([^"]*)"/.exec(html ?? '')?.[1];
+  if (!raw) return null;
+  try { return parsePack(decodeURIComponent(raw)); } catch { return null; }
 }
 
 /** the system clipboard's plain-text rendering of cards */
@@ -219,7 +489,7 @@ export interface PromptParts {
 
 /** the card's text + camera + the cards it links to (a character, a place, a look … — whatever you linked), as one paragraph, plus the reference images */
 export function composePrompt(b: BoardItem, cards: BoardItem[]): PromptParts {
-  const linked = outgoing(b, cards).map((id) => cards.find((x) => x.id === id)!).filter((c) => c && c.kind !== 'group');
+  const linked = outgoing(b, cards).map((id) => cards.find((x) => x.id === id)!).filter((c) => c && !isBox(c));
   const one = (s: string) => s.replace(/\s+/g, ' ').replace(/[.\s]+$/, '');
   const parts: string[] = [];
   const action = one(promptText(b.text));
@@ -255,8 +525,8 @@ export const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).p
 
 // ---- blocking timeline ----------------------------------------------------------------------------------------
 
-/** a card the timeline can take: any card (a group is only a border) */
-export const slottable = (c: BoardItem) => c.kind !== 'group' && c.kind !== 'ref';
+/** a card the timeline can take: any card (a group or frame is only a border) */
+export const slottable = (c: BoardItem) => !isBox(c) && c.kind !== 'ref';
 export const slotted = (cards: BoardItem[]) => cards.filter((c) => c.slot);
 
 /** a sensible length for a card dropped on the timeline */
@@ -296,9 +566,9 @@ export function slotsToShots(cards: BoardItem[]): Shot[] {
 
 export const KIND_LABEL: Record<BoardKind, string> = {
   idea: 'idea', note: 'note', lyric: 'lyric', stock: 'stock', media: 'footage', section: 'section', style: 'style', theme: 'theme',
-  reference: 'reference', question: 'question', image: 'image', character: 'character', location: 'location', shot: 'shot', group: 'group', ref: 'reference',
+  reference: 'reference', question: 'question', image: 'image', character: 'character', location: 'location', shot: 'shot', group: 'group', ref: 'reference', frame: 'frame',
 };
-export const KIND_ORDER: BoardKind[] = ['group', 'section', 'shot', 'character', 'location', 'style', 'idea', 'theme', 'reference', 'question', 'note', 'lyric', 'image', 'stock', 'media'];
+export const KIND_ORDER: BoardKind[] = ['frame', 'group', 'section', 'shot', 'character', 'location', 'style', 'idea', 'theme', 'reference', 'question', 'note', 'lyric', 'image', 'stock', 'media'];
 export const reading = (a: BoardItem, b: BoardItem) => a.y - b.y || a.x - b.x;
 const COL_MAX_H = 1100;
 

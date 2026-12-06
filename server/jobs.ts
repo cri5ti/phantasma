@@ -1,6 +1,7 @@
 // One registry for everything that runs in the background (flow interpolation, picture analysis, renders, media scans, …):
 // state, progress, ETA, log tail, cancel — shown together in the editor's Jobs panel (src/editor/JobsPanel.tsx).
 //   GET  /api/jobs                 → { jobs: JobView[] }
+//   GET  /api/jobs/history         → { jobs: PastJob[] }  jobs that ended (remembered in a file), newest first
 //   POST /api/jobs/cancel {id}     → stop a running job (its whole process tree) or drop a queued one
 //   POST /api/jobs/dismiss {id?}   → forget a finished job (all finished ones without id)
 // Two ways in:
@@ -8,7 +9,11 @@
 //                      time), parses "@progress <what> <done> <total> [detail]" lines, kills the process tree on cancel
 //   jobs.track({...})  something that runs elsewhere (the render, the media scan) reports into the registry
 // The preview cache is deliberately not here (it restarts on every scrub and has its own bar on the ruler).
+// Nor are generations (Plan → Generate): they have their own list and history (generateApi.ts).
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { PastJob } from '../src/core/jobs';
 
 export type JobState = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
@@ -70,6 +75,8 @@ interface Job extends JobView {
   cancelFn?: () => void;
   /** first progress line of the current step: the rate (and so the ETA) is measured from it */
   p0: { t: number; done: number } | null;
+  /** written to the history file */
+  kept?: boolean;
 }
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
@@ -77,6 +84,28 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 class Jobs {
   private list: Job[] = [];
   private seq = 0;
+  private file?: string;
+
+  /** the file ended jobs are remembered in */
+  keep(file: string) { this.file = file; }
+
+  private record(j: Job) {
+    // a picture made for a generation is in the generations' history
+    if (!this.file || j.kept || j.meta.gen) return;
+    j.kept = true;
+    const past: PastJob = { kind: j.kind, title: j.title, state: j.state, queuedAt: j.queuedAt, startedAt: j.startedAt, finishedAt: j.finishedAt, error: j.error };
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.appendFileSync(this.file, `${JSON.stringify(past)}\n`);
+    } catch (e) { console.error('[jobs] history', e); }
+  }
+
+  history(limit = 1000): PastJob[] {
+    if (!this.file) return [];
+    let lines: string[];
+    try { lines = fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean).slice(-limit); } catch { return []; }
+    return lines.reverse().flatMap((l) => { try { return [JSON.parse(l) as PastJob]; } catch { return []; } });
+  }
 
   private mk(kind: string, title: string, lane: string, meta: Record<string, unknown>, cancellable: boolean): Job {
     const j: Job = {
@@ -93,7 +122,7 @@ class Jobs {
       const rate = (j.done - j.p0.done) / (Date.now() - j.p0.t); // per ms
       if (rate > 0) eta = Math.round((j.total - j.done) / rate);
     }
-    const { spec, steps, stepNo, stepCount, proc, cancelFn, p0, ...v } = j;
+    const { spec, steps, stepNo, stepCount, proc, cancelFn, p0, kept, ...v } = j;
     return { ...v, etaMs: eta, log: j.log.slice(-60) };
   }
 
@@ -189,6 +218,7 @@ class Jobs {
     j.etaMs = null;
     if (error) j.error = error.slice(0, 400);
     if (state === 'done' && j.total) j.done = j.total;
+    this.record(j);
     try { j.spec?.onDone?.(this.view(j)); } catch (e) { console.error('[jobs] onDone', e); }
     this.pump();
   }
@@ -217,6 +247,7 @@ class Jobs {
         j.state = j.error || error ? 'error' : 'done';
         if (error) j.error = error.slice(0, 400);
         if (j.state === 'done' && j.total) j.done = j.total;
+        this.record(j);
       },
     };
   }
@@ -234,6 +265,7 @@ class Jobs {
       // a tracked job: the owner stops it, then reports the end itself
       try { j.cancelFn(); } catch { /* already gone */ }
       j.finishedAt = Date.now();
+      this.record(j);
       return true;
     }
     killTree(j.proc);
@@ -264,12 +296,14 @@ export function killTree(p: ChildProcess | null) {
 // one registry for the whole server process, also when vite re-reads its config (the modules are loaded again)
 const G = globalThis as { __mvJobs?: Jobs };
 export const jobs: Jobs = (G.__mvJobs ??= new Jobs());
+Object.setPrototypeOf(jobs, Jobs.prototype); // one kept from before a reload gets the methods as they are now
 
 type Send = (res: any, code: number, body: unknown) => void;
 /** /api/jobs* endpoints (mounted by vite.config.ts) */
 export async function jobsApi(req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> {
   const p = url.pathname;
   if (p === '/api/jobs' && req.method === 'GET') { send(res, 200, { jobs: jobs.all() }); return true; }
+  if (p === '/api/jobs/history' && req.method === 'GET') { send(res, 200, { jobs: jobs.history() }); return true; }
   if (p === '/api/jobs/cancel' && req.method === 'POST') { send(res, 200, { ok: jobs.cancel(Number((await body()).id)) }); return true; }
   if (p === '/api/jobs/dismiss' && req.method === 'POST') { const { id } = await body(); jobs.dismiss(id === undefined ? undefined : Number(id)); send(res, 200, { ok: true }); return true; }
   return false;

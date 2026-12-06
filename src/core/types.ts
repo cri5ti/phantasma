@@ -65,6 +65,15 @@ export interface Mask {
   feather: number; // px blur
 }
 
+/** an effect on a clip: applied to its picture in list order (comp/effects) */
+export interface Effect {
+  id: string;
+  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'shader:<project-relative path>' */
+  type: string;
+  enabled: boolean;
+  params: ParamMap;
+}
+
 export type LayerKind = 'video' | 'image' | 'gen' | 'comp';
 
 /** A timeline row. Clips (layers) sit on a track by `layer.track`; tracks stack bottom → top. */
@@ -125,14 +134,19 @@ export interface Layer {
   /** common transform/filter params + media/generator specific params */
   params: ParamMap;
   masks: Mask[];
+  /** effects on the clip's picture, first applied first */
+  effects?: Effect[];
   color?: string; // timeline tint
+  /** number of the tag the clip wears (Project.tags): it shows in that colour */
+  tag?: number;
   /** storyboard shot this layer was built from (rebuilt by "Build timeline") */
   shot?: string;
   /** transition INTO this clip from the clip right before it on its track (see core/transitions.ts) */
   trans?: Transition;
 }
 
-export type TransitionType = 'crossfade' | 'morph';
+/** a built-in, or a transition shader ("shader:<file>", gen/userShaders.ts) */
+export type TransitionType = 'crossfade' | 'morph' | `shader:${string}`;
 
 /**
  * A transition at the cut between two clips on one track (stored on the incoming clip). It runs from `a` seconds
@@ -165,6 +179,13 @@ export interface Marker {
   label: string;
 }
 
+/** a numbered colour label for timeline clips (core/tags.ts); `n` is its key, 1…9 */
+export interface Tag {
+  n: number;
+  color: string;
+  label: string;
+}
+
 export interface Project {
   version: 1;
   name: string;
@@ -191,6 +212,8 @@ export interface Project {
   storyboard?: Storyboard;
   /** the Plan stage: extra idea boards (+ the default one living in the storyboard) */
   plan?: Plan;
+  /** the tags clips can wear (unset: the default five) */
+  tags?: Tag[];
   /** word-timed lyrics for timeline syncing */
   lyrics?: Lyrics;
   /** lyric sheet (writing stage): structure in bars, lyrics, arrangement layers, tags */
@@ -487,7 +510,7 @@ export interface Shot {
   notes?: string;
 }
 
-export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question' | 'image' | 'character' | 'location' | 'shot' | 'group' | 'ref';
+export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question' | 'image' | 'character' | 'location' | 'shot' | 'group' | 'ref' | 'frame';
 
 /** A card on the idea board (free canvas). */
 export interface BoardItem {
@@ -511,6 +534,10 @@ export interface BoardItem {
   color?: string;
   /** card width on the canvas (default 210) */
   w?: number;
+  /** text cards: a height set by hand, text that doesn't fit is ellipsized; absent = as tall as the content */
+  h?: number;
+  /** text cards: font size in px (default 11.5) */
+  textSize?: number;
   /** image kind: project-relative path inside ideas/ (pasted/dropped images are copied there) */
   image?: string;
   /** video clips on this card: the frame (fraction 0–1 of the clip) shown when not hovered, by clip path */
@@ -527,10 +554,57 @@ export interface BoardItem {
   refView?: 'index' | 'card';
   /** group kind: how the member cards are laid out — vertical, horizontal, or wrapping inside the group's width (`w`) */
   layout?: 'v' | 'h' | 'wrap';
-  /** group kind: the member cards, in order (their own x/y are ignored while they are in a group) */
+  /** group kind: the member cards, in order (their own x/y are ignored while they are in a group).
+   *  frame kind: what is inside the frame (cards, groups, frames); they keep their own x/y, in board units */
   members?: string[];
-  /** provenance for AI-suggested items */
-  source?: { model: string; at: string; prompt?: string };
+  /** a nested page: the id of the plan board this card opens. The card is that page's header there; the page's cards are the card's contents */
+  page?: string;
+  /** provenance for AI-suggested items; `job` = the generation (Plan → Generate) that made it */
+  source?: { model: string; at: string; prompt?: string; job?: string };
+  /** generated pictures / clips accepted into the footage: the card's file and the media id it became */
+  takes?: { src: string; media: string }[];
+  /** a card waiting for a generation (server/generateApi.ts): filled in when the job ends; `error` = it ended badly */
+  gen?: CardGen;
+  /** a card a skill made, or is about to make: what ran, so it can be run again (design/skills.md) */
+  skill?: CardSkill;
+  /** a skill waiting for the person: its questions, answered on the card */
+  ask?: CardAsk;
+}
+
+export interface SkillQuestion { id: string; question: string; options: string[]; /** more than one option may be picked */ multi?: boolean }
+/** an empty `a`: “you decide” */
+export interface SkillAnswer { id: string; q: string; a: string }
+export interface CardSkill {
+  name: string;
+  /** the card the skill was invoked on (same board); its words are read again at every run */
+  recipe?: string;
+  /** the request as it was: used when there is no recipe card (or it is gone) */
+  args: string;
+  /** the cards `@card` stood for */
+  sel: string[];
+  answers: SkillAnswer[];
+  /** how many times the model has asked questions of its own */
+  round: number;
+  /** “you decide”: no more questions */
+  decided?: boolean;
+  /** a result being revised: what it said, and what should change */
+  refine?: { previous: string; note: string };
+  /** pictures / clips that go on the result card: the words refer to them as `@Image1`… */
+  carry?: string[];
+  /** the kind of generation the result is a prompt for */
+  for?: 'text' | 'image' | 'video';
+}
+export interface CardAsk { questions: SkillQuestion[]; /** the generation that asked */ job?: string }
+
+export interface CardGen {
+  job: string;
+  what: 'text' | 'image' | 'video';
+  /** gateway · model, for the waiting card */
+  label: string;
+  at: string;
+  /** width / height of what is coming, so the card keeps its shape */
+  aspect?: number;
+  error?: string;
 }
 
 /** an extra idea board of the Plan stage (the default "Ideas" board is `storyboard.board`). `board` mirrors Storyboard so one editor serves both. */
@@ -538,12 +612,18 @@ export interface PlanBoard {
   id: string;
   name: string;
   board: BoardItem[];
+  /** a page nested under a card (some card's `page` points here); removed with that card. Its place in the tree comes from that card. */
+  nested?: boolean;
+  /** its cards' `@names` can be used from anywhere in the project (unset: only from this page and the pages under it) */
+  global?: boolean;
 }
 
 export interface Plan {
   boards: PlanBoard[];
   /** display name of the default board (storyboard.board) */
   mainName?: string;
+  /** `PlanBoard.global`, for the default board */
+  mainGlobal?: boolean;
   /** board order incl. 'main'; missing ids are appended */
   order?: string[];
 }

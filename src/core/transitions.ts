@@ -22,7 +22,8 @@ export interface TransDef {
   params: ParamDef[];
 }
 
-export const TRANSITIONS: Record<TransitionType, TransDef> = {
+/** the built-in transitions (shader transitions come from their files: comp/transDefs.ts) */
+export const TRANSITIONS: Record<'crossfade' | 'morph', TransDef> = {
   crossfade: {
     type: 'crossfade',
     name: 'Cross fade',
@@ -45,13 +46,21 @@ export const TRANSITIONS: Record<TransitionType, TransDef> = {
   },
 };
 
-export const TRANSITION_TYPES = Object.keys(TRANSITIONS) as TransitionType[];
+export const TRANSITION_TYPES = Object.keys(TRANSITIONS) as (keyof typeof TRANSITIONS)[];
+
+export const isShaderTrans = (t: unknown): t is `shader:${string}` => typeof t === 'string' && t.startsWith('shader:');
+const builtIn = (t: unknown): t is keyof typeof TRANSITIONS => typeof t === 'string' && Object.prototype.hasOwnProperty.call(TRANSITIONS, t);
+
+/** the setting every shader transition has besides its own */
+export const SHADER_EASING: ParamDef = { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth', 'easeIn', 'easeOut'], static: true, hint: 'how the progress runs from one clip to the next' };
 
 /** a type this version knows (a project from elsewhere may name others: they play as cuts, never crash) */
-export const knownTrans = (t: unknown): t is TransitionType => typeof t === 'string' && Object.prototype.hasOwnProperty.call(TRANSITIONS, t);
+export const knownTrans = (t: unknown): t is TransitionType => builtIn(t) || isShaderTrans(t);
 
 export function transDefaults(type: TransitionType): Record<string, Prim> {
-  return Object.fromEntries((TRANSITIONS[type]?.params ?? []).map((d) => [d.key, d.default]));
+  // (a shader's own params aren't listed: left unset they follow the file's defaults)
+  const defs = isShaderTrans(type) ? [SHADER_EASING] : builtIn(type) ? TRANSITIONS[type].params : [];
+  return Object.fromEntries(defs.map((d) => [d.key, d.default]));
 }
 
 /** a transition's settings with defaults filled in */
@@ -191,7 +200,7 @@ export interface SeqItem {
  * Lay a hold → transition → hold … cycle out as clips over [start, end]: item k is fully on for `hold` seconds, then
  * transitions into item k+1 for `trans` seconds. Cuts sit in the middle of each transition (half on each side).
  */
-export function sequenceClips(base: Pick<Layer, 'track' | 'blend' | 'color'> & { kind: Layer['kind']; gen?: string }, items: SeqItem[], start: number, end: number, hold: number, transDur: number, tr: Omit<Transition, 'a' | 'b'>): Layer[] {
+export function sequenceClips(base: Pick<Layer, 'track' | 'blend' | 'color' | 'effects'> & { kind: Layer['kind']; gen?: string }, items: SeqItem[], start: number, end: number, hold: number, transDur: number, tr: Omit<Transition, 'a' | 'b'>): Layer[] {
   const cyc = Math.max(0.05, hold + transDur);
   const out: Layer[] = [];
   let k = 0;
@@ -207,6 +216,7 @@ export function sequenceClips(base: Pick<Layer, 'track' | 'blend' | 'color'> & {
     if (base.gen) l.gen = base.gen;
     if (it.media) l.media = it.media;
     if (base.color) l.color = base.color;
+    if (base.effects) l.effects = JSON.parse(JSON.stringify(base.effects));
     if (k > 0) l.trans = { ...tr, params: tr.params ? { ...tr.params } : undefined, a: r3(transDur / 2), b: r3(transDur / 2) };
     out.push(l);
     t0 = t1;
@@ -227,7 +237,7 @@ export function bgFadeToClips(l: Layer, refs: string[], mediaFor: (ref: string) 
     const name = r.split('/').pop()!.replace(/\.[^.]+$/, '');
     return { media, name, params: { fit: 'cover', ...(dim !== 1 ? { brightness: dim } : {}) } };
   });
-  const clips = sequenceClips({ kind: 'image', track: l.track, blend: l.blend, color: l.color }, items, l.start, l.end, hold, fade,
+  const clips = sequenceClips({ kind: 'image', track: l.track, blend: l.blend, color: l.color, effects: l.effects }, items, l.start, l.end, hold, fade,
     { type: 'crossfade', params: { curve: p.easing === 'linear' ? 'linear' : 'smooth' } });
   // the drift: each picture grows by `zoom` over one cycle, across the whole time it's on screen (fade in → fade out)
   const cyc = hold + fade;

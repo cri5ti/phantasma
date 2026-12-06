@@ -3,12 +3,13 @@
 //   click a row        it becomes the current property
 //   ↑ ↓                previous / next property        ← →  change its value (Shift ×10)
 //   ⌘ / Ctrl + ← →     previous / next keyframe of it  Enter  into its field · Esc  let it go
+//   ⌘ / Ctrl-click     its name: add / remove it       Shift-click  the range up to it (copy: propClipboard.ts)
 // The arrows belong to the current property while the last press was inside the panel; after a press elsewhere they
 // drive the timeline again (⌘ ← → keeps working on the current property).
 import * as L from 'lucide-react';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { isTyping } from './feViews';
-import { insp, isFiltering, matches, useFiltering, useInsp } from './insp';
+import { insp, isFiltering, matches, pickNext, useFiltering, useInsp } from './insp';
 import { clampFrom, NumBox, NumControl } from './Slider';
 import { store } from './store';
 
@@ -42,6 +43,29 @@ export interface RowApi {
 }
 const rows = new Map<string, React.MutableRefObject<RowApi>>();
 
+/** the clip whose properties the rows inside are: they can be Ctrl / ⌘ / Shift selected and copied */
+export const PickScope = createContext('');
+/** a clip's own settings, params, mask and effect rows (not its track: that is where it is, not how it looks) */
+const copyable = (id: string) => /^(p|l|m\d+|fx)\./.test(id) && id !== 'l.track';
+
+/** is the property row there for this selection (not filtered out or folded away)? */
+export const hasRow = (id: string) => rows.has(id);
+
+/** a press on a row: it becomes the current one; with a modifier, on its name, it joins the selection */
+function pressRow(e: React.MouseEvent<HTMLElement>, id: string, layer: string) {
+  const toggle = e.metaKey || e.ctrlKey, range = e.shiftKey;
+  if (e.button !== 0) return;
+  const onName = !(e.target as HTMLElement).closest('.control, .kf, .mods, button, input, select, textarea');
+  if (!(toggle || range) || !onName || !layer || !copyable(id)) return insp.set({ current: id, armed: true, pick: null });
+  e.preventDefault(); // no text selection
+  window.getSelection()?.removeAllRanges();
+  (document.activeElement as HTMLElement | null)?.blur(); // Ctrl+C / V must not stay in a field
+  const list = shownRows(e.currentTarget.closest('.insp')).map((el) => el.dataset.prop!).filter(copyable);
+  const { current, pick: was } = insp.state;
+  const pick = pickNext(was, layer, 'prop', id, list, { toggle, range }, current);
+  insp.set({ armed: true, pick, current: pick?.ids.includes(id) ? id : pick?.ids[pick.ids.length - 1] ?? null });
+}
+
 /** does the row pass the search and the keyframed-only filter? */
 export function useShown(label: string, keys: number[] | undefined, search = ''): boolean {
   const section = useContext(SectionCtx);
@@ -72,6 +96,8 @@ export const Prop: React.FC<PropProps> = (p) => (useShown(p.label, p.keys, p.sea
 const Row: React.FC<PropProps> = ({ id, label, hint, className = '', side, wide, extra, children, nudge, keys, tag }) => {
   const cur = useInsp((s) => s.current === id);
   const armed = useInsp((s) => s.current === id && s.armed);
+  const layer = useContext(PickScope);
+  const picked = useInsp((s) => s.pick?.kind === 'prop' && s.pick.layer === layer && s.pick.ids.includes(id));
   const api = useRef<RowApi>({});
   api.current = { nudge, keys };
   useEffect(() => {
@@ -79,8 +105,9 @@ const Row: React.FC<PropProps> = ({ id, label, hint, className = '', side, wide,
     return () => { if (rows.get(id) === api) rows.delete(id); };
   }, [id]);
   return (
-    <div className={`field iprop ${wide ? 'wide' : ''} ${cur ? 'cur' : ''} ${armed ? 'armed' : ''} ${className}`} data-prop={id} data-anchor={`p:${id}`}
-      onMouseDownCapture={() => insp.set({ current: id, armed: true })}>
+    <div className={`field iprop ${wide ? 'wide' : ''} ${cur ? 'cur' : ''} ${armed ? 'armed' : ''} ${picked ? 'picked' : ''} ${className}`} data-prop={id} data-anchor={`p:${id}`}
+      onMouseDownCapture={(e) => pressRow(e, id, layer)}
+      onContextMenu={(e) => { if (e.ctrlKey) e.preventDefault(); /* macOS: Ctrl-click */ }}>
       {tag ? <label className="tagged" title={hint}><span>{label}</span>{tag}</label> : <label title={hint}>{label}</label>}
       <div className="control">{children}</div>
       {wide ? null : <div className="kf">{side}</div>}
@@ -144,7 +171,7 @@ export const PlainProp: React.FC<Base & { children: React.ReactNode }> = ({ chil
 
 const shownRows = (root: ParentNode | null) => [...(root?.querySelectorAll<HTMLElement>('.iprop') ?? [])].filter((el) => el.getClientRects().length > 0);
 function goTo(el: HTMLElement) {
-  insp.set({ current: el.dataset.prop!, armed: true });
+  insp.set({ current: el.dataset.prop!, armed: true, pick: null });
   el.scrollIntoView({ block: 'nearest' });
 }
 
@@ -203,8 +230,9 @@ export function useInspKeys(root: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
     const press = (e: MouseEvent) => insp.set({ armed: !!root.current?.contains(e.target as Node) });
     const key = (e: KeyboardEvent) => {
-      if ((window as any).__mvModalKeys || store.state.mode !== 'edit' || isTyping(e.target) || document.querySelector('.hist-host, .mpick-pop, .ease-menu')) return;
-      const { current, armed } = insp.state;
+      if ((window as any).__mvModalKeys || store.state.mode !== 'edit' || isTyping(e.target) || document.querySelector('.hist-host, .mpick-pop, .ease-menu, .pick-pop')) return;
+      const { current, armed, pick } = insp.state;
+      if (e.key === 'Escape' && armed && pick) { e.preventDefault(); e.stopPropagation(); insp.set({ current: null, pick: null }); return; }
       if (!current) return;
       const row = rows.get(current)?.current; // absent: this selection doesn't have the property (or it's folded away)
       const side = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;

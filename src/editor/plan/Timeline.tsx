@@ -6,14 +6,14 @@ import * as L from 'lucide-react';
 import { EnvStrips, stemsHeight, WAVE_H } from '../tlEnv';
 import React, { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { cardLabel } from '../../core/lyricBoard';
-import { CLIP_MIME, packCards, cardsAsText, cardTags, plainText, boardCards, cardImages, defaultDur, fmt, freeLane, imageUrl, isVideoSrc, promptPack, slottable, slotted } from '../../core/plan';
+import { CLIP_MIME, isBox, packCards, cardsAsText, cardTags, plainText, boardCards, cardImages, defaultDur, fmt, freeLane, imageUrl, isVideoSrc, promptPack, slottable, slotted } from '../../core/plan';
 import { barLines } from '../../core/storyboard';
 import { Tempo } from '../../core/tempo';
 import type { BoardItem, MediaItem } from '../../core/types';
 import { refThumb } from '../stock';
 import { CardView } from './Card';
 import { uid } from '../../core/project';
-import { nextFree } from './actions';
+import { nextFree, writeCards } from './actions';
 import { useStore } from '../store';
 import { editBoard } from './actions';
 import { useZoomTarget } from '../viewZoom';
@@ -250,12 +250,12 @@ export const PlanTimeline: React.FC<{ boardId: string }> = ({ boardId }) => {
     const onCopy = (e: ClipboardEvent) => {
       const a = document.activeElement as HTMLElement | null;
       if (!a || !body.current?.contains(a) || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || window.getSelection()?.toString()) return;
-      const picked = cards.filter((c) => selSet.has(c.id) && c.kind !== 'group');
+      const picked = cards.filter((c) => selSet.has(c.id) && !isBox(c));
       if (!picked.length) return;
-      e.preventDefault();
-      e.clipboardData?.setData(CLIP_MIME, JSON.stringify(packCards(picked, cards, boardId)));
-      e.clipboardData?.setData('text/plain', cardsAsText(picked));
+      const done = writeCards(e, picked, packCards(picked, cards, boardId), cardsAsText(picked));
       pl.toast(`copied ${picked.length} card(s) — paste on the canvas as a copy or a reference`);
+      done.then((image) => { if (image) pl.toast('copied the image — paste it on the canvas or in another app'); },
+        (err) => pl.toast(`image not copied (${err?.message ?? err}) — the card is on the clipboard`));
     };
     document.addEventListener('copy', onCopy);
     return () => document.removeEventListener('copy', onCopy);
@@ -358,17 +358,18 @@ export const PlanTimeline: React.FC<{ boardId: string }> = ({ boardId }) => {
               {placed.map((c) => {
                 const s = c.slot!;
                 const th = thumbOf(c, media);
+                const touches = (t: number, far: (o: { start: number; dur: number }) => number) => placed.some((o) => o !== c && o.slot!.lane === s.lane && Math.abs(far(o.slot!) - t) * z < 8);
                 return (
                   <div key={c.id} className={`ptl-block ${selSet.has(c.id) ? 'sel' : ''}`}
                     style={{ left: s.start * z, width: Math.max(8, s.dur * z - 1), top: laneTop(s.lane) + 3, height: laneH(s.lane) - 6 }}
                     onMouseDown={(e) => startDrag(e, c, 'move')}
                     onDoubleClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setPop({ id: c.id, x: Math.max(8, Math.min(window.innerWidth - 300, r.left)), y: Math.max(8, Math.min(window.innerHeight - 260, r.bottom + 4)), editing: true }); }}
                     title={`${cardLabel(c)} · ${fmt(s.start)}–${fmt(s.start + s.dur)} (${s.dur.toFixed(2)} s) — drag to move, edges to resize, double-click to edit the card here, Del to unplace`}>
-                    <i className="h l" onMouseDown={(e) => startDrag(e, c, 'l')} />
+                    <i className={`h l ${touches(s.start, (o) => o.start + o.dur) ? 'in' : ''}`} onMouseDown={(e) => startDrag(e, c, 'l')} />
                     {th ? (isVideoSrc(th) ? <TlClip src={th} at={c.frames?.[cardImages(c)[0]]} /> : <img className="ptl-img" src={th} loading="lazy" draggable={false} />) : null}
                     {th && !plainText(c.text) ? null : <span className={`ptl-t ${th ? 'over' : ''}`}>{plainText(c.text) ? <span className="ptl-lines">{plainText(c.text)}</span> : <b>{cardLabel(c)}</b>}</span>}
                     <button title="remove from the timeline (the card stays on the board)" onMouseDown={(e) => e.stopPropagation()} onClick={() => unplace([c.id])}><L.X /></button>
-                    <i className="h r" onMouseDown={(e) => startDrag(e, c, 'r')} />
+                    <i className={`h r ${touches(s.start + s.dur, (o) => o.start) ? 'in' : ''}`} onMouseDown={(e) => startDrag(e, c, 'r')} />
                   </div>
                 );
               })}
@@ -384,7 +385,7 @@ export const PlanTimeline: React.FC<{ boardId: string }> = ({ boardId }) => {
             <button title="show this card on the board" onClick={() => { pl.set({ sel: [popCard.id], focus: { id: popCard.id, edit: false, n: Date.now() } }); setPop(null); }}><L.LocateFixed /></button>
             <button title="close" onClick={() => setPop(null)}><L.X /></button>
           </div>
-          <CardView b={{ ...popCard, x: 0, y: 0, slot: undefined }} media={popCard.kind === 'media' ? media.find((x) => x.id === popCard.media) : undefined}
+          <CardView b={{ ...popCard, x: 0, y: 0, h: undefined, slot: undefined }} media={popCard.kind === 'media' ? media.find((x) => x.id === popCard.media) : undefined}
             selected={false} dim={false} editing={pop.editing} allTags={allTags} inGroup
             onDown={() => {}} onEdit={(on) => setPop((p) => (p ? { ...p, editing: on } : p))}
             onPatch={(fn) => edit((d) => { const x = d.board.find((q) => q.id === popCard.id); if (x) fn(x); })}

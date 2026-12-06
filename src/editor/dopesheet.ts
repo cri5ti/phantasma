@@ -1,12 +1,15 @@
-// Dopesheet: keyframe rows (one per animated param, masks included) + key selection / move / delete / ease.
+// Dopesheet: keyframe rows (one per animated param, masks and effects included) + key selection / move / delete / ease.
 // A timeline track expands into the key rows of the clips on it. A key is addressed by layer (clip) id + param path +
-// its time: "p.<key>" (layer param) or "m.<maskId>.<key>" (mask param). Clips are looked up in the open composition.
+// its time: "p.<key>" (layer param), "m.<maskId>.<key>" (mask param) or "e.<effectId>.<key>" (effect param). Clips are
+// looked up in the open composition.
+import { onFrame } from '../core/frames';
 import type { Draft } from 'immer';
 import { COMMON_PARAMS, MEDIA_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS } from '../comp/common';
 import { handlesAt, type Handle } from '../core/curve';
 import { isAnimated, paramLabel, setKey, type ParamDef } from '../core/params';
-import { KEY_PARAMS } from '../comp/chromaKey';
-import { COMP_PARAMS, GRADE_PARAMS } from '../comp/common';
+import { COMP_PARAMS } from '../comp/common';
+import { effectDef } from '../comp/effects';
+import { effectsOf } from '../core/effects';
 import { isRemapped, timeDef } from '../core/remap';
 import { containerOf } from '../core/timeline';
 import type { Easing, Keyframe, Layer, ParamMap, Project } from '../core/types';
@@ -30,9 +33,8 @@ const EPS = 1e-4;
 
 export function layerDefs(l: Layer): ParamDef[] {
   const typed = l.kind === 'gen' ? [...(getGen(l.gen)?.params ?? []), ...TRAIL_PARAMS] : l.kind === 'video' ? VIDEO_PARAMS : l.kind === 'comp' ? COMP_PARAMS : MEDIA_PARAMS;
-  const key = l.kind === 'video' || l.kind === 'image' ? KEY_PARAMS : [];
   const time = isRemapped(l) ? [timeDef(l, null)] : [];
-  return [...time, ...typed, ...key, ...COMMON_PARAMS, ...GRADE_PARAMS];
+  return [...time, ...typed, ...COMMON_PARAMS];
 }
 
 /** keyframed params of a layer (and its masks), in inspector order */
@@ -54,13 +56,19 @@ export function layerTracks(l: Layer): KeyTrack[] {
   };
   add(l.params, 'p.', defs);
   l.masks.forEach((m, i) => add(m.params, `m.${m.id}.`, getGen(m.gen)?.params ?? [], `Mask ${i + 1}`));
+  for (const e of effectsOf(l)) {
+    const def = effectDef(e.type);
+    add(e.params, `e.${e.id}.`, def?.params ?? [], def?.name ?? e.type);
+  }
   return out;
 }
 
-function paramMap(l: Draft<Layer>, path: string): Draft<ParamMap> | undefined {
+/** the param map a path points into: the clip's own, a mask's or an effect's */
+export function paramMap<L extends Layer | Draft<Layer>>(l: L, path: string): L['params'] | undefined {
   if (path.startsWith('p.')) return l.params;
-  const [, maskId] = path.split('.');
-  return l.masks.find((m) => m.id === maskId)?.params;
+  const [kind, id] = path.split('.');
+  if (kind === 'e') return effectsOf(l).find((e) => e.id === id)?.params as L['params'] | undefined;
+  return l.masks.find((m) => m.id === id)?.params;
 }
 const paramKey = (path: string) => path.slice(path.lastIndexOf('.') + 1);
 
@@ -90,18 +98,29 @@ function keysOf(p: Draft<Project>, r: KeyRef): Draft<Keyframe>[] | undefined {
 export const sameKey = (a: KeyRef, b: KeyRef) => a.layer === b.layer && a.path === b.path && Math.abs(a.t - b.t) < EPS;
 export const isKeySel = (r: KeyRef) => store.state.keySel.some((k) => sameKey(k, r));
 
-/** move keys (each from its own time `from[i]` to `from[i] + dt`); returns the new refs */
-export function moveKeys(refs: KeyRef[], from: number[], dt: number, merge: string): KeyRef[] {
-  const next = refs.map((r, i) => ({ ...r, t: Math.max(0, +(from[i] + dt).toFixed(4)) }));
-  store.edit((p) => {
-    refs.forEach((r, i) => {
-      const ks = keysOf(p, r);
-      const k = ks?.find((x) => Math.abs(x.t - r.t) < EPS);
-      if (k) k.t = next[i].t;
-    });
-    for (const r of refs) keysOf(p, r)?.sort((a, b) => a.t - b.t);
-  }, merge);
-  return next;
+/**
+ * A drag of keys. Every move rewrites the lists from the ones it began with, so passing over a key doesn't disturb it;
+ * one left under a moved key goes. `dup`: copies move, the originals stay. Returns the move: by `dt` → the new refs.
+ */
+export function keyDrag(refs: KeyRef[], dup: boolean, merge: string): (dt: number) => KeyRef[] {
+  const lists = new Map<string, { layer: string; path: string; keys: Keyframe[]; at: Set<number> }>();
+  for (const r of refs) {
+    const id = `${r.layer}|${r.path}`;
+    let l = lists.get(id);
+    if (!l) lists.set(id, (l = { layer: r.layer, path: r.path, keys: paramKeys(r.layer, r.path), at: new Set() }));
+    const j = l.keys.findIndex((k) => Math.abs(k.t - r.t) < EPS);
+    if (j >= 0) l.at.add(j);
+  }
+  return (dt) => {
+    const fps = store.state.project.fps;
+    const to = (t: number) => Math.max(0, onFrame(t + dt, fps));
+    writeKeys([...lists.values()].map((l) => {
+      const moved = l.keys.filter((_, j) => l.at.has(j)).map((k) => ({ ...k, t: to(k.t) }));
+      const rest = l.keys.filter((k, j) => (dup || !l.at.has(j)) && !moved.some((q) => Math.abs(q.t - k.t) < EPS));
+      return { layer: l.layer, path: l.path, keys: [...moved, ...rest].sort((x, y) => x.t - y.t) };
+    }), merge);
+    return refs.map((r) => ({ ...r, t: to(r.t) }));
+  };
 }
 
 export function deleteKeys(refs: KeyRef[]) {
@@ -134,21 +153,9 @@ export function setEase(refs: KeyRef[], e: Easing) {
   });
 }
 
-/** leave a copy of each key in place (alt-drag): the originals then move on, the copies stay behind */
-export function duplicateKeys(refs: KeyRef[], merge: string) {
-  store.edit((p) => {
-    for (const r of refs) {
-      const ks = keysOf(p, r);
-      const k = ks?.find((x) => Math.abs(x.t - r.t) < EPS);
-      if (ks && k) ks.push({ ...k });
-    }
-    for (const r of refs) keysOf(p, r)?.sort((a, b) => a.t - b.t);
-  }, merge);
-}
-
 // ---- clipboard --------------------------------------------------------------------------------
 
-interface ClipKey { layer: string; path: string; dt: number; k: Keyframe }
+interface ClipKey { layer: string; path: string; dt: number; k: Keyframe; /** effect keys: the effect's type */ fx?: string }
 let clip: ClipKey[] = [];
 
 export function copyKeys(refs: KeyRef[]): number {
@@ -156,7 +163,9 @@ export function copyKeys(refs: KeyRef[]): number {
   const out: ClipKey[] = [];
   for (const r of refs) {
     const k = keysOf(p as Draft<Project>, r)?.find((x) => Math.abs(x.t - r.t) < EPS);
-    if (k) out.push({ layer: r.layer, path: r.path, dt: r.t, k: JSON.parse(JSON.stringify(k)) });
+    const l = clipsOf(p as Draft<Project>).find((x) => x.id === r.layer);
+    const fx = l && r.path.startsWith('e.') ? effectsOf(l).find((e) => e.id === r.path.split('.')[1])?.type : undefined;
+    if (k) out.push({ layer: r.layer, path: r.path, dt: r.t, k: JSON.parse(JSON.stringify(k)), fx });
   }
   if (!out.length) return 0;
   const t0 = Math.min(...out.map((c) => c.dt));
@@ -169,7 +178,8 @@ export const hasClipKeys = () => clip.length > 0;
 
 /**
  * Paste the copied keys with the earliest one at `t`. They go to the selected layer when there is one
- * (same param names; mask keys only onto their own layer), else back to the layer they came from.
+ * (same param names; mask keys only onto their own layer, effect keys onto its effect of the same type), else back to
+ * the layer they came from.
  * Keys already at a pasted time are replaced. Selects the pasted keys.
  */
 export function pasteKeys(t: number): boolean {
@@ -182,18 +192,24 @@ export function pasteKeys(t: number): boolean {
       const layerId = target ?? c.layer;
       if (c.path.startsWith('m.') && layerId !== c.layer) continue;
       const l = clipsOf(p).find((x) => x.id === layerId);
-      const map = l && paramMap(l, c.path);
-      if (!l || !map) continue;
       const key = paramKey(c.path);
+      let path = c.path;
+      if (c.fx && layerId !== c.layer) {
+        const to = l && effectsOf(l).find((e) => e.type === c.fx);
+        if (!to) continue;
+        path = `e.${to.id}.${key}`;
+      }
+      const map = l && paramMap(l, path);
+      if (!l || !map) continue;
       // skip params the target layer doesn't have (e.g. gen-specific ones)
-      if (layerId !== c.layer && !(key in map) && !layerDefs(l as Layer).some((d) => d.key === key)) continue;
+      if (layerId !== c.layer && !c.fx && !(key in map) && !layerDefs(l as Layer).some((d) => d.key === key)) continue;
       const nt = Math.max(0, +(t + c.dt).toFixed(4));
       const a = setKey(map[key] as any, nt, c.k.v, c.k.e);
       const k = a.$k!.find((x) => Math.abs(x.t - nt) < EPS)!;
       delete k.hi; delete k.ho; delete k.br;
       Object.assign(k, c.k.hi ? { hi: [...c.k.hi] } : {}, c.k.ho ? { ho: [...c.k.ho] } : {}, c.k.br ? { br: true } : {});
       map[key] = a as any;
-      pasted.push({ layer: layerId, path: c.path, t: nt });
+      pasted.push({ layer: layerId, path, t: nt });
     }
   });
   if (pasted.length) store.set({ keySel: pasted, sel: { layerId: pasted[0].layer } });
@@ -262,6 +278,10 @@ export function writeKeys(lists: { layer: string; path: string; keys: Keyframe[]
 /** the definition of a param path of a clip (range, step), if its generator still has it */
 export function pathDef(l: Layer, path: string): ParamDef | undefined {
   if (path.startsWith('p.')) return layerDefs(l).find((d) => d.key === paramKey(path));
+  if (path.startsWith('e.')) {
+    const e = effectsOf(l).find((x) => x.id === path.split('.')[1]);
+    return e && effectDef(e.type)?.params.find((d) => d.key === paramKey(path));
+  }
   const m = l.masks.find((x) => x.id === path.split('.')[1]);
   return m && getGen(m.gen)?.params.find((d) => d.key === paramKey(path));
 }

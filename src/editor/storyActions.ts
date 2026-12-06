@@ -3,7 +3,7 @@ import { uid } from '../core/project';
 import { emptyStoryboard, parseLRC, pickOf, refKey, refMediaId } from '../core/storyboard';
 import { allLayers } from '../core/timeline';
 import type { BoardItem, MediaItem, StockProvider, StockRef, Storyboard } from '../core/types';
-import { GENERATORS } from '../gen/registry';
+import { allGenerators } from '../gen/registry';
 import { store } from './store';
 
 export interface ServiceStatus {
@@ -97,7 +97,7 @@ function context() {
     brief: b.brief,
     timedLyrics: p.lyrics?.lines.some((l) => l.words.length) ? p.lyrics.lines.filter((l) => l.words.length).map((l) => ({ t: l.words[0].t, text: l.words.map((w) => w.w).join(' ') })) : parseLRC(b.brief.lyrics),
     ideas: b.board.filter((i) => (i.kind === 'idea' || i.kind === 'note') && i.text?.trim()).map((i) => ({ text: i.text!, tags: i.tags })),
-    generators: GENERATORS.map((g) => ({ id: g.id, name: g.name, category: g.category })),
+    generators: allGenerators().map((g) => ({ id: g.id, name: g.name, category: g.category })),
     localMedia: s.media.filter((m) => !/^(pexels|pixabay|mixkit)-/.test(m.id)).map((m) => ({ id: m.id, kind: m.kind, duration: m.duration })),
     range: null,
     keep: [],

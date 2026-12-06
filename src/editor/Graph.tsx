@@ -1,14 +1,15 @@
 // Graph editor in the timeline: a row under a track that draws the value curves of the params switched into it (the graph
 // button on a keyframe row, or next to a param's name in the Inspector). Keys drag in time and value, bezier keys show
 // handles, double-click adds a key, right-click has the easings and handle kinds. Time runs with the timeline.
+import { onFrame } from '../core/frames';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { handlesAt, type Handle } from '../core/curve';
 import { baseAt, insertKey, isAnimated, segNumber, setKey, sortedKeys, type ParamDef } from '../core/params';
 import type { Animated, Keyframe, Layer, ParamValue } from '../core/types';
 import {
-  deleteKeys, graphId, isNumberRow, paramKeys, pathDef, sameKey, writeKeys, type KeyRow,
-} from './dopesheet';
+  deleteKeys, graphId, isNumberRow, paramKeys, pathDef, sameKey, writeKeys, type KeyRow, paramMap } from './dopesheet';
+import { effectsOf } from '../core/effects';
 import { EASE_LABELS } from './Easing';
 import { fmtTime, store, useStore, useTime, type KeyRef } from './store';
 import { findClip } from './tracks';
@@ -71,9 +72,7 @@ interface Series { path: string; label: string; group: string; color: string; pa
 
 function partsOf(path: string, clips: Layer[]): Part[] {
   return clips.flatMap((l) => {
-    let raw: ParamValue | undefined;
-    if (path.startsWith('p.')) raw = l.params[path.slice(2)];
-    else { const [, id, key] = path.split('.'); raw = l.masks.find((m) => m.id === id)?.params[key]; }
+    const raw: ParamValue | undefined = paramMap(l, path)?.[path.slice(path.lastIndexOf('.') + 1)];
     return isAnimated(raw) && raw.$k?.length ? [{ layer: l, raw, keys: sortedKeys(raw), def: pathDef(l, path) }] : [];
   });
 }
@@ -125,7 +124,7 @@ function legal(v: number, def: ParamDef | undefined, was: number): number {
   return def?.step !== undefined && def.step >= 1 && Number.isInteger(def.step) ? Math.round(v) : r4(v);
 }
 
-/** the graph button beside a param's name in the Inspector: only for a clip's (or its mask's) keyframed numbers */
+/** the graph button beside a param's name in the Inspector: only for a clip's (or its masks' / effects') keyframed numbers */
 export const ParamGraphButton: React.FC<{ id: string; raw: ParamValue | undefined }> = ({ id, raw }) => {
   const graph = useStore((s) => s.graph);
   const layerId = useStore((s) => s.sel.layerId);
@@ -136,6 +135,11 @@ export const ParamGraphButton: React.FC<{ id: string; raw: ParamValue | undefine
   const m = id.match(/^m(\d+)\.(.+)$/);
   if (id.startsWith('p.') && l.params[id.slice(2)] === raw) path = id;
   else if (m && l.masks[+m[1]]?.params[m[2]] === raw) path = `m.${l.masks[+m[1]].id}.${m[2]}`;
+  else if (id.startsWith('fx.')) {
+    const key = id.slice(id.lastIndexOf('.') + 1);
+    const e = effectsOf(l).find((x) => x.params[key] === raw);
+    if (e) path = `e.${e.id}.${key}`;
+  }
   if (!path) return null;
   const on = graph.includes(graphId(l.track, path));
   return (
@@ -311,17 +315,17 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     const ranges = rangesNow();
     let moved = false;
     let last: { dt: number; at: KeyRef[] } = { dt: 0, at: sel };
-    /** the lists with the picked keys moved; `settle`: a key left under a moved one goes */
-    const build = (dt: number, dy: number, settle: boolean) => {
+    /** the lists with the picked keys moved (a key under a moved one goes) */
+    const build = (dt: number, dy: number) => {
+      const fps = store.state.project.fps;
       const refs: KeyRef[] = [];
       const out = moving.map((l) => {
         const picked = l.at.map((j) => {
           const k = l.keys[j];
           const nv = l.s && typeof k.v === 'number' && dy ? legal(k.v - (dy / inner) * (l.s.hi - l.s.lo), l.def, k.v) : k.v;
-          return { ...k, t: Math.max(0, r4(k.t + dt)), v: nv };
+          return { ...k, t: Math.max(0, onFrame(k.t + dt, fps)), v: nv };
         });
-        let rest = l.keys.filter((_, j) => dup || !l.at.includes(j));
-        if (settle) rest = rest.filter((k) => !picked.some((q) => Math.abs(q.t - k.t) < 1e-3));
+        const rest = l.keys.filter((k, j) => (dup || !l.at.includes(j)) && !picked.some((q) => Math.abs(q.t - k.t) < 1e-3));
         for (const q of picked) refs.push({ layer: l.layer, path: l.path, t: q.t });
         return { layer: l.layer, path: l.path, keys: [...picked, ...rest].sort((a, b) => a.t - b.t) };
       });
@@ -329,7 +333,6 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
       store.set({ keySel: refs });
       return refs;
     };
-    let lastDy = 0;
     setDrag({ ranges, at: { ref } });
     follow((ev) => {
       let dx = ev.clientX - sx, dy = ev.clientY - sy;
@@ -338,15 +341,13 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
       if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } // Shift: only time, or only value
       // a few px of slack sideways, so that changing a value doesn't retime the key
       const dt = Math.abs(dx) < 4 ? 0 : Math.max(-minT, snap(kt + dx / zoom, ev.altKey && !dup) - kt);
-      lastDy = dy;
-      const refs = build(dt, dy, false);
+      const refs = build(dt, dy);
       const mine = refs.find((r) => r.layer === ref.layer && r.path === ref.path && Math.abs(r.t - r4(kt + dt)) < 1e-3);
       last = { dt, at: refs };
       setDrag({ ranges, at: mine ? { ref: mine } : undefined });
     }, () => {
       setDrag(null);
-      if (moved) build(last.dt, lastDy, true);
-      store.seek(r4(kt + last.dt));
+      store.seek(kt + last.dt);
     });
   };
 
@@ -399,7 +400,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     if (hit && hit.kind !== 'curve') return;
     const s = hit?.s ?? active;
     if (!s) return;
-    const t = r4(Math.max(0, hit ? hit.t : T(x)));
+    const t = onFrame(Math.max(0, hit ? hit.t : T(x)), store.state.project.fps);
     const p = hit?.p ?? s.parts.find((q) => { const [a, b] = span(q); return t >= a && t <= b; });
     if (!p || p.layer.locked) return;
     const raw = { ...p.raw, $k: paramKeys(p.layer.id, s.path) };

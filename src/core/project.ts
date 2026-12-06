@@ -56,7 +56,7 @@ export function newGenLayer(gen: string, start: number, end: number, name?: stri
     end,
     fadeIn: 0,
     fadeOut: 0,
-    blend: g.category === 'visualizer' || g.category === 'shader' ? 'screen' : 'normal',
+    blend: g.blend ?? (g.category === 'visualizer' || g.category === 'shader' ? 'screen' : 'normal'),
     params: { ...defaults(COMMON_PARAMS), ...defaults(g.params) },
     masks: [],
   };

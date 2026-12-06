@@ -27,6 +27,7 @@ export const IMAGE_SIZES = [
   { id: '1280', w: 1280, h: 768, label: '1280×768' },
 ];
 const IDLE_MS = 10 * 60_000;
+const NO_ENV = 'no .venv-mflux yet: see the setup at the top of analyze/imgworker.py';
 
 interface Worker {
   proc: ChildProcess;
@@ -51,7 +52,7 @@ export function imageApi(root: string, project: string) {
   function worker(): Worker {
     if (G.__mvImgWorker) return G.__mvImgWorker;
     const exe = py();
-    if (!exe) throw new Error('no .venv-mflux yet: see the setup at the top of analyze/imgworker.py');
+    if (!exe) throw new Error(NO_ENV);
     const proc = spawn(exe, [path.join(root, 'analyze', 'imgworker.py')], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     const w: Worker = { proc, ready: null as any, pending: new Map(), idle: null, busy: 0, chain: Promise.resolve() };
     const tail: string[] = [];
@@ -133,26 +134,65 @@ export function imageApi(root: string, project: string) {
     else r.t.finish('cancelled');
   }
 
-  return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
+  /** where a picture stands */
+  function statusOf(out: string): { state: string; error?: string; stage?: string; done?: number; total?: number; ahead?: number; secs?: number } {
+    const all = jobs.all().filter((x) => x.kind === 'image');
+    const j = all.filter((x) => x.meta.key === out).pop();
+    const secs = SECS.get(out);
+    if (fs.existsSync(path.join(project, out)) && (!j || j.state === 'done')) return { state: 'done', secs };
+    if (!j) return { state: 'error', error: 'not running' };
+    const live = (x: { state: string }) => x.state === 'running' || x.state === 'queued';
+    const running = j.state === 'running';
+    const queued = running && (j.detail === 'queued' || !j.detail);
+    // pictures that will be made before this one: every unfinished one created earlier
+    const ahead = queued ? all.slice(0, all.indexOf(j)).filter(live).length : 0;
+    return { state: j.state === 'cancelled' ? 'error' : j.state, error: j.state === 'cancelled' ? 'cancelled' : j.error, stage: queued ? 'queued' : j.detail, done: j.done, total: j.total, ahead, secs };
+  }
+
+  /** put a picture in the queue; the file lands at `out` (project-relative) when done. Throws what is wrong. */
+  function start(o: { prompt?: unknown; width?: unknown; height?: unknown; seed?: unknown; steps?: unknown; ref?: unknown }, /** made for a generation, which lists it itself */ gen?: boolean): { out: string; cached: boolean; seed?: number } {
+    const prompt = String(o.prompt ?? '').trim();
+    if (!prompt) throw new Error('nothing to generate: the prompt is empty');
+    if (!py()) throw new Error(NO_ENV);
+    const clamp = (v: unknown, d: number) => Math.max(256, Math.min(1536, Math.floor((Math.round(Number(v)) || d) / 32) * 32));
+    const width = clamp(o.width, 1024), height = clamp(o.height, 1024);
+    // an edit with no size asked for keeps the source picture's size
+    const match = !!o.ref && !o.width && !o.height;
+    const steps = Math.max(1, Math.min(12, Math.round(Number(o.steps)) || 4));
+    const seed = Number.isFinite(Number(o.seed)) ? Math.abs(Math.round(Number(o.seed))) % 2 ** 31 : Math.floor(Math.random() * 2 ** 31);
+    // a reference image makes it an edit (DreamLite takes one source image; the result has its size)
+    let ref: string | null = null;
+    if (o.ref) {
+      const abs = path.resolve(project, String(o.ref));
+      if (!abs.startsWith(project + path.sep) || !/\.(png|jpe?g|webp)$/i.test(abs) || !fs.existsSync(abs)) throw new Error(`reference image not found: ${o.ref}`);
+      ref = abs;
+    }
+    const hash = crypto.createHash('sha1').update(JSON.stringify([prompt, width, height, steps, seed, ref, match])).digest('hex').slice(0, 8);
+    const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'image';
+    const out = `ideas/gen-${slug}-${hash}.png`;
+    if (fs.existsSync(path.join(project, out))) return { out, cached: true };
+    if (!jobs.active('image', out)) {
+      const w = worker();
+      fs.mkdirSync(dir, { recursive: true });
+      const r: Req = { t: null as any, id: null, cancelled: false };
+      r.t = jobs.track({ kind: 'image', title: `${ref ? 'Edit' : 'Image'} ${ref ? '' : `${width}×${height} `}· ${prompt.slice(0, 40)}`, meta: { key: out, width, height, seed, ...(gen ? { gen: true } : {}) }, cancel: () => cancel(out) });
+      r.t.update({ detail: 'queued' });
+      reqs.set(out, r);
+      generate(w, r, { prompt, width, height, steps, seed, ref, match, out: path.join(project, out) })
+        .then((secs) => { SECS.set(out, secs); r.t.finish(); }, (e) => r.t.finish(String(e instanceof Error ? e.message : e)))
+        .finally(() => reqs.delete(out));
+    }
+    return { out, cached: false, seed };
+  }
+
+  const handler = async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
     if (p === '/api/plan/generate/info' && req.method === 'GET') {
       send(res, 200, { ready: !!py(), loaded: !!G.__mvImgWorker, sizes: IMAGE_SIZES });
       return true;
     }
     if (p === '/api/plan/generate/status' && req.method === 'GET') {
-      const out = String(url.searchParams.get('out') ?? '');
-      const all = jobs.all().filter((x) => x.kind === 'image');
-      const j = all.filter((x) => x.meta.key === out).pop();
-      const secs = SECS.get(out);
-      if (fs.existsSync(path.join(project, out)) && (!j || j.state === 'done')) send(res, 200, { state: 'done', secs });
-      else if (j) {
-        const live = (x: { state: string }) => x.state === 'running' || x.state === 'queued';
-        const running = j.state === 'running';
-        const queued = running && (j.detail === 'queued' || !j.detail);
-        // pictures that will be made before this one: every unfinished one created earlier
-        const ahead = queued ? all.slice(0, all.indexOf(j)).filter(live).length : 0;
-        send(res, 200, { state: j.state === 'cancelled' ? 'error' : j.state, error: j.state === 'cancelled' ? 'cancelled' : j.error, stage: queued ? 'queued' : j.detail, done: j.done, total: j.total, ahead, secs });
-      } else send(res, 200, { state: 'error', error: 'not running' });
+      send(res, 200, statusOf(String(url.searchParams.get('out') ?? '')));
       return true;
     }
     if (p === '/api/plan/generate/cancel' && req.method === 'POST') {
@@ -163,41 +203,13 @@ export function imageApi(root: string, project: string) {
     }
     if (p === '/api/plan/generate' && req.method === 'POST') {
       const o = await body();
-      const prompt = String(o.prompt ?? '').trim();
-      if (!prompt) { send(res, 400, { error: 'nothing to generate: the prompt is empty' }); return true; }
-      if (!py()) { send(res, 400, { error: 'no .venv-mflux yet: see the setup at the top of analyze/imgworker.py' }); return true; }
-      const clamp = (v: unknown, d: number) => Math.max(256, Math.min(1536, Math.floor((Math.round(Number(v)) || d) / 32) * 32));
-      const width = clamp(o.width, 1024), height = clamp(o.height, 1024);
-      // an edit with no size asked for keeps the source picture's size
-      const match = !!o.ref && !o.width && !o.height;
-      const steps = Math.max(1, Math.min(12, Math.round(Number(o.steps)) || 4));
-      const seed = Number.isFinite(Number(o.seed)) ? Math.abs(Math.round(Number(o.seed))) % 2 ** 31 : Math.floor(Math.random() * 2 ** 31);
-      // a reference image makes it an edit (DreamLite takes one source image; the result has its size)
-      let ref: string | null = null;
-      if (o.ref) {
-        const abs = path.resolve(project, String(o.ref));
-        if (!abs.startsWith(project + path.sep) || !/\.(png|jpe?g|webp)$/i.test(abs) || !fs.existsSync(abs)) { send(res, 400, { error: `reference image not found: ${o.ref}` }); return true; }
-        ref = abs;
-      }
-      const hash = crypto.createHash('sha1').update(JSON.stringify([prompt, width, height, steps, seed, ref, match])).digest('hex').slice(0, 8);
-      const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'image';
-      const out = `ideas/gen-${slug}-${hash}.png`;
-      if (fs.existsSync(path.join(project, out))) { send(res, 200, { out, cached: true }); return true; }
-      if (!jobs.active('image', out)) {
-        let w: Worker;
-        try { w = worker(); } catch (e) { send(res, 400, { error: String(e instanceof Error ? e.message : e) }); return true; }
-        fs.mkdirSync(dir, { recursive: true });
-        const r: Req = { t: null as any, id: null, cancelled: false };
-        r.t = jobs.track({ kind: 'image', title: `${ref ? 'Edit' : 'Image'} ${ref ? '' : `${width}×${height} `}· ${prompt.slice(0, 40)}`, meta: { key: out, width, height, seed }, cancel: () => cancel(out) });
-        r.t.update({ detail: 'queued' });
-        reqs.set(out, r);
-        generate(w, r, { prompt, width, height, steps, seed, ref, match, out: path.join(project, out) })
-          .then((secs) => { SECS.set(out, secs); r.t.finish(); }, (e) => r.t.finish(String(e instanceof Error ? e.message : e)))
-          .finally(() => reqs.delete(out));
-      }
-      send(res, 200, { out, cached: false, seed });
+      try { send(res, 200, start(o)); }
+      catch (e) { send(res, 400, { error: String(e instanceof Error ? e.message : e) }); }
       return true;
     }
     return false;
   };
+  return Object.assign(handler, { start, statusOf, cancel, ready: () => !!py(), why: NO_ENV });
 }
+
+export type ImageApi = ReturnType<typeof imageApi>;

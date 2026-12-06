@@ -1,6 +1,8 @@
 // Timeline editing on tracks: the open composition, clip placement, track operations, nesting (precompose),
 // compositions as media, and the media → timeline drag source. Pure model rules live in core/timeline.ts.
+import { onFrame, during } from '../core/frames';
 import type { Draft } from 'immer';
+import { shiftLayerKeys } from '../core/effects';
 import { shiftKeys } from '../core/params';
 import { newCompLayer, newMediaLayer, uid } from '../core/project';
 import { isRemapped, sourceTime } from '../core/remap';
@@ -29,12 +31,8 @@ function selTrack(): string | undefined {
   return findClip(s.sel.layerId)?.track;
 }
 
-/** shift a clip's keyframes (and its masks') by dt */
-export function shiftClipKeys(l: { params: ParamMap; masks: { params: ParamMap }[] }, dt: number) {
-  if (!dt) return;
-  l.params = shiftKeys(l.params, dt);
-  l.masks.forEach((m) => (m.params = shiftKeys(m.params, dt)));
-}
+/** shift a clip's keyframes (its masks' and effects' too) by dt */
+export const shiftClipKeys = shiftLayerKeys;
 
 /**
  * Add a clip to the open composition and select it.
@@ -185,10 +183,11 @@ export function srcSpan(src: Src, t: number, comp: string | null = store.state.c
     return [t, t + Math.max(0.1, c?.duration ?? 4)];
   }
   const m = s.media.find((x) => x.id === src.id);
-  if (m?.kind === 'video' && m.duration > 0) return [t, t + m.duration];
+  // footage: the whole frames it has
+  if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * p.fps + 0.01)) / p.fps];
   // images: to the end of the song section under t (main timeline), else 8 s
   const sec = !comp ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
-  return [t, Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + 8)];
+  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + 8), p.fps)];
 }
 
 export function srcName(src: Src): string {
@@ -238,6 +237,18 @@ export function replaceSource(layerId: string, src: Src) {
 
 /** which source a clip links to (footage or composition) */
 export const clipSrc = (l: Layer): Src | null => (l.kind === 'comp' && l.comp ? { kind: 'comp', id: l.comp } : l.media ? { kind: 'media', id: l.media } : null);
+
+// ---- isolation --------------------------------------------------------------------------------------------------
+
+/** show a clip alone on the player; a playhead off the clip moves onto it (to `at`, else its start) */
+export function isolateClip(id: string, at?: number) {
+  const l = findClip(id);
+  if (!l) return;
+  store.set({ isolate: id, sel: { layerId: id }, keySel: [] });
+  if (!during(store.time, l.start, l.end)) store.seek(Math.max(l.start, Math.min(l.end - 1 / store.state.project.fps, at ?? l.start)));
+}
+
+export const exitIsolation = () => store.set({ isolate: null });
 
 // ---- compositions -----------------------------------------------------------------------------------------------
 

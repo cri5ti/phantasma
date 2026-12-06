@@ -1,5 +1,6 @@
 import type React from 'react';
 import { parseColor, type ParamDef, type Values } from '../core/params';
+import { pivotOffset } from '../core/xform';
 
 /** Params every layer has (transform + look). */
 export const COMMON_PARAMS: ParamDef[] = [
@@ -8,6 +9,8 @@ export const COMMON_PARAMS: ParamDef[] = [
   { key: 'y', label: 'Offset Y', type: 'number', default: 0, min: -2000, max: 2000, step: 1, group: 'Layer' },
   { key: 'scale', type: 'number', default: 1, min: 0, max: 5, step: 0.001, group: 'Layer' },
   { key: 'rotation', type: 'number', default: 0, min: -360, max: 360, step: 0.1, group: 'Layer' },
+  { key: 'pivotX', label: 'Center X', type: 'number', default: 0.5, min: -0.5, max: 1.5, step: 0.005, group: 'Layer', hint: 'transform center: the point Scale, Rotation and the 3D turns hold still. 0 = left edge, 1 = right edge of the stage (follows Offset X/Y)' },
+  { key: 'pivotY', label: 'Center Y', type: 'number', default: 0.5, min: -0.5, max: 1.5, step: 0.005, group: 'Layer', hint: 'transform center: 0 = top edge, 1 = bottom edge of the stage' },
   { key: 'blur', type: 'number', default: 0, min: 0, max: 80, step: 0.1, group: 'Look' },
   { key: 'brightness', type: 'number', default: 1, min: 0, max: 4, step: 0.01, group: 'Look' },
   { key: 'contrast', type: 'number', default: 1, min: 0, max: 4, step: 0.01, group: 'Look' },
@@ -16,11 +19,9 @@ export const COMMON_PARAMS: ParamDef[] = [
   { key: 'invert', type: 'number', default: 0, min: 0, max: 1, step: 0.01, group: 'Look' },
   // 3D: the layer is a flat card turned in perspective (no bending). Layers never intersect each other in depth —
   // each one is flattened in stack order, like cut-paper layers of a pop-up book.
-  { key: 'rotX', label: 'Tilt X°', type: 'number', default: 0, min: -180, max: 180, step: 0.1, group: '3D', hint: 'rotation around the horizontal axis through the pivot (pop-up: hinge at the bottom, pivot Y = 1)' },
-  { key: 'rotY', label: 'Turn Y°', type: 'number', default: 0, min: -180, max: 180, step: 0.1, group: '3D', hint: 'rotation around the vertical axis through the pivot (book page: pivot X = 0 or 1)' },
+  { key: 'rotX', label: 'Tilt X°', type: 'number', default: 0, min: -180, max: 180, step: 0.1, group: '3D', hint: 'rotation around the horizontal axis through the transform center (pop-up: hinge at the bottom, Center Y = 1)' },
+  { key: 'rotY', label: 'Turn Y°', type: 'number', default: 0, min: -180, max: 180, step: 0.1, group: '3D', hint: 'rotation around the vertical axis through the transform center (book page: Center X = 0 or 1)' },
   { key: 'z', label: 'Depth Z', type: 'number', default: 0, min: -4000, max: 1500, step: 1, group: '3D', hint: 'move toward (+) / away from (−) the camera, px' },
-  { key: 'pivotX', label: 'Pivot X', type: 'number', default: 0.5, min: -0.5, max: 1.5, step: 0.005, group: '3D', hint: '0 = left edge, 1 = right edge (follows Offset X/Y)' },
-  { key: 'pivotY', label: 'Pivot Y', type: 'number', default: 0.5, min: -0.5, max: 1.5, step: 0.005, group: '3D', hint: '0 = top edge, 1 = bottom edge' },
   { key: 'persp', label: 'Perspective', type: 'number', default: 1800, min: 200, max: 12000, step: 10, group: '3D', hint: 'camera distance in px: smaller = stronger perspective' },
   { key: 'depth', label: 'Parallax depth', type: 'number', default: 1, min: 0, max: 3, step: 0.01, group: '3D',
     hint: 'distance for the camera parallax: equal to the camera Focus depth = stays put, smaller = behind (slides with the camera), bigger = in front (slides against it)' },
@@ -57,9 +58,11 @@ export function cameraMatrix(cam: CamState, d: number, W: number, H: number): DO
   return new DOMMatrix().translate(W / 2 - cam.x * p, H / 2 - cam.y * p).rotate(-cam.rot * d).scale(1 + (cam.zoom - 1) * d).translate(-W / 2, -H / 2);
 }
 
-/** The layer's 2D transform (applyTransform) as a matrix in stage px. */
+/** The layer's 2D transform (applyTransform) as a matrix in stage px: scale + rotation about the transform center, then the offset. */
 export function layerMatrix(c: Values, W: number, H: number): DOMMatrix {
-  return new DOMMatrix().translate(W / 2 + c.x, H / 2 + c.y).rotate(c.rotation).scale(c.scale).translate(-W / 2, -H / 2);
+  const [dx, dy] = pivotOffset(c as { pivotX: number; pivotY: number }, W, H);
+  const px = W / 2 + dx, py = H / 2 + dy;
+  return new DOMMatrix().translate(px + c.x, py + c.y).rotate(c.rotation).scale(c.scale).translate(-px, -py);
 }
 
 /** CSS transform of the camera for a layer at parallax depth d (about the stage centre). */
@@ -75,14 +78,14 @@ const has3d = (c: Values) => !!(c.rotX || c.rotY || c.z);
 
 /** CSS for the layer's 3D card turn: `perspective` goes on the wrapper, `transform` on the content (stage px). */
 export function css3d(c: Values, W: number, H: number, include2d: boolean): { wrap: React.CSSProperties; transform: string } {
-  const t2 = `rotate(${c.rotation}deg) scale(${c.scale})`;
+  // the origin stays at the stage centre: move to the transform center, turn / scale, move back
+  const [dx, dy] = pivotOffset(c as { pivotX: number; pivotY: number }, W, H);
+  const t2 = `translate(${dx}px, ${dy}px) rotate(${c.rotation}deg) scale(${c.scale}) translate(${-dx}px, ${-dy}px)`;
   if (!has3d(c)) return { wrap: {}, transform: include2d ? `translate(${c.x}px, ${c.y}px) ${t2}` : 'none' };
-  const dx = (c.pivotX - 0.5) * W, dy = (c.pivotY - 0.5) * H;
-  // origin stays at the centre; move to the pivot, turn, move back (so 2D rotate/scale keep their centre pivot)
   const turn = `translate3d(${dx}px, ${dy}px, ${c.z}px) rotateX(${c.rotX}deg) rotateY(${c.rotY}deg) translate(${-dx}px, ${-dy}px)`;
   const transform = include2d
     ? `translate(${c.x}px, ${c.y}px) ${turn} ${t2}`
-    // generator canvases draw x/y/rotate/scale themselves: only the turn, with the pivot following the offset
+    // generator canvases draw x/y/rotate/scale themselves: only the turn, with the center following the offset
     : `translate(${c.x}px, ${c.y}px) ${turn} translate(${-c.x}px, ${-c.y}px)`;
   return { wrap: { perspective: `${Math.max(1, c.persp)}px`, perspectiveOrigin: '50% 50%' }, transform };
 }
@@ -135,6 +138,7 @@ export const MEDIA_PARAMS: ParamDef[] = [
   { key: 'focusX', label: 'Focus X', type: 'number', default: 0.5, min: 0, max: 1, step: 0.005, group: 'Media' },
   { key: 'focusY', label: 'Focus Y', type: 'number', default: 0.5, min: 0, max: 1, step: 0.005, group: 'Media' },
   { key: 'flipX', label: 'Flip X', type: 'bool', default: false, group: 'Media', static: true },
+  { key: 'stretch', label: 'Width ×', type: 'number', default: 1, min: 0.1, max: 4, step: 0.001, group: 'Media', hint: 'stretches the picture sideways on top of Scale (1 = its own proportions)' },
 ];
 
 export const VIDEO_PARAMS: ParamDef[] = [
@@ -145,6 +149,8 @@ export const VIDEO_PARAMS: ParamDef[] = [
   { key: 'speed', type: 'number', default: 1, min: 0, max: 4, step: 0.01, group: 'Media', static: true, hint: '0 = freeze: shows the single frame at Clip in' },
   { key: 'flow', label: 'Optical flow', type: 'bool', default: false, group: 'Media', static: true, hint: 'play an optical-flow interpolated copy of the clip (smooth slow motion) — compute it below; off or not computed = the original frames' },
   { key: 'loop', type: 'bool', default: true, group: 'Media', static: true },
+  // only with loop off (the inspector hides it otherwise)
+  { key: 'hold', label: 'Hold last frame', type: 'bool', default: false, group: 'Media', static: true, hint: 'past the end of the footage the last frame stays on screen; off = the clip can\'t be made longer than its footage (from Clip in)' },
 ];
 
 /** a composition placed as a clip */
@@ -166,16 +172,39 @@ export function cssFilter(c: Values, tintId?: string | null): string {
   return f.join(' ') || 'none';
 }
 
-/** Apply the common transform (around stage centre) to a 2D context drawing in stage units. */
+/** Apply the common transform (layerMatrix) to a 2D context drawing in stage units. */
 export function applyTransform(ctx: CanvasRenderingContext2D, c: Values, W: number, H: number) {
-  ctx.translate(W / 2 + c.x, H / 2 + c.y);
+  const [dx, dy] = pivotOffset(c as { pivotX: number; pivotY: number }, W, H);
+  const px = W / 2 + dx, py = H / 2 + dy;
+  ctx.translate(px + c.x, py + c.y);
   if (c.rotation) ctx.rotate((c.rotation * Math.PI) / 180);
   if (c.scale !== 1) ctx.scale(c.scale, c.scale);
-  ctx.translate(-W / 2, -H / 2);
+  ctx.translate(-px, -py);
 }
 
-export function cssTransform(c: Values): string {
-  return `translate(${c.x}px, ${c.y}px) rotate(${c.rotation}deg) scale(${c.scale})`;
+/**
+ * How much of the frame a fitted picture `r` leaves showing around it, per side (stage px, measured on the picture before
+ * the clip's transform and the camera): what an edge blur has to grow it by to fill the frame.
+ */
+export function frameNeed(c: Values, cam: CamState, r: { x: number; y: number; w: number; h: number }, flipX: boolean, W: number, H: number) {
+  const limit = 2 * Math.max(W, H);
+  // turned in 3D: not worth projecting, a generous margin does it
+  if (has3d(c)) return { l: W / 2, t: H / 2, r: W / 2, b: H / 2 };
+  let M = cameraMatrix(cam, c.depth, W, H).multiply(layerMatrix(c, W, H));
+  if (flipX) M = M.translate(W / 2, 0).scale(-1, 1).translate(-W / 2, 0);
+  if (Math.abs(M.a * M.d - M.b * M.c) < 1e-6) return { l: 0, t: 0, r: 0, b: 0 };
+  const inv = M.inverse();
+  const pts = [[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => inv.transformPoint({ x, y }));
+  const side = (n: number) => (n > 0.5 ? Math.min(limit, n) : 0);
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  return { l: side(r.x - Math.min(...xs)), t: side(r.y - Math.min(...ys)), r: side(Math.max(...xs) - r.x - r.w), b: side(Math.max(...ys) - r.y - r.h) };
+}
+
+/** The rect a media clip's picture takes (MEDIA_PARAMS values `m`): fitted, then stretched sideways about the stage centre. */
+export function mediaRect(m: Values, mw: number, mh: number, W: number, H: number) {
+  const r = fitRect(m.fit, mw, mh, W, H, m.focusX, m.focusY);
+  const s = Number.isFinite(m.stretch) && m.stretch > 0 ? m.stretch : 1;
+  return s === 1 ? r : { x: W / 2 + (r.x - W / 2) * s, y: r.y, w: r.w * s, h: r.h };
 }
 
 /** Fitted media rect in stage units (before the layer transform). */
@@ -187,17 +216,17 @@ export function fitRect(fit: string, mw: number, mh: number, W: number, H: numbe
 }
 
 // ---- colour grading ---------------------------------------------------------------------------------------------
-// Every layer can be graded (Inspector → Color / Color · Tones / Color · Channels). The grade is one SVG filter, applied
-// before the CSS look filters, identical in the editor and the final render:
+// The colour effects (Color, Tones, Channels — comp/effects). Each is the same grade restricted to its own settings:
+// an SVG filter on the clip, or the same math on the GPU when a pixel effect comes after it. Identical in the editor and
+// the final render:
 //   1. a transfer curve per channel (feComponentTransfer, 64 steps) built from exposure, white balance, channel
 //      gain / lift / gamma, tonal levels + colour balance (shadows / midtones / highlights), blacks / whites, contrast
 //   2. hue + saturation (one colour matrix)
 //   3. vibrance: saturation that leaves already-saturated colours alone (chroma-weighted blend)
-// Params live outside COMMON_PARAMS so new layers don't carry them; a neutral grade adds no filter at all.
+// A neutral grade does nothing at all.
 
 const NEUTRAL = '#808080';
 export const GRADE_PARAMS: ParamDef[] = [
-  { key: 'gBypass', label: 'Bypass grade', type: 'bool', default: false, group: 'Color', hint: 'compare with the ungraded picture' },
   { key: 'gExposure', label: 'Exposure', type: 'number', default: 0, min: -4, max: 4, step: 0.01, group: 'Color', hint: 'stops (+1 = twice as bright)' },
   { key: 'gTemp', label: 'Temperature', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Color', hint: 'cool (−) ↔ warm (+)' },
   { key: 'gTintGM', label: 'Tint', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Color', hint: 'green (−) ↔ magenta (+)' },
@@ -231,7 +260,7 @@ export const GRADE_PARAMS: ParamDef[] = [
   { key: 'gBGamma', label: 'Blue gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels' },
 ];
 
-/** starting looks (Inspector → Color → Look); values not listed go back to neutral */
+/** starting looks: a Color + a Tones effect; values not listed are neutral */
 export const GRADE_PRESETS: Record<string, Record<string, number | string>> = {
   'Teal & orange': { gContrast: 0.25, gSat: 1.05, gVibrance: 0.2, gShadowCol: '#1d6f86', gShadowAmt: 0.55, gHighCol: '#ff9b45', gHighAmt: 0.45, gMidCol: '#c98a5c', gMidAmt: 0.1 },
   'Warm film': { gTemp: 22, gContrast: 0.18, gBlacks: 0.04, gSat: 0.9, gHighCol: '#ffd59a', gHighAmt: 0.3, gShadowCol: '#5b3a2a', gShadowAmt: 0.25 },
@@ -267,7 +296,6 @@ const N_STEPS = 64;
 
 /** the grade as SVG filter parts, or null when the grade is neutral */
 export function gradeSpec(g: Values): GradeSpec | null {
-  if (g.gBypass === true) return null;
   const n = (k: string, d: number) => (typeof g[k] === 'number' && Number.isFinite(g[k]) ? g[k] as number : d);
   const exp = Math.pow(2, n('gExposure', 0));
   const temp = n('gTemp', 0) / 100, gm = n('gTintGM', 0) / 100;

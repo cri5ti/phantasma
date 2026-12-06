@@ -12,7 +12,7 @@ import { NumBox, NumControl, Slider } from './Slider';
 import { easeLabel, EasePicker, isEaseName } from './Easing';
 import { ParamGraphButton } from './Graph';
 
-const MOD_SOURCES: ModSource[] = ['bass', 'rms', 'mid', 'high', 'onset', 'centroid', 'beat', 'bar', 'lfo', 'sectionProgress', 'layerProgress'];
+export const MOD_SOURCES: ModSource[] = ['bass', 'rms', 'mid', 'high', 'onset', 'centroid', 'beat', 'bar', 'lfo', 'sectionProgress', 'layerProgress'];
 
 const MOD_HINT: Record<string, string> = {
   beat: 'release = pulse decay (s)',

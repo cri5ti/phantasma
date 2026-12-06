@@ -1,15 +1,17 @@
 import * as L from 'lucide-react';
 import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import type { Draft } from 'immer';
-import { CAMERA_PARAMS, COMMON_PARAMS, COMP_PARAMS, GRADE_PARAMS, GRADE_PRESETS, gradeSpec, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/common';
-import { auditionOf, compUses, containerOf, FLOW_HANDLE, flowCovers, flowRange, flowWindow, nestRate, type Container } from '../core/timeline';
+import { CAMERA_PARAMS, COMMON_PARAMS, COMP_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/common';
+import { auditionOf, compUses, containerOf, FLOW_HANDLE, flowCovers, flowRange, flowWindow, nestRate, trimLimits, type Container } from '../core/timeline';
 import { isRemapped, remapSlowest, setRemap, timeDef } from '../core/remap';
 import { defaults, type ParamDef } from '../core/params';
 import { newMask } from '../core/project';
+import { addTag, removeTag, setTag, TAG_MAX, taggable, tagsOf } from '../core/tags';
 import { BLEND_MODES, type Comp, type Layer, type Mask, type ParamValue, type Project } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
-import { getGen, GENERATORS } from '../gen/registry';
-import { isSceneId, loadScene, sceneError, sceneFile } from '../gen/scene';
+import { allGenerators, getGen } from '../gen/registry';
+import { isShaderId } from '../gen/userShaders';
+import { EffectsPanel, ShaderStatus } from './EffectsPanel';
 import { isRigId, loadRig, rigError, rigFile, rigInfo } from '../gen/rig';
 import { isLayerSrc, LAYER_SRC } from '../gen/mesh';
 import { autoMesh, clearMesh, keyRest, meshCtx, precompose } from './meshEdit';
@@ -17,14 +19,13 @@ import { isAnimated } from '../core/params';
 import { useTempo } from './store';
 import { ParamField } from './ParamField';
 import { insp, useFiltering, useInsp } from './insp';
-import { BoolProp, EditName, InspShell, NumProp, PlainProp, Prop, Section, SelectProp, neighbour } from './Props';
+import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, neighbour } from './Props';
 import { fmtTime, store, useStore, useTime } from './store';
 import { TempoPanel } from './TempoPanel';
 import { cancelJob } from './jobs';
 import { computeFlow, FLOW_DEFAULTS, flowFactor, type FlowOpts } from './flowActions';
 import { editGroup, groupSpan, setMembersEnabled, ungroup } from './groups';
 import { MediaPick, footageOpts } from './MediaPick';
-import { KeyPanel } from './KeyPanel';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, srcKey, type Src } from './tracks';
 
@@ -48,7 +49,7 @@ export const Inspector: React.FC = () => {
     sel.section !== undefined && !comp ? ['tempo', String(sel.section), <TempoPanel index={sel.section} />]
       : sel.groupId ? ['group', sel.groupId, <GroupPanel id={sel.groupId} />]
         : sel.trans ? ['trans', sel.trans, <TransitionPanel id={sel.trans} />]
-          : layer ? ['layer', layer.id, <LayerInspector layer={layer} />]
+          : layer ? ['layer', layer.id, <PickScope.Provider value={layer.id}><LayerInspector layer={layer} /></PickScope.Provider>]
             : comp ? ['comp', comp, <CompPanel id={comp} />]
               : ['project', '', <ProjectPanel />];
   return <InspShell kind={kind} sig={`${kind}:${id}`}>{panel}</InspShell>;
@@ -63,7 +64,7 @@ export function editLayer(id: string, fn: (l: Draft<Layer>) => void, merge?: str
 
 const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
   const media = useStore((s) => s.media);
-  // scenes load / hot-reload asynchronously and can change their params
+  // shaders load / hot-reload asynchronously and can change their params
   const assetVer = useSyncExternalStore(onAssets, assetsVersion);
   const gen = getGen(layer.gen);
   const ownDefs: ParamDef[] = layer.kind === 'gen' ? [...(gen?.params ?? []), ...TRAIL_PARAMS] : layer.kind === 'video' ? VIDEO_PARAMS : layer.kind === 'comp' ? COMP_PARAMS : MEDIA_PARAMS;
@@ -71,12 +72,15 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
   const srcLen = useStore((s) => (layer.kind === 'video' ? s.media.find((m) => m.id === layer.media)?.duration : layer.kind === 'comp' ? s.project.comps?.find((c) => c.id === layer.comp)?.duration : 0) || null);
   const remapped = isRemapped(layer);
   // time remap on: the Time curve under its tickbox takes the place of in-point + speed
-  const typeDefs = remapped ? ownDefs.flatMap((d) => (d.key === 'remap' ? [d, timeDef(layer, srcLen)] : d.key === 'offset' || d.key === 'speed' ? [] : [d])) : ownDefs;
+  // Hold last frame only means something with Loop off (a time remap's keys say what shows)
+  const holdable = layer.kind === 'video' && layer.params.loop === false && !remapped;
+  const shownDefs = holdable ? ownDefs : ownDefs.filter((d) => !(layer.kind === 'video' && d.key === 'hold'));
+  const typeDefs = remapped ? shownDefs.flatMap((d) => (d.key === 'remap' ? [d, timeDef(layer, srcLen)] : d.key === 'offset' || d.key === 'speed' ? [] : [d])) : shownDefs;
   // skeleton bone groups go last (there can be many)
   const groups = useMemo(() => {
-    const g = groupBy([...typeDefs, ...COMMON_PARAMS, ...GRADE_PARAMS].filter((d) => !d.hidden));
+    const g = groupBy([...typeDefs, ...COMMON_PARAMS].filter((d) => !d.hidden));
     return [...g.filter(([k]) => !k.startsWith('Bone')), ...g.filter(([k]) => k.startsWith('Bone'))];
-  }, [layer.kind, layer.gen, gen, remapped, srcLen, remapped ? layer.params.time : null]);
+  }, [layer.kind, layer.gen, gen, remapped, holdable, srcLen, remapped ? layer.params.time : null]);
   // a generator may name a param like a layer one (both edit the same value): its second row gets its own id
   const rowIds = new Map<ParamDef, string>();
   const used = new Map<string, number>();
@@ -85,7 +89,6 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
     used.set(d.key, n);
     rowIds.set(d, n > 1 ? `p.${d.key}#${n}` : `p.${d.key}`);
   }
-  const sceneErr = isSceneId(layer.gen) ? sceneError(layer.gen) : undefined;
   const rigErr = isRigId(layer.gen) ? rigError(layer.gen) : undefined;
   const rig = isRigId(layer.gen) ? rigInfo(layer.gen) : undefined;
   const setParam = (key: string) => (v: ParamValue | undefined, merge?: string) =>
@@ -96,10 +99,13 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
     }, merge);
 
   const num = (key: 'start' | 'end' | 'fadeIn' | 'fadeOut', label: string) => {
-    // a clip keeps at least a hundredth of a second
-    const lo = key === 'end' ? layer.start + 0.01 : 0, hi = key === 'start' ? layer.end - 0.01 : undefined;
-    return <NumProp id={`l.${key}`} label={label} value={layer[key]} step={0.01} min={lo} max={hi}
-      onChange={(v) => editLayer(layer.id, (l) => { l[key] = Math.max(0, v); }, `${layer.id}.${key}`)} />;
+    // a clip keeps at least a frame; values step (and land) on frames
+    const frame = 1 / store.state.project.fps;
+    const { minStart, maxEnd } = trimLimits(layer, store.state.project, store.state.media);
+    const lo = key === 'end' ? layer.start + frame : key === 'start' ? Math.max(0, minStart) : 0;
+    const hi = key === 'start' ? layer.end - frame : key === 'end' && maxEnd < Infinity ? maxEnd : undefined;
+    return <NumProp id={`l.${key}`} label={label} value={layer[key]} step={frame} min={lo} max={hi}
+      onChange={(v) => editLayer(layer.id, (l) => { l[key] = Math.max(0, key === 'start' || key === 'end' ? Math.min(hi ?? Infinity, Math.max(lo, v)) : v); }, `${layer.id}.${key}`)} />;
   };
   const rename = (v: string) => editLayer(layer.id, (l) => { l.name = v; }, `${layer.id}.name`);
 
@@ -111,15 +117,10 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           <span className="tag">{gen?.name}</span>
         </div>
       )}
-      {isSceneId(layer.gen) ? (
-        <Section title="Scene" key={assetVer}>
-          <div className="grid2">
-            <label>File</label>
-            <span className="scene-file" title="edit the file in your editor — it reloads on save">{sceneFile(layer.gen)}</span>
-            <label />
-            <button onClick={() => loadScene(sceneFile(layer.gen!), true)}><L.RefreshCw /> Reload</button>
-          </div>
-          {sceneErr ? <pre className="scene-error">{sceneErr}</pre> : <div className="hint">Edit the .frag file, save, and the layer recompiles. Header lines <code>// @param</code> and <code>// @tex</code> define the controls below.</div>}
+      {isShaderId(layer.gen) ? (
+        <Section title="Shader" key={assetVer}>
+          <ShaderStatus id={layer.gen} />
+          <div className="hint">Edit the .frag file, save, and the clip recompiles. Header lines <code>// @param</code> and <code>// @tex</code> define the controls below.</div>
         </Section>
       ) : null}
       {isRigId(layer.gen) ? (
@@ -159,7 +160,6 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           </div>
         </Section>
       ) : null}
-      {layer.kind === 'video' || layer.kind === 'image' ? <KeyPanel layer={layer} key={`key${layer.id}`} /> : null}
       <Section title="Timing & blend">
         {num('start', 'Start')}
         {num('end', 'End')}
@@ -174,10 +174,9 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         <TrackPick layer={layer} />
         <TransSummary layer={layer} />
       </Section>
+      <EffectsPanel layer={layer} />
       {groups.map(([g, defs]) => (
-        <Section key={g} title={g} defaultOpen={g !== 'Look' && g !== 'Tint' && g !== '3D' && !g.startsWith('Bone') && !g.startsWith('Color')}
-          right={g === 'Color' && layerGraded(layer) ? <span className="tag graded" title="this clip has a colour grade">graded</span> : undefined}>
-          {g === 'Color' ? <GradeBox layer={layer} /> : null}
+        <Section key={g} title={g} defaultOpen={g !== 'Look' && g !== 'Tint' && g !== '3D' && !g.startsWith('Bone')}>
           {defs.map((d) => (
             <React.Fragment key={rowIds.get(d)}>
               <ParamField id={rowIds.get(d)!} def={d} raw={layer.params[d.key]} onChange={setParam(d.key)} mergeKey={`${layer.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
@@ -251,7 +250,7 @@ const MeshPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   );
 };
 
-const MASK_GENS = GENERATORS.filter((g) => g.id !== 'solid');
+const maskGens = () => allGenerators().filter((g) => g.id !== 'solid');
 
 const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   const [adding, setAdding] = useState(false);
@@ -269,7 +268,7 @@ const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
               setAdding(false);
             }}>
               <option value="" disabled>mask from…</option>
-              {MASK_GENS.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+              {maskGens().map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
           ) : <button onClick={() => setAdding(true)}>+ mask</button>}
         </span>
@@ -306,7 +305,7 @@ const MaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({ lay
           <SelectProp id={`m${index}.$mode`} label="Mode" value={mask.mode} options={[['alpha', 'alpha'], ['luminance', 'luminance']]} onChange={(v) => em((m) => { m.mode = v as any; })} />
           <BoolProp id={`m${index}.$invert`} label="Invert" value={mask.invert} onChange={(v) => em((m) => { m.invert = v; })} />
           <NumProp id={`m${index}.$feather`} label="Feather" value={mask.feather} step={1} min={0} onChange={(v) => em((m) => { m.feather = Math.max(0, v); }, `${mask.id}.feather`)} />
-          <SelectProp id={`m${index}.$gen`} label="Source" value={mask.gen} options={MASK_GENS.map((g) => [g.id, g.name])} onChange={(v) => em((m) => { m.gen = v; m.params = defaults(getGen(v)!.params); })} />
+          <SelectProp id={`m${index}.$gen`} label="Source" value={mask.gen} options={maskGens().map((g) => [g.id, g.name])} onChange={(v) => em((m) => { m.gen = v; m.params = defaults(getGen(v)!.params); })} />
           {gen?.params.map((d) => (
             <ParamField
               key={d.key}
@@ -336,10 +335,11 @@ const ProjectPanel: React.FC = () => {
         <SelectProp id="out.size" label="Size" value={`${p.width}x${p.height}`} options={['1920x1080', '3840x2160', '1080x1920', '1080x1080', '1280x720'].map((s) => [s, s])}
           onChange={(v) => { const [w, h] = v.split('x').map(Number); ep((d) => { d.width = w; d.height = h; }); }} />
         <SelectProp id="out.fps" label="FPS" value={String(p.fps)} options={[24, 25, 30, 50, 60].map((f) => [String(f), String(f)])} onChange={(v) => ep((d) => { d.fps = Number(v); })} />
-        <NumProp id="out.duration" label="Duration" value={p.duration} step={0.01} min={0.1} onChange={(v) => ep((d) => { d.duration = v; }, 'dur')} />
+        <NumProp id="out.duration" label="Duration" value={p.duration} step={1 / p.fps} min={0.1} onChange={(v) => ep((d) => { d.duration = v; }, 'dur')} />
         <PlainProp id="out.background" label="Background"><input type="color" value={p.background.slice(0, 7)} onChange={(e) => ep((d) => { d.background = e.target.value; }, 'bg')} /></PlainProp>
         <PlainProp id="out.audio" label="Audio"><span className="mono">{p.audio}</span></PlainProp>
       </Section>
+      <TagsSection />
       {groupBy(CAMERA_PARAMS).map(([g, defs]) => (
         <Section key={g} title={g} defaultOpen={g === 'Camera'}>
           {g === 'Camera' ? <div className="hint">Keyframe <i>Pan X</i> to truck around the subject. Each layer's <i>Parallax depth</i> (3D group) sets how it slides: at the <i>Focus depth</i> it stays put, behind it slides with the camera, in front slides against it.</div> : null}
@@ -374,11 +374,36 @@ const ProjectPanel: React.FC = () => {
       <div className="hint pad">
         Select a layer in the timeline to edit it, or click a tempo section (coloured strip) to fix BPM / downbeat.
         <br />
-        <b>Keys:</b> Space play · ←/→ frame · Shift+←/→ beat · [ ] section · Ctrl+Z/Y · Del · Ctrl+D duplicate · S split · N nest into a composition · M marker · I/O range · L loop · T tap tempo · A auto-key · Esc leaves a composition
+        <b>Keys:</b> Space play · ←/→ frame · Shift+←/→ beat · [ ] section · Ctrl+Z/Y · Del · Ctrl+D duplicate · S split · 1…9 tag clips · N nest into a composition · M marker · I/O range · L loop · T tap tempo · A auto-key · Esc leaves a composition
         <br />
         <b>Media:</b> drag footage / compositions from the Media panel onto a track — onto a track edge (or below the tracks) for a new track; Alt+drop on a clip replaces its source.
       </div>
     </div>
+  );
+};
+
+/** the clip tags: key number, colour, label */
+const TagsSection: React.FC = () => {
+  const tags = useStore((s) => tagsOf(s.project));
+  const worn = useStore((s) => taggable(s.project).map((l) => l.tag));
+  const count = (n: number) => worn.filter((v) => v === n).length;
+  return (
+    <Section id="Tags" title="Tags">
+      {tags.map((t) => {
+        const c = count(t.n);
+        return (
+          <div className="ptag-row" key={t.n}>
+            <kbd className="ptag-n" style={{ background: t.color }} title={`press ${t.n} with clips selected`}>{t.n}</kbd>
+            <input type="color" value={t.color.slice(0, 7)} title="tag colour" onChange={(e) => store.edit((d) => setTag(d, t.n, { color: e.target.value }), `tagc${t.n}`)} />
+            <input type="text" className="ptag-label" value={t.label} placeholder="label" onChange={(e) => store.edit((d) => setTag(d, t.n, { label: e.target.value }), `tagl${t.n}`)} />
+            <span className="dim ptag-c" title="clips wearing this tag">{c || ''}</span>
+            <button title={`remove tag ${t.n}${c ? ` (and take it off ${c})` : ''}`} onClick={() => store.edit((d) => removeTag(d, t.n), { label: `Remove tag ${t.n}` })}><L.X /></button>
+          </div>
+        );
+      })}
+      {tags.length < TAG_MAX ? <button onClick={() => store.edit((d) => addTag(d), { label: 'Add tag' })}>+ tag</button> : null}
+      <div className="hint">Select clips in the timeline and press a tag's number: they show in its colour. The same number again takes it off; <b>0</b> clears.</div>
+    </Section>
   );
 };
 
@@ -475,7 +500,7 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
         <span className="tag">composition</span>
       </div>
       <Section title="Composition">
-        <NumProp id="c.duration" label="Duration" value={c.duration} step={0.01} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); }, `${id}.dur`)} />
+        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / store.state.project.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); }, `${id}.dur`)} />
         <Prop id="c.background" label="Background" hint="fill behind the comp's clips; off = transparent (what's below shows through)" wide
           nudge={(dir) => { if (!!c.background !== dir > 0) ec((d) => { if (dir > 0) d.background = '#000000'; else delete d.background; }); }}>
           <span className="btns">
@@ -617,39 +642,6 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
       )}
       {job?.state === 'error' && !busy ? <div className="hint err">{job.error}</div> : null}
       {err ? <div className="hint err">{err}</div> : null}
-    </div>
-  );
-};
-
-const GRADE_KEYS = GRADE_PARAMS.map((d) => d.key);
-/** does the clip carry a (non-neutral) grade? (static values; keyframed ones count as graded) */
-const layerGraded = (l: Layer) => GRADE_KEYS.some((k) => l.params[k] !== undefined && k !== 'gBypass')
-  && (GRADE_KEYS.some((k) => isAnimated(l.params[k])) || !!gradeSpec(Object.fromEntries(GRADE_PARAMS.map((d) => [d.key, l.params[d.key] ?? d.default]))));
-
-/** Color section header: starting looks, reset, copy the grade to the other selected clips */
-const GradeBox: React.FC<{ layer: Layer }> = ({ layer }) => {
-  const multi = useStore((s) => s.sel.layerIds?.filter((id) => id !== layer.id) ?? []);
-  const apply = (fn: (p: Record<string, any>) => void) => editLayer(layer.id, (l) => fn(l.params as any));
-  const clear = (p: Record<string, any>) => { for (const k of GRADE_KEYS) delete p[k]; };
-  return (
-    <div className="gradebox">
-      <select value="" onChange={(e) => { const pr = GRADE_PRESETS[e.target.value]; if (pr) apply((p) => { clear(p); Object.assign(p, pr); }); }} title="start from a look (replaces this clip's grade; tweak from there)">
-        <option value="">Look…</option>
-        {Object.keys(GRADE_PRESETS).map((k) => <option key={k} value={k}>{k}</option>)}
-      </select>
-      <button onClick={() => apply(clear)} title="back to neutral (removes the grade)">Reset</button>
-      {multi.length ? (
-        <button onClick={() => {
-          const src = Object.fromEntries(GRADE_KEYS.filter((k) => layer.params[k] !== undefined).map((k) => [k, JSON.parse(JSON.stringify(layer.params[k]))]));
-          store.edit((p) => {
-            for (const l of (containerOf(p, store.state.comp) as Draft<Container>).layers) {
-              if (!multi.includes(l.id)) continue;
-              for (const k of GRADE_KEYS) delete (l.params as any)[k];
-              Object.assign(l.params, src);
-            }
-          });
-        }} title="copy this grade to the other selected clips">Copy to {multi.length} selected</button>
-      ) : null}
     </div>
   );
 };

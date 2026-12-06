@@ -1,10 +1,11 @@
-// Picking the green screen colour on the player (Inspector → Green screen → Pick): meanwhile the player shows only that
-// clip's raw footage; a click maps back through camera / layer transform / flip / fit to the source frame and takes
-// the median colour around the spot.
+// Picking the green screen colour on the player (Inspector → Effects → Green screen → Pick): meanwhile the player shows
+// only that clip, as it goes into the key; a click maps back through camera / layer transform / flip / fit to that
+// picture and takes the median colour around the spot.
 import React, { useEffect, useRef, useState } from 'react';
-import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, fitRect, layerMatrix, MEDIA_PARAMS } from '../comp/common';
-import { sourceFrame } from '../comp/useKeyer';
+import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, layerMatrix, mediaRect, MEDIA_PARAMS } from '../comp/common';
+import { sourceFrame } from '../comp/useEffects';
 import { evalParams } from '../core/params';
+import { editEffect } from './effectActions';
 import { containerOf } from '../core/timeline';
 import { store, useStore, useTempo, useTime } from './store';
 
@@ -50,13 +51,15 @@ export const KeyOverlay: React.FC = () => {
     const c = evalParams(layer.params, COMMON_PARAMS, ec);
     const m = evalParams(layer.params, MEDIA_PARAMS, ec);
     const item = media.find((x) => x.id === layer.media);
-    const r = fitRect(m.fit, item?.width || frame.w, item?.height || frame.h, W, H, m.focusX, m.focusY);
-    let M = layerMatrix(c, W, H);
+    // a generated picture is the whole stage, its transform already drawn into it
+    const made = layer.kind === 'gen';
+    const r = made ? { x: 0, y: 0, w: W, h: H } : mediaRect(m, item?.width || frame.w, item?.height || frame.h, W, H);
+    let M = made ? new DOMMatrix() : layerMatrix(c, W, H);
     if (project.camera && !comp) {
       const cv = evalParams(project.camera, CAMERA_PARAMS, { t, audio, tempo, layerStart: 0, layerEnd: project.duration });
       M = cameraMatrix(cameraState(cv), c.depth, W, H).multiply(M);
     }
-    if (m.flipX) M = M.translate(W / 2, 0).scale(-1, 1).translate(-W / 2, 0);
+    if (!made && m.flipX) M = M.translate(W / 2, 0).scale(-1, 1).translate(-W / 2, 0);
     const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.current!.getScreenCTM()!.inverse());
     const q = at.matrixTransform(M.inverse());
     const u = (q.x - r.x) / r.w, v = (q.y - r.y) / r.h;
@@ -79,10 +82,7 @@ export const KeyOverlay: React.FC = () => {
     });
     if (ch[0] === undefined) return setMiss('that spot is transparent');
     const hex = '#' + ch.map((x) => x!.toString(16).padStart(2, '0')).join('');
-    store.edit((p) => {
-      const l = containerOf(p, store.state.comp).layers.find((x) => x.id === layer.id);
-      if (l) { l.params.kColor = hex; l.params.kOn = true; }
-    });
+    editEffect(layer.id, view.fx, (fx) => { fx.params.kColor = hex; fx.enabled = true; });
     store.set({ keyView: null });
   };
 

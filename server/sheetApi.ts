@@ -647,7 +647,8 @@ const SEM_SCHEMA: Record<string, unknown> = {
 interface GenIn { types: string[]; instruction?: string; count?: number; sheet?: LyricSheet; cards?: BoardItem[]; focus?: string[]; provider?: LLMProvider; model?: string }
 export interface GenCard { kind: string; title: string; text: string; tags: string[]; links: string[] }
 
-async function generateCards(input: GenIn, ai: AiLog): Promise<GenCard[]> {
+/** the words for "write cards of these types": shared by the board's AI and Plan → Generate (server/generateApi.ts) */
+export function boardCardsRequest(input: GenIn): { system: string; user: string; schema: Record<string, unknown> } {
   const types = GEN_TYPES.filter((t) => (input.types ?? []).includes(t.id));
   if (!types.length && !input.instruction?.trim()) throw new Error('pick at least one type of card, or write an instruction');
   const s = input.sheet;
@@ -662,8 +663,16 @@ async function generateCards(input: GenIn, ai: AiLog): Promise<GenCard[]> {
     input.focus?.length ? 'Build on the cards shown in full above (link to them by exact title).' : '',
     'Make the cards differ from one another: different angles, not variations of one idea.',
   ].filter(Boolean).join('\n');
-  const { data } = await jsonCompletion<{ cards: GenCard[] }>({ provider: input.provider, model: input.model, system: BOARD_SYSTEM, user, name: 'board-cards', schema: BOARD_SCHEMA }, ai);
-  return (data.cards ?? []).map((c) => ({ ...c, kind: TEXT_KINDS.includes(c.kind as any) ? c.kind : 'idea' }));
+  return { system: BOARD_SYSTEM, user, schema: BOARD_SCHEMA };
+}
+
+/** what a model's answer to that is, as cards (unknown kinds become ideas) */
+export const asBoardCards = (list: GenCard[] | undefined): GenCard[] => (list ?? []).map((c) => ({ ...c, title: String(c.title ?? ''), text: String(c.text ?? ''), tags: Array.isArray(c.tags) ? c.tags.map(String) : [], links: Array.isArray(c.links) ? c.links.map(String) : [], kind: TEXT_KINDS.includes(c.kind as any) ? c.kind : 'idea' }));
+
+async function generateCards(input: GenIn, ai: AiLog): Promise<GenCard[]> {
+  const { system, user, schema } = boardCardsRequest(input);
+  const { data } = await jsonCompletion<{ cards: GenCard[] }>({ provider: input.provider, model: input.model, system, user, name: 'board-cards', schema }, ai);
+  return asBoardCards(data.cards);
 }
 
 const BOARD_SYSTEM = `You fill the idea board of a songwriter / music-video maker. Cards are short, specific and usable while working — not essays.
