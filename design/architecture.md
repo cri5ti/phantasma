@@ -4,7 +4,7 @@ A music-video generator. A **project** is a folder with a song and footage; one 
 composition renders it. Everything the app knows about a project is plain JSON on disk.
 
 This document is the map: what the parts are, how they talk, and the rules to follow when changing them.
-Feature specs live next to it (`lyrics.md`); user-facing usage is in the root `docs.md` (the root `README.md` is the overview).
+Feature specs live next to it (`lyrics.md`); user-facing usage is in [`docs/`](../docs/README.md) (the root `README.md` is the overview).
 
 ## 1. The stages
 

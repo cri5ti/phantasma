@@ -1,0 +1,111 @@
+# Getting started
+
+[Documentation](README.md)
+
+## Requirements
+
+- [Node.js](https://nodejs.org/) 22 or newer
+- [ffmpeg](https://ffmpeg.org/) on the PATH
+- Python 3, available as `python`, with `librosa` (`pip install librosa`)
+
+No account or API key is required for editing and rendering. API keys and local AI tools are optional.
+
+## Installation
+
+```sh
+git clone https://github.com/cri5ti/phantasma.git
+cd phantasma
+npm install
+cp .env.example .env
+```
+
+## Running
+
+```sh
+npm run manage
+```
+
+This starts the [project manager](project-manager.md) at <http://localhost:5170>. The manager starts an editor for each
+project that is opened.
+
+To open a single folder without the manager:
+
+```sh
+npm run edit -- ../my-video     # http://localhost:5190
+```
+
+> [!NOTE]
+> On Windows, use PowerShell. Remotion's compositor can fail to start from Git Bash.
+
+## Project folders
+
+A project is a folder. The editor creates and updates the files it needs.
+
+```
+my-video/
+  song.wav              the track (optional when starting from lyrics)
+  stems/                optional, one audio file per instrument
+  footage/              pictures and clips, in any sub-folders
+    stock/              stock downloads
+    generated/          accepted generation results
+  ideas/                pictures used on Plan boards
+  shaders/  rigs/  skills/   project shaders, character rigs and skills (optional)
+  mv.project.json       lyrics, plan, DAW session, tempo map, timeline
+  _phantasma/           analysis, proxies, thumbnails, backups (generated)
+  out/                  renders
+```
+
+- Footage is read from `footage/` and from any other folders added in [Media](media.md). The added folders are saved in
+  the project.
+- `_phantasma/` is regenerated when missing and can be left out when sharing a project.
+- The first time a project opens, the audio is analysed (loudness, frequency bands, beats, sections) and proxy copies of
+  the footage are built. Large amounts of 4K footage can make this take several minutes.
+
+[Files and formats](files.md) lists the folder contents in full.
+
+## API keys
+
+Keys are set in `.env`, either in the phantasma folder or in a project folder. Shell environment variables take precedence
+over the file. Keys are read locally and sent only to the provider they belong to. `.env` should not be committed.
+
+- `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`: AI features in [Lyrics](lyrics.md) and [Plan](plan.md) (chat, analysis,
+  skills). One of the two is enough. If the selected provider has no key, the other is used.
+- `OPENAI_API_KEY`: lyric transcription with `whisper-1` (the model can be overridden with `MV_TRANSCRIBE_MODEL`), and
+  OpenAI models in [Generation](generate.md).
+- `APIMART_API_KEY`: APIMart text, image and video models in [Generation](generate.md).
+- `PEXELS_API_KEY`, `PIXABAY_API_KEY`: stock search in [Media](media.md#stock-footage).
+
+## Local AI tools
+
+Each tool uses its own Python environment. The setup commands are at the top of the linked file.
+
+- Optical flow and smooth slow motion: [analyze/morph.py](../analyze/morph.py)
+- Matching for morphs between different photos: [analyze/pairflow.py](../analyze/pairflow.py)
+- Matte refinement, filling hidden areas, depth: [analyze/segworker.py](../analyze/segworker.py)
+- Face tracking for morphs: [analyze/faces.py](../analyze/faces.py)
+- Local image generation: [analyze/imgworker.py](../analyze/imgworker.py)
+
+Vocal isolation (Demucs) and forced-alignment word timing require two additional packages:
+
+```sh
+pip install torchaudio==2.8.0 demucs --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+```
+
+> [!WARNING]
+> Some of the optional models are licensed for non-commercial or research use only. The licence of each model applies to
+> its output.
+
+## Command line
+
+All paths are project folders.
+
+```sh
+npm run manage                                   # project manager, http://localhost:5170 (-- ../videos selects another root, --port 5180 another port)
+npm run edit    -- ../my-video                   # one project, http://localhost:5190
+npm run render  -- ../my-video                   # final render: original footage, full resolution
+npm run render  -- ../my-video --draft           # proxies and half-resolution generators
+npm run render  -- ../my-video --from 60 --to 75 # range in seconds
+npm run still   -- ../my-video --at 62.5         # single frame
+npm run media   -- ../my-video                   # rescan the media folders (--force rebuilds proxies)
+npm run analyze -- ../my-video                   # repeat the audio analysis
+```

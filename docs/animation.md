@@ -1,0 +1,59 @@
+# Animation
+
+[Documentation](README.md) · [Edit](edit.md)
+
+Most clip, effect and generator settings can be keyframed and modulated by the audio.
+
+## Keyframes
+
+- The ◇ button next to a value adds a key at the playhead.
+- With **auto-key** on (**A**), changing a value creates a key at the playhead.
+- Keys use absolute song time. Copy and paste (**⌘C**, **⌘V**) uses times relative to the clip start.
+- Interpolation is set per key by its easing.
+
+## Dopesheet
+
+The ▸ button on a track head expands one row per animated setting of the clips on that track, including masks.
+
+- Clicking a key selects it and moves the playhead to it. Shift-click and Ctrl-click add keys to the selection. Dragging on
+  a track box-selects.
+- Dragging a key moves the selection (snaps; **Alt** disables snapping). **Delete** removes keys.
+- Clicking a track name selects all its keys.
+- Right-click opens the easing menu. The key shape shows the easing: square for hold, circle for bezier.
+
+## Graph
+
+The curve button on a keyframe row, or next to a number's name in the inspector, draws the setting as a curve under the
+track.
+
+![Time curve in the graph under the dopesheet rows of a track](screenshots/edit-remap.webp)
+
+- Dragging a key changes time and value (**Shift** locks one axis, **Alt** duplicates).
+- Dragging a handle of a selected key changes its tangent (**Alt**: that side only, **Shift**: level).
+- Double-click adds a key. Dragging on empty space box-selects. Right-click opens easings and handles.
+- Alt + scroll over the graph changes its height. Each curve fills the height, or all curves share one value axis (ruler
+  button).
+- Audio and beat modulation is not drawn.
+
+## Easings
+
+- Linear, Ease in-out, Ease in, Ease out, Expo in, Expo out, Back in, Back out.
+- **Hold** keeps the value of the key until the next key. **Hold next** jumps to the next key's value immediately.
+- **Bezier**: a smooth curve through the keys. Handles can be automatic, aligned, free or flat (right-click keys →
+  **Curve through the keys**). Automatic handles pass through a key without a kink, level out at peaks and troughs without
+  overshoot, and continue at the speed of a neighbouring segment that uses another easing.
+- Colours and mesh deforms follow the automatic curve per component.
+
+## Audio modulation
+
+A numeric setting can follow the music instead of, or in addition to, keyframes. Each modulation has:
+
+- a source: `rms` (loudness), `bass`, `mid`, `high`, `onset`, `centroid`, `beat`, `bar`, `lfo`, `sectionProgress`,
+  `layerProgress`;
+- an amount;
+- a release (how slowly the value falls);
+- a curve and an optional gate.
+
+In the demo project the spectrum clip's `opacity` follows `bass`.
+
+The parameter encoding is described in [Files and formats](files.md#parameters).

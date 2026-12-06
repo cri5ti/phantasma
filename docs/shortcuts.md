@@ -1,0 +1,189 @@
+# Keyboard shortcuts
+
+[Documentation](README.md)
+
+**?** opens the list for the current page. `⌘` is `Ctrl` on Windows and Linux.
+
+- [Everywhere](#everywhere)
+- [Plan](#plan)
+- [Lyrics](#lyrics)
+- [DAW](#daw)
+- [Media](#media)
+- [Edit](#edit)
+- [Morph editor](#morph-editor)
+
+## Everywhere
+
+- **⌘Z** / **⇧⌘Z**: undo / redo
+- **H**: history
+- **F4**: properties panel (Plan, Edit, DAW)
+- **?**: shortcut list
+
+## Plan
+
+- **Canvas**
+  - Drag on empty space: box-select
+  - Wheel, middle-drag, Space + drag: pan
+  - Ctrl/⌘ + wheel: zoom
+  - **+** / **−**: larger / smaller card content (nothing selected: zoom)
+- **Selection**
+  - Click, Shift-click: select, toggle
+  - Ctrl+A: select all
+  - Esc: clear the selection
+  - Arrows: go to the next card
+- **Cards**
+  - Drag a selected card: move the selection (**Alt**: free of the grid)
+  - Shift + arrows: move cards
+  - Alt + arrows: resize cards
+  - Drag any edge: resize
+  - Enter, F2: edit the card
+  - Delete: delete
+  - Ctrl+C / X / V: copy, cut, paste (a picture card copies as its image; an image pastes as a card)
+  - Ctrl+D, Ctrl+Shift+D: duplicate, duplicate as a reference
+  - Ctrl+G, Ctrl+Shift+G: group, ungroup
+  - Ctrl/⌘ + F: frame the selection (nothing selected: a new frame under the pointer)
+- **Text**
+  - `#tag`: tag the card
+  - `@name`: refer to the card titled `@name`
+- **Boards**
+  - Drag cards onto a board: move them there (**Alt**: copy)
+  - Hold dragged cards over a page card or a board: it opens while dragging (**Esc** puts them back)
+- **Blocking timeline**
+  - Delete: take the blocks off the timeline
+  - Alt + drag: place freely
+  - Double-click: new card at that time
+- **Tab**: to Edit
+
+## Lyrics
+
+- **Playback**
+  - Space: play / pause (the song, or the click track before there is one)
+- **Lines**
+  - ↑ ↓: move the focus line
+  - Enter: edit the focused line
+  - Esc: finish editing, clear the selection
+  - Alt+↑ ↓: move the focused line (across blocks too)
+- **Blocks**
+  - B: split the block at the focused line
+  - G / Shift+G: add / remove a bar of pause after the block
+  - [ ]: previous / next block
+  - Ctrl+C / V: copy / paste block
+  - Ctrl+Shift+V: paste linked (shares lines with the original)
+  - Ctrl+D / Ctrl+Shift+D: duplicate / duplicate linked
+  - Delete: delete the selected block, span or tempo change
+  - Drag a block: move (later blocks follow; **Alt**: only this one)
+  - Drag a track: paint the brush label (**Alt**: erase, **Ctrl**: paint over spans)
+- **View**
+  - + − 0: zoom in, out, fit
+  - R: raw text view
+  - E: export
+  - F: analysis
+  - S: sound view (rhyme families)
+  - H: history graph (versions, forks)
+- **AI**
+  - /: ask the AI
+  - Alt+[ ]: cycle the AI's alternatives
+- Ctrl+S: save a version
+
+## DAW
+
+- **Transport**
+  - Space: play / pause
+  - Enter: to the start (or the range start)
+  - ← / →: playhead one beat (**Shift**: a bar)
+  - L: loop on / off
+  - I / O: loop start / end at the playhead
+- **View**
+  - + / −, ⌘ wheel: zoom
+  - Shift+Z: fit the song
+  - Alt + wheel: track height
+  - Alt+Shift + drag: waveform scale (all tracks)
+  - G: snap on / off (**Alt** while dragging: free)
+- **Tracks**
+  - M / Shift+M: mute / solo the focused track
+  - ⌘S: save
+- **Tools**: V select, C split, B sweep
+- **Blocks**
+  - Click lane: playhead
+  - Drag lane: select a range across tracks
+  - Click, Shift-click: select
+  - Drag a block: move (also to another track; a drop overwrites)
+  - Drag block edges: trim
+  - Drag top corners: fade in / out
+  - Double-click: split there
+  - S: split the selection or range at the playhead or range edges
+  - Delete: delete blocks, or cut the range out
+  - ⌘C / ⌘X / ⌘V: copy, cut, paste at the playhead (focused track)
+  - ⌘D: duplicate after itself
+  - ⌘A: select all
+- **Sweep tool**: drag → / ←: insert time / remove the time before the point on every track (**Shift**: one track)
+
+## Media
+
+- Arrows: move the selection (**Shift**: extend)
+- Enter: add at the playhead
+- F2: rename the file
+- Delete: delete
+- Ctrl+A: select all
+- Double-click: place on the timeline (compositions: open)
+- Ctrl+V: paste a picture or video as footage
+- **Stock**
+  - Enter in the search box: search
+  - Click: select for download
+  - Esc: close the preview, clear the selection
+
+## Edit
+
+- **Transport**
+  - Space: play / pause
+  - ← / →: one frame (**Shift**: a beat)
+  - Home / End: start / end
+  - [ ]: previous / next section, marker or cue
+  - I / O: set A / B at the playhead (**Shift**: clear)
+  - L: loop on / off
+  - F: player full screen
+  - R: transform handles on the player
+  - T: tap the tempo
+- **Markers**
+  - M: add a marker
+  - C: add a cue
+- **Clips**
+  - S: split the selected clip at the playhead
+  - V / B: normal / ripple edit mode
+  - N: nest the selection into a composition
+  - Ctrl+G / Ctrl+Shift+G: group / ungroup
+  - Ctrl+A: select all visible clips
+  - Ctrl+C / V: copy / paste clips or keyframes (an image or video pastes as footage)
+  - Ctrl+D: duplicate
+  - Delete: delete clips, keyframes or the selected transition
+  - 1 … 9 / 0: tag the selected clips (again: off) / clear their tag
+  - Alt + drag: duplicate, no snapping
+  - Double-click a clip: isolate it on the player (compositions: open)
+  - Alt+← / →: nudge the selected lyric word 10 ms (**Shift**: 50 ms)
+- **Properties**
+  - Click a property row: make it the current property
+  - ⌘/Ctrl-click, Shift-click property names: select several, a range
+  - ↑ ↓: previous / next property
+  - ← →: change its value (**Shift**: ×10)
+  - ⌘/Ctrl + ← →: its previous / next keyframe
+  - Enter / Esc: into its field / let it go
+  - A: auto-key on / off
+- **View**
+  - Ctrl + wheel: zoom (timeline, or the player)
+  - Shift + wheel: scroll the timeline
+  - Alt + wheel: track height
+  - F2: show / hide the Media panel
+  - Shift+F: find stock footage
+- Esc: clear the selection, leave a group or composition, exit isolation
+- Ctrl+S: save
+- Tab: to Plan
+
+## Morph editor
+
+- V, P, O, C, E: Select, Point, Outline, Hole, Seam
+- T, Z: Texture, Z-index
+- B, S, X: Brush, Clone, Eraser
+- K, D, H: Keep, Drop, Hidden paint
+- M: cycle original, layers and solo views
+- F: full-screen preview
+- ⌘J: duplicate the layer

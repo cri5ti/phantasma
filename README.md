@@ -5,66 +5,113 @@
   </picture>
 </p>
 
-*Phantasma* is a music video editor that runs locally in your browser. It covers the whole process of making a video for
-a song: writing the lyrics, arranging the audio, planning shots, collecting footage, editing and rendering.
+Phantasma is a music video editor that runs locally in the browser. It covers writing lyrics, arranging the audio,
+planning shots, collecting footage, editing and rendering.
 
 ![The phantasma editor: media on the left, the preview in the middle, properties on the right and the timeline below](docs/screenshots/editor.webp)
 
-## One project, six stages
+A project is a folder that holds the song, the footage and a JSON file with the edit. Each stage is a tab at the top of the
+editor. Editing and rendering run on the local machine, and the render matches the editor's preview. Data leaves the machine
+only for the AI features, transcription and stock search that are enabled by the user.
 
-A project is an ordinary folder holding the song, the footage and a JSON file with the edit. Each stage is a tab along the
-top of the editor.
+- [Plan](#plan)
+- [Lyrics](#lyrics)
+- [DAW](#daw)
+- [Media](#media)
+- [Edit](#edit)
+- [Render](#render)
+- [Project manager and history](#project-manager-and-history)
+- [Quick start](#quick-start)
+- [Documentation](#documentation)
 
-| Stage | For |
-|---|---|
-| **Plan** | boards of ideas and reference pictures, a blocking timeline against the song, and AI-assisted prompts for images and video |
-| **Lyrics** | lyrics and song structure laid out in bars, measured for rhythm and rhyme, then timed to the vocal word by word |
-| **DAW** | arranging and mixing the song from its stems |
-| **Media** | your footage and compositions, plus stock footage search |
-| **Edit** | the layered video timeline: clips, effects, animation, transitions, generators |
-| **Render** | exporting the finished video, whole or in part |
+## Plan
 
-A **project manager** lists all your projects, and **history** (press **H**) keeps every edit and named snapshots.
+![The Plan stage: frames of cards with pictures and tags above a timeline of the song](docs/screenshots/plan.webp)
 
-## Highlights
+- A canvas of cards with text, pictures, `#tags` and `@name` references, arranged in frames, groups and pages.
+- A blocking timeline under the song's waveform.
+- Text, picture and video generation through several services, or the built-in mock without accounts.
+- Reusable prompt-writing instructions as skills.
 
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/lyrics.webp" alt="The lyrics stage: blocks and lines next to a timeline in bars with layers and an energy curve"></td>
-<td width="50%"><img src="docs/screenshots/daw.webp" alt="The DAW: six stem tracks with blocks, and an equaliser open on the drums"></td>
-</tr>
-<tr>
-<td valign="top"><b>Write before the song exists.</b> Lay out verses and choruses in bars at a planned tempo, see syllable counts and rhyme letters, paint arrangement layers and an energy curve, and ask an AI for rewrites you accept or reject.</td>
-<td valign="top"><b>Mix from stems.</b> Each stem becomes a track cut into blocks at its silences, with the tempo found from the drums. Move, trim and split, loop, then add EQ, compression, delay and reverb. The video can use this mix as its soundtrack.</td>
-</tr>
-<tr>
-<td><img src="docs/screenshots/plan.webp" alt="The Plan stage: frames of cards with pictures and tags above a timeline of the song"></td>
-<td><img src="docs/screenshots/morph-editor.webp" alt="The morph editor: matching points on a moon and a lantern, and the blended result below"></td>
-</tr>
-<tr>
-<td valign="top"><b>Plan on a canvas.</b> Cards with text, pictures, <code>#tags</code> and <code>@names</code>, placed on a timeline under the waveform. Generate text, pictures and video through several services, or try it all free on the built-in mock. Write your own <b>skills</b> for the prompts you keep repeating.</td>
-<td valign="top"><b>Morph one picture into another.</b> Place matching points and the pixels warp as the pictures blend. Split a picture into layers with painted mattes, and let a local model refine the edges.</td>
-</tr>
-</table>
+Details: [Plan](docs/plan.md), [Generation](docs/generate.md), [Skills](docs/skills.md).
 
-In the Edit stage:
+## Lyrics
 
-- Tracks and clips, nested compositions, blend modes, masks, fades and cross fades
-- Stackable effects: colour grading, green screen, edge blur, and a library of shader effects
-- Transitions: cross fades, morphs and shader transitions (burn, flash, wipe, iris and more)
-- Keyframes on nearly every setting, with a graph editor, and **time remapping** for slow motion, holds and reverses
-- Audio-driven animation: any setting can follow loudness, frequency bands, onsets, beats and bars
-- Visualizers, particles, GLSL shader generators and animated, word-timed lyrics
-- 3D card rotation, camera parallax, cut-out character rigs and mesh deformation
-- Your own GLSL files, reloaded when you save
+![The Lyrics stage: blocks and lines next to a timeline in bars with layers and an energy curve](docs/screenshots/lyrics.webp)
 
-Editing and rendering happen on your machine, and the render matches what you see in the editor. Data leaves it only for
-the AI features, transcription and stock search that you switch on yourself.
+- Verses and choruses laid out in bars at a planned tempo, before the song exists.
+- Syllable counts and rhyme analysis, arrangement layers, and an energy curve.
+- Word timing against the recorded vocal.
+- AI rewrites that are accepted or rejected per line, and export for song generators.
+
+Details: [Lyrics](docs/lyrics.md).
+
+## DAW
+
+![The DAW: six stem tracks with blocks and an equaliser open on the drums](docs/screenshots/daw.webp)
+
+- Each stem becomes a track cut into blocks at its silences. The tempo is detected from the drums.
+- Move, trim, split and loop blocks. EQ, compression, delay and reverb per track.
+- The mix can be used as the video's soundtrack.
+
+Details: [DAW](docs/daw.md).
+
+## Media
+
+![The Media stage: footage, pictures and compositions](docs/screenshots/media.webp)
+
+- Library of pictures, videos and compositions from the project's media folders.
+- Splitting a picture into tiles.
+- Stock footage search with recorded attribution.
+
+Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
+
+## Edit
+
+![The Edit stage with the clip inspector open](docs/screenshots/edit-clip-inspector.webp)
+
+- Tracks and clips, nested compositions, blend modes, masks, fades and cross fades.
+- Stackable effects: colour grading, green screen, edge blur and a library of shader effects.
+- Transitions: cross fades, morphs and shader transitions.
+- Keyframes on nearly every setting, with dopesheet and graph editors, and time remapping.
+- Audio-driven animation: settings can follow loudness, frequency bands, onsets, beats and bars.
+- Visualizers, particles, GLSL shader generators and word-timed lyrics.
+- 3D card rotation, camera parallax, cut-out character rigs and mesh deformation.
+- GLSL files in the project, reloaded on save.
+
+![Five frames of a moon turning into a lantern](docs/screenshots/frames-morph.webp)
+
+- [Edit](docs/edit.md): player, timeline, inspector, tempo map
+- [Animation](docs/animation.md)
+- [Transitions](docs/transitions.md)
+- [Effects](docs/effects.md) and [green screen](docs/green-screen.md)
+- [Generators](docs/generators.md)
+- [Morphing](docs/morphing.md): point meshes, layers, mattes, optical flow
+- [Time remapping](docs/time-remap.md): speed, holds, reverse, optical flow
+- [Camera, 3D and character layers](docs/camera-and-3d.md)
+- [Shaders](docs/shaders.md)
+
+## Render
+
+![The Render stage: quality presets, range, threads and the output list](docs/screenshots/render.webp)
+
+- Preview, Draft and Final quality.
+- Whole song, the A to B range, a custom range or from the playhead.
+- Parallel rendering in slices, and single-frame stills.
+
+Details: [Render](docs/render.md).
+
+## Project manager and history
+
+![The project manager](docs/screenshots/manager.webp)
+
+- The project manager lists, creates and opens projects ([Project manager](docs/project-manager.md)).
+- History records every edit and keeps named snapshots with fork and diff ([History](docs/history.md)).
 
 ## Quick start
 
-You need [Node.js](https://nodejs.org/) 22+, [ffmpeg](https://ffmpeg.org/) on your PATH, and Python 3 (as `python`) with
-`librosa` (`pip install librosa`).
+Requirements: [Node.js](https://nodejs.org/) 22 or later, [ffmpeg](https://ffmpeg.org/) on the PATH, and Python 3 (as
+`python`) with `librosa` (`pip install librosa`).
 
 ```sh
 git clone https://github.com/cri5ti/phantasma.git
@@ -74,23 +121,26 @@ cp .env.example .env
 npm run manage
 ```
 
-Open <http://localhost:5170>, press **New project**, add a song (or stems), and press **Open**. Press **?** in any stage for
-its keyboard shortcuts. On Windows, use PowerShell rather than Git Bash.
+Open <http://localhost:5170>, select **New project**, add a song or stems, and select **Open**. **?** opens the keyboard
+shortcuts of the current stage. On Windows, use PowerShell instead of Git Bash.
 
-Everything works without accounts. API keys (Anthropic or OpenAI for the AI features, OpenAI for transcription, APIMart for
+The editor works without accounts. API keys (Anthropic or OpenAI for the AI features, OpenAI for transcription, APIMart for
 image and video generation, Pexels and Pixabay for stock footage) and the local AI tools for optical flow and morphing are
-optional; see [Optional setup](docs.md#optional-setup).
+optional ([Getting started](docs/getting-started.md)).
 
 ## Documentation
 
-- **[User guide](docs.md)**: every stage and control, with screenshots, examples, shortcuts and file formats
-- [Design notes](design/): how the code is organised
-
-phantasma is built with React, Vite and [Remotion](https://www.remotion.dev/).
+- [Documentation index](docs/README.md)
+- [Getting started](docs/getting-started.md)
+- [Keyboard shortcuts](docs/shortcuts.md)
+- [Files and formats](docs/files.md)
+- [Design notes](design/)
 
 ## Licence and credits
 
-The code is released under the [MIT licence](LICENSE). Remotion has [its own licence](https://www.remotion.dev/license).
-Some optional models (depth estimation, face parsing, image generation) are limited to non-commercial or research use, so
-check their terms before commercial work. Stock footage remains under its provider's licence, and credits are recorded in
+phantasma is built with React, Vite and [Remotion](https://www.remotion.dev/), which has
+[its own licence](https://www.remotion.dev/license). The code is released under the [MIT licence](LICENSE).
+
+Some optional models (depth estimation, face parsing, image generation) are limited to non-commercial or research use.
+Their terms apply to commercial work. Stock footage remains under its provider's licence, and attribution is recorded in
 the project's `stock/credits.json`.
