@@ -18,28 +18,12 @@ only for the AI features, transcription and stock search that are enabled by the
 
 Music videos made with phantasma, from the [Alt Delight](https://www.youtube.com/@altdelight) channel:
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="https://www.youtube.com/watch?v=xDq_yqjfIJ4"><img src="https://img.youtube.com/vi/xDq_yqjfIJ4/maxresdefault.jpg" alt="A Little Less Grown-Up"></a><br>
-      <a href="https://www.youtube.com/watch?v=xDq_yqjfIJ4">A Little Less Grown-Up</a>
-    </td>
-    <td width="50%" align="center">
-      <a href="https://www.youtube.com/watch?v=Q5BEcgbGk4g"><img src="https://img.youtube.com/vi/Q5BEcgbGk4g/maxresdefault.jpg" alt="End of the World"></a><br>
-      <a href="https://www.youtube.com/watch?v=Q5BEcgbGk4g">End of the World</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <a href="https://www.youtube.com/watch?v=ze5qYAlu7pE"><img src="https://img.youtube.com/vi/ze5qYAlu7pE/maxresdefault.jpg" alt="Midnight Train"></a><br>
-      <a href="https://www.youtube.com/watch?v=ze5qYAlu7pE">Midnight Train</a>
-    </td>
-    <td width="50%" align="center">
-      <a href="https://www.youtube.com/watch?v=NmhOP3eQrXo"><img src="https://img.youtube.com/vi/NmhOP3eQrXo/maxresdefault.jpg" alt="A Thousand Versions of Me"></a><br>
-      <a href="https://www.youtube.com/watch?v=NmhOP3eQrXo">A Thousand Versions of Me</a>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=xDq_yqjfIJ4"><img src="docs/examples/xDq_yqjfIJ4.webp" width="400" alt="A Little Less Grown-Up on YouTube"></a>
+  <a href="https://www.youtube.com/watch?v=Q5BEcgbGk4g"><img src="docs/examples/Q5BEcgbGk4g.webp" width="400" alt="End of the World on YouTube"></a>
+  <a href="https://www.youtube.com/watch?v=ze5qYAlu7pE"><img src="docs/examples/ze5qYAlu7pE.webp" width="400" alt="Midnight Train on YouTube"></a>
+  <a href="https://www.youtube.com/watch?v=NmhOP3eQrXo"><img src="docs/examples/NmhOP3eQrXo.webp" width="400" alt="A Thousand Versions of Me on YouTube"></a>
+</p>
 
 More videos: subscribe to [Alt Delight on YouTube](https://www.youtube.com/@altdelight).
 
