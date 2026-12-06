@@ -14,6 +14,19 @@ A project is a folder that holds the song, the footage and a JSON file with the 
 editor. Editing and rendering run on the local machine, and the render matches the editor's preview. Data leaves the machine
 only for the AI features, transcription and stock search that are enabled by the user.
 
+## Examples
+
+Music videos made with phantasma, from the [Alt Delight](https://www.youtube.com/@altdelight) channel:
+
+- [A Little Less Grown-Up](https://www.youtube.com/watch?v=xDq_yqjfIJ4)
+- [End of the World](https://www.youtube.com/watch?v=Q5BEcgbGk4g)
+- [Midnight Train](https://www.youtube.com/watch?v=ze5qYAlu7pE)
+- [A Thousand Versions of Me](https://www.youtube.com/watch?v=NmhOP3eQrXo)
+
+More videos: subscribe to [Alt Delight on YouTube](https://www.youtube.com/@altdelight).
+
+## Stages
+
 - [Plan](#plan)
 - [Lyrics](#lyrics)
 - [DAW](#daw)
