@@ -3,6 +3,7 @@ import { keyBeside } from './Props';
 import { frameAt } from '../core/frames';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Player, type PlayerRef } from '@remotion/player';
 import { MV, type MVProps } from '../comp/MV';
 import { cloneLayer } from '../core/project';
@@ -17,6 +18,7 @@ import { AiLogHost, BusyToast } from './AiLog';
 import { checkNewFootage } from './storyActions';
 import { startJobsWatch } from './jobs';
 import { cachedBitmap, skipLive, startPreviewCache } from './previewCache';
+import { FrameFlip, type Slot } from './frameFlip';
 import { RenderScreen, closeRender } from './RenderScreen';
 import { FootageMenu } from './FootageMenu';
 import { MediaPanel, type MediaMode } from './MediaPanel';
@@ -30,7 +32,10 @@ import { isTyping } from './feViews';
 import { addFilesToTimeline, clipboardMedia, pasteMediaFiles } from './pasteMedia';
 import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
 import { MeshOverlay } from './MeshOverlay';
+import { MaskOverlay } from './MaskOverlay';
+import { setMaskEdit } from './maskEdit';
 import { KeyOverlay } from './KeyOverlay';
+import { TrackOverlay } from './TrackOverlay';
 import { toggleTransform, TransformOverlay } from './TransformOverlay';
 import { EffectMenuHost } from './EffectMenu';
 import { fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
@@ -60,7 +65,14 @@ const Preview: React.FC = () => {
   const mode = useStore((s) => s.mode);
   const comp = useStore((s) => s.comp);
   const dur = useStore((s) => containerOf(s.project, s.comp).duration);
-  const ref = useRef<PlayerRef>(null);
+  // two players, one on screen (front) and one hidden (back): a paused scrub is built on the back one and swapped in once
+  // whole (see frameFlip.ts)
+  const players = [useRef<PlayerRef>(null), useRef<PlayerRef>(null)];
+  const roots = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
+  const [front, setFront] = useState<Slot>(0);
+  const [backOn, setBackOn] = useState(false);
+  const startAt = useRef([0, 0]);
+  const flip = useRef<FrameFlip | null>(null);
   const fps = project.fps;
   // the player shows the open composition (a comp plays on its own, the song from its audition point)
   const total = Math.max(1, Math.ceil(dur * fps));
@@ -82,25 +94,58 @@ const Preview: React.FC = () => {
   const zp = useZoomPan(xform ? 0.2 : 1);
   useZoomTarget(mode === 'edit', { label: 'player', zoomIn: () => zp.zoomBy(1.5), zoomOut: () => zp.zoomBy(1 / 1.5), fit: zp.reset });
 
+  // (the flip's host calls go through here, so they always see the latest setters / refs)
+  if (!flip.current) {
+    flip.current = new FrameFlip({
+      player: (i) => players[i].current,
+      root: (i) => roots[i].current,
+      show: (i) => flushSync(() => { setFront(i); (window as any).__player = facade.current; }),
+      mount: (i, f) => { startAt.current[i] = f; setBackOn(true); },
+      unmount: () => setBackOn(false),
+      time: (f) => store.setTime(f / store.state.project.fps),
+    });
+  }
+  const ff = flip.current;
+  ff.front = front;
+  // `window.__player` is this: the visible player, whose seeks go through the flip (and whose play starts from the frame asked for)
+  const facade = useRef<PlayerRef>(null as unknown as PlayerRef);
+  facade.current ??= new Proxy({}, {
+    get: (_, k: string) => {
+      if (k === 'seekTo') return (f: number) => flip.current!.request(f);
+      if (k === 'getCurrentFrame') return () => flip.current!.latest();
+      const p = players[flip.current!.front].current as any;
+      if (!p) return undefined;
+      if (k === 'play' || k === 'toggle') return (...a: unknown[]) => { if (!p.isPlaying()) flip.current!.flush(); return p[k](...a); };
+      const v = p[k];
+      return typeof v === 'function' ? v.bind(p) : v;
+    },
+  }) as PlayerRef;
+
+  // the back buffer's player now exists: it can take the next frame
+  useEffect(() => { if (backOn) ff.ready(); }, [backOn, front]);
+  useEffect(() => () => ff.dispose(), []);
+
   useEffect(() => {
-    const p = ref.current;
-    if (!p) return;
-    const onFrame = (e: { detail: { frame: number } }) => store.setTime(e.detail.frame / fps);
-    const onPlay = () => store.set({ playing: true });
-    const onPause = () => store.set({ playing: false });
-    p.addEventListener('frameupdate', onFrame);
-    p.addEventListener('seeked', onFrame);
-    p.addEventListener('play', onPlay);
-    p.addEventListener('pause', onPause);
-    store.seekHandler = (t) => p.seekTo(Math.round(t * fps));
-    (window as any).__player = p;
-    return () => {
-      p.removeEventListener('frameupdate', onFrame);
-      p.removeEventListener('seeked', onFrame);
-      p.removeEventListener('play', onPlay);
-      p.removeEventListener('pause', onPause);
-    };
-  }, [fps]);
+    // (only the visible player speaks for the editor)
+    const mine = (p: PlayerRef) => players[ff.front].current === p;
+    const onFrame = (p: PlayerRef) => (e: { detail: { frame: number } }) => { if (mine(p)) store.setTime(e.detail.frame / fps); };
+    const onPlay = (p: PlayerRef) => () => { if (mine(p)) { ff.playing(); store.set({ playing: true }); } };
+    const onPause = (p: PlayerRef) => () => { if (mine(p)) store.set({ playing: false }); };
+    const off: (() => void)[] = [];
+    for (const r of players) {
+      const p = r.current;
+      if (!p) continue;
+      const f = onFrame(p), pl = onPlay(p), pa = onPause(p);
+      p.addEventListener('frameupdate', f);
+      p.addEventListener('seeked', f);
+      p.addEventListener('play', pl);
+      p.addEventListener('pause', pa);
+      off.push(() => { p.removeEventListener('frameupdate', f); p.removeEventListener('seeked', f); p.removeEventListener('play', pl); p.removeEventListener('pause', pa); });
+    }
+    store.seekHandler = (t) => ff.request(Math.round(t * fps));
+    (window as any).__player = facade.current;
+    return () => off.forEach((f) => f());
+  }, [fps, front, backOn]);
 
   // A/B range: either point alone means "from A to the end" / "from the start to B"
   const ranged = inP !== null || outP !== null;
@@ -112,32 +157,39 @@ const Preview: React.FC = () => {
     <div className={`preview ${xform ? 'xforming' : ''}`}>
       <div className="pv-view" ref={zp.viewRef}>
       <div className="pv-zoom" ref={zp.zoomRef}>
-      <Player
-        ref={ref}
-        component={MV}
-        inputProps={inputProps}
-        durationInFrames={total}
-        fps={fps}
-        compositionWidth={project.width}
-        compositionHeight={project.height}
-        style={{ width: '100%', height: '100%' }}
-        loop={loop}
-        inFrame={inFrame !== undefined && outFrame !== undefined && inFrame < outFrame ? inFrame : undefined}
-        outFrame={inFrame !== undefined && outFrame !== undefined && inFrame < outFrame ? outFrame : undefined}
-        clickToPlay={false}
-        doubleClickToFullscreen
-        spaceKeyToPlayOrPause={false}
-        bufferStateDelayInMilliseconds={300}
-        acknowledgeRemotionLicense
-      />
+      {([0, 1] as Slot[]).map((i) => (i === front || backOn ? (
+        <div key={i} ref={roots[i]} className={`pv-buf ${i === front ? 'front' : 'back'}`}>
+          <Player
+            ref={players[i]}
+            component={MV}
+            inputProps={inputProps}
+            durationInFrames={total}
+            fps={fps}
+            compositionWidth={project.width}
+            compositionHeight={project.height}
+            style={{ width: '100%', height: '100%' }}
+            initialFrame={startAt.current[i]}
+            loop={loop}
+            inFrame={inFrame !== undefined && outFrame !== undefined && inFrame < outFrame ? inFrame : undefined}
+            outFrame={inFrame !== undefined && outFrame !== undefined && inFrame < outFrame ? outFrame : undefined}
+            clickToPlay={false}
+            doubleClickToFullscreen
+            spaceKeyToPlayOrPause={false}
+            bufferStateDelayInMilliseconds={300}
+            acknowledgeRemotionLicense
+          />
+        </div>
+      ) : null))}
       {mode === 'edit' ? <TransformOverlay zoom={zp.zoom} /> : null}
       {mode === 'edit' ? <MeshOverlay /> : null}
+      {mode === 'edit' ? <MaskOverlay zoom={zp.zoom} /> : null}
       {mode === 'edit' ? <KeyOverlay /> : null}
+      <TrackOverlay />
       <CacheOverlay />
       </div>
       </div>
       {mode === 'edit' ? (
-        <button className="fs-btn" title="full screen (Esc to exit)" onClick={() => ref.current?.requestFullscreen()}><L.Maximize /></button>
+        <button className="fs-btn" title="full screen (Esc to exit)" onClick={() => players[front].current?.requestFullscreen()}><L.Maximize /></button>
       ) : null}
       {zp.zoom !== 1 ? (
         <button className="zoom-btn" title={`zoomed to ${Math.round(zp.zoom * 100)}% — back to fit (pinch / ctrl+wheel zooms, drag or two-finger scroll pans)`} onClick={zp.reset}>
@@ -226,6 +278,7 @@ const Transport: React.FC = () => {
   const compName = useStore((s) => (s.comp ? containerOf(s.project, s.comp) as { name: string } : null)?.name);
   const autoKey = useStore((s) => s.autoKey);
   const xform = useStore((s) => s.xform);
+  const maskOn = useStore((s) => s.maskEdit);
   const editing = useStore((s) => s.mode === 'edit');
   const isolated = useStore((s) => (s.isolate ? containerOf(s.project, s.comp).layers.find((l) => l.id === s.isolate)?.name : undefined));
   const p = () => (window as any).__player as PlayerRef | undefined;
@@ -242,6 +295,10 @@ const Transport: React.FC = () => {
       {editing ? (
         <button className={`xfbtn ${xform ? 'on' : ''}`} onClick={toggleTransform}
           title="transform the selected clip on the player (R): drag to move · corners scale · knob rotates · drag the target to place the transform center"><L.Move3D /> transform</button>
+      ) : null}
+      {editing ? (
+        <button className={`xfbtn ${maskOn ? 'on' : ''}`} onClick={() => setMaskEdit(!maskOn)}
+          title="show / hide the mask controls on the player: the points and curve handles of the selected path mask (Inspector → Masks)"><L.PenTool /> mask</button>
       ) : null}
       <LoopControls t={t} />
       <label className="chk" title="when on, changing an un-animated param creates a keyframe"><input type="checkbox" checked={autoKey} onChange={(e) => store.set({ autoKey: e.target.checked })} /> auto-key</label>

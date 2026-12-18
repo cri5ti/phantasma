@@ -19,8 +19,22 @@ installNumberCaret();
 guardFileDrops();
 batchLoadNotices(60); // a project's pictures and meshes arrive in a burst: redraw for them together
 
-/** what the boot spinner (index.html) says */
+/** what the boot screen (index.html) says */
 const bootStep = (text: string) => { const el = document.getElementById('boot-step'); if (el) el.textContent = text; };
+
+/** The boot overlay (index.html) stays until the editor is up AND its animation has run for 2s, unless it is clicked;
+ *  then it fades out over 500ms. A click only skips the wait: it never hides the screen before the editor is ready. */
+const BOOT_MIN_MS = 2000, BOOT_FADE_MS = 500;
+let bootSkipped = false;
+document.getElementById('boot')?.addEventListener('click', () => { bootSkipped = true; });
+async function endBoot() {
+  const el = document.getElementById('boot');
+  if (!el) return;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); // the editor's first frame is painted underneath
+  while (!bootSkipped && performance.now() < BOOT_MIN_MS) await new Promise((r) => setTimeout(r, 50));
+  el.classList.add('out');
+  setTimeout(() => el.remove(), BOOT_FADE_MS + 50);
+}
 
 const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
 
@@ -78,8 +92,10 @@ async function boot() {
   bootStep('opening the editor…');
   root.render(<App />);
   startViewSync();
+  void endBoot();
 }
 
 boot().catch((e) => {
+  document.getElementById('boot')?.remove(); // the overlay would hide the error
   document.getElementById('root')!.innerHTML = `<pre style="color:#f66;padding:20px">${String(e?.stack ?? e)}</pre>`;
 });

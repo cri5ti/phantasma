@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { cancelRender, continueRender, delayRender, getRemotionEnvironment } from 'remotion';
 import type { FrameCtx } from '../gen/types';
 import { NO_SIDES, runEffects, type Sides, type Step } from './effects';
+import { applyMotionBlur, type BlurPlan } from './effects/motion';
 
 /** the picture each processed clip last drew (the editor's colour picker reads it: in pick view, the key's input) */
 const frames = new Map<string, { source: CanvasImageSource; w: number; h: number }>();
@@ -41,6 +42,8 @@ export interface FxOpts {
   res: number;
   /** image clips: the file to load */
   image: string | null;
+  /** motion blur: the picture goes on from here onto a stage-sized canvas, placed and averaged over the shutter */
+  blur?: BlurPlan | null;
   /** changes when the result would */
   sig: string;
   /** the canvas has a new picture */
@@ -63,10 +66,12 @@ export function useEffectsCanvas(layerId: string, opts: FxOpts) {
     try {
       const out = runEffects(layerId, { img: source, w, h, sx: w / o.rw, sy: h / o.rh, unit: w / (o.itemW || w), pad: NO_SIDES, need: o.need, res: o.res }, o.steps, o.f, o.matte);
       setSourceFrame(layerId, out.img, out.w, out.h);
-      if (cv.width !== out.w || cv.height !== out.h) { cv.width = out.w; cv.height = out.h; }
+      const b = o.blur;
+      const shown = b ? { img: applyMotionBlur(out.img as TexImageSource, out.w, out.h, b), w: b.outW, h: b.outH } : out;
+      if (cv.width !== shown.w || cv.height !== shown.h) { cv.width = shown.w; cv.height = shown.h; }
       const g = cv.getContext('2d')!;
-      g.clearRect(0, 0, out.w, out.h);
-      g.drawImage(out.img, 0, 0, out.w, out.h);
+      g.clearRect(0, 0, shown.w, shown.h);
+      g.drawImage(shown.img, 0, 0, shown.w, shown.h);
       cv.dataset.drawn = '1';
       o.drawn?.();
     } catch (e) {

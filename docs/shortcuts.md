@@ -168,6 +168,14 @@
   - ⌘/Ctrl + ← →: its previous / next keyframe
   - Enter / Esc: into its field / let it go
   - A: auto-key on / off
+- **Path mask on the player**
+  - Click: a corner point while drawing (click and drag: a curve); otherwise select a shape or add a point on an edge
+  - Enter / double-click / the first point: close the polygon
+  - Drag a point / inside a shape: move it / the whole shape
+  - Double-click a point: corner ↔ smooth
+  - Alt+click or right-click a point: delete the point; Alt+drag a handle: move it alone
+  - Delete: delete the selected shape
+  - Esc: stop drawing, deselect, leave
 - **View**
   - Ctrl + wheel: zoom (timeline, or the player)
   - Shift + wheel: scroll the timeline

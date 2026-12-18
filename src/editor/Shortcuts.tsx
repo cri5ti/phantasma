@@ -77,6 +77,9 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
         ['Ctrl+C / V', 'copy the selected properties or effects as JSON / paste them onto the selected clips'], ['Delete', 'remove the selected effects'], ['↑ ↓', 'previous / next property'], ['← →', 'change its value (Shift: ×10)'],
         ['⌘ / Ctrl + ← →', 'its previous / next keyframe'], ['Enter / Esc', 'into its field / let it go'], ['drag a slider or number', '← → change · ↑ ↓ 5× finer'],
       ]],
+      ['Path mask on the player', [
+        ['click (drag)', 'a corner point (a curve) while drawing · select a shape · add a point on an edge'], ['Enter / double-click / first point', 'close the polygon'], ['drag a point, handle / inside a shape', 'move it / the whole shape'], ['double-click a point', 'corner ↔ smooth'], ['Alt+click, right-click a point', 'delete the point'], ['Alt+drag a handle', 'move it alone'], ['Delete', 'delete the selected shape'], ['Esc', 'stop drawing · deselect · leave'],
+      ]],
       ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Shift+F', 'find stock footage'], ['Tab', 'to Plan']]],
     ],
   },

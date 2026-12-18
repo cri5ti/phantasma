@@ -8,6 +8,9 @@ const isEffect = (e: unknown): e is Effect => {
   return !!x && typeof x.id === 'string' && typeof x.type === 'string' && !!x.params && typeof x.params === 'object';
 };
 
+/** a composition clip that draws its clips to one picture, which its effects then run on (the Precompose tickbox) */
+export const isPrecomposed = (l: Pick<Layer, 'kind' | 'params'>) => l.kind === 'comp' && l.params?.precompose === true;
+
 const NONE: Effect[] = [];
 /** the clip's effects; junk in a project file is skipped */
 export function effectsOf(l: { effects?: unknown }): Effect[] {

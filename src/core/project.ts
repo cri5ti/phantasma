@@ -3,7 +3,7 @@ import { COMMON_PARAMS, COMP_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/
 import { getGen } from '../gen/registry';
 import type { AnalysisMeta } from './audio';
 import { defaults } from './params';
-import type { Comp, Layer, Mask, MediaItem, Project, TempoSection } from './types';
+import type { Comp, Layer, Mask, MaskPoint, MaskShape, MediaItem, Project, TempoSection } from './types';
 
 export const uid = (p = 'l') => `${p}${Math.random().toString(36).slice(2, 8)}`;
 
@@ -101,6 +101,17 @@ export function newMask(gen = 'shape'): Mask {
   const g = getGen(gen)!;
   return { id: uid('m'), enabled: true, gen, params: defaults(g.params), op: 'add', mode: 'alpha', invert: false, feather: 0 };
 }
+
+/** an empty path mask: draw its polygons on the player */
+export function newPathMask(): Mask {
+  return { id: uid('m'), enabled: true, kind: 'path', gen: '', params: {}, shapes: [], space: 'clip', op: 'add', mode: 'alpha', invert: false, feather: 0, opacity: 1 };
+}
+
+export function newMaskShape(pts: MaskPoint[] = []): MaskShape {
+  return { id: uid('s'), enabled: true, pts, op: 'add', feather: 0, expand: 0, opacity: 1 };
+}
+
+export const isPathMask = (m: Pick<Mask, 'kind'>) => m.kind === 'path';
 
 export function cloneLayer(l: Layer): Layer {
   const c: Layer = JSON.parse(JSON.stringify(l));

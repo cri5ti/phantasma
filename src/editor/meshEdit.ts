@@ -10,6 +10,8 @@ import { imageFor } from '../gen/assets';
 import { isLayerSrc, LAYER_SRC, meshPlacement, MESH_PARAMS, sourceSize } from '../gen/mesh';
 import type { FrameCtx } from '../gen/types';
 import { compShift, store, tempoNow } from './store';
+import { clipPlacement } from '../comp/effects/track';
+import { trackEnv } from './trackEnv';
 
 export interface MeshCtx {
   p: Values;
@@ -45,7 +47,7 @@ export function meshCtx(layer: Layer, t: number, tempo: Tempo, withGroove: boole
   const f = withGroove ? ({ t, audio, beat: tempo.at(t), W, H, fps: project.fps, layerT: t - layer.start, tempo, seed: 0 } as FrameCtx) : null;
   let cam = CAM_IDENTITY;
   if (project.camera && !store.state.comp) cam = cameraState(evalParams(project.camera, CAMERA_PARAMS, { ...ec, layerStart: 0, layerEnd: project.duration }));
-  const M = cameraMatrix(cam, c.depth, W, H).multiply(layerMatrix(c, W, H)).multiply(meshPlacement(p, sw, sh, W, H, isLayerSrc(src), f));
+  const M = cameraMatrix(cam, c.depth, W, H).multiply(clipPlacement(layer, c, ec, trackEnv())).multiply(meshPlacement(p, sw, sh, W, H, isLayerSrc(src), f));
   return { p, c, src, sw, sh, mesh, off, M, turned: !!(c.rotX || c.rotY || c.z) };
 }
 

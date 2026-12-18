@@ -90,8 +90,8 @@ export function useZoomPan(min = 1) {
     let drag: { id: number; x: number; y: number } | null = null;
     const onDown = (e: PointerEvent) => {
       if (st.current.z <= 1 || (e.button !== 0 && e.button !== 1)) return;
-      // (a transform handle takes the left button; the middle one still pans over it)
-      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit` : INTERACTIVE)) return;
+      // (a transform handle or a mask point takes the left button; the middle one still pans over it)
+      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit, .mask-overlay` : INTERACTIVE)) return;
       e.preventDefault();
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
       v.setPointerCapture(e.pointerId);

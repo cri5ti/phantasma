@@ -2,6 +2,7 @@
 // only that clip, as it goes into the key; a click maps back through camera / layer transform / flip / fit to that
 // picture and takes the median colour around the spot.
 import React, { useEffect, useRef, useState } from 'react';
+import { trackedCommon } from '../comp/effects/track';
 import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, layerMatrix, mediaRect, MEDIA_PARAMS } from '../comp/common';
 import { sourceFrame } from '../comp/useEffects';
 import { evalParams } from '../core/params';
@@ -48,7 +49,8 @@ export const KeyOverlay: React.FC = () => {
     const frame = sourceFrame(layer.id);
     if (!frame || !here) return setMiss('no frame of this clip on screen yet');
     const ec = { t, audio, tempo, layerStart: layer.start, layerEnd: layer.end };
-    const c = evalParams(layer.params, COMMON_PARAMS, ec);
+    const layers = store.state.comp ? containerOf(store.state.project, store.state.comp).layers : project.layers;
+    const c = trackedCommon(layer, evalParams(layer.params, COMMON_PARAMS, ec), ec, { layers, media: new Map(media.map((x) => [x.id, x])), W, H });
     const m = evalParams(layer.params, MEDIA_PARAMS, ec);
     const item = media.find((x) => x.id === layer.media);
     // a generated picture is the whole stage, its transform already drawn into it

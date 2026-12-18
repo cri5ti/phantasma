@@ -1,5 +1,6 @@
 // /api/story/* and /api/stock/* — storyboard stage endpoints, mounted by vite.config.ts.
 import { flowApi } from './flowApi';
+import { trackApi } from './trackApi';
 import { jobs } from './jobs';
 import { previewCacheApi } from './previewCache';
 import { acceptIntoFootage, DEFAULT_MEDIA_FOLDERS, mediaFolders, mediaOnDisk, projectFolders, stockDir } from './mediaFolders';
@@ -69,6 +70,7 @@ export function storyApi(root: string, project: string) {
   const ideasChat = ideasChatApi(project, ai);
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
+  const track = trackApi(root, project);
   const pcache = previewCacheApi(root, project);
 
   return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
@@ -76,6 +78,7 @@ export function storyApi(root: string, project: string) {
     if (p.startsWith('/api/lyrics/')) return lyrics(req, res, url, body, send);
     if (p === '/api/timelines' || p.startsWith('/api/timelines/')) return timelines(req, res, url, body, send);
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
+    if (p === '/api/track') return track(req, res, url, body, send);
     if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
     if (p.startsWith('/api/generate/')) return generate(req, res, url, body, send);
     if (p === '/api/skills' || p.startsWith('/api/skills/')) return skills(req, res, url, body, send);

@@ -20,6 +20,7 @@ Menu groups:
 
 - **Colour**: Color, Tones, Channels.
 - **Key & blur**: Green screen, Edge blur.
+- **Motion**: Motion track, Motion blur.
 - **Looks**: Teal & orange, Warm film, Cool night, Bleach bypass, Faded matte, Neon pop, Mono, Sepia.
 - **Stylize**: Chromatic aberration, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate, VHS / CRT, Vignette,
   Wave, Zoom blur.
@@ -69,6 +70,27 @@ not fill the frame (a portrait video with fit *contain*, or a scaled or moved cl
 Sizes are in stage pixels. On generator clips the picture already fills the stage, so the effect softens the frame edges and
 fills transparent areas.
 
+## Motion blur
+
+A camera shutter for clips that move. The clip's position, scale, rotation and 3D turns are sampled at several moments
+while the shutter is open and the picture is averaged over them. Keyframes, audio modulation, **Motion track** effects and
+the project camera (Pan, Zoom, Roll) are all in what moves, so a tracked clip gets the blur of the track, and a camera move
+blurs every clip that has the effect. A clip that does not move shows no blur and is drawn as without the effect.
+
+- **Shutter angle**: how long the shutter is open, as part of a frame time. 180 (default) is the film look, 360 the whole
+  frame time. Keyframe it to push the blur up for a whip pan.
+- **Shutter shift**: when it opens. 0 is centred on the frame; negative trails behind, positive leads.
+- **Max samples**: most moments sampled. Fewer are used when the motion is small (about 1 sample per px of travel); long
+  blurs may need more.
+- **Project camera**: also blur the camera's moves. Off, the clip blurs only by its own movement and the camera is held at
+  the frame's moment.
+
+Works on footage, images and generators. Only the placement is blurred, not movement inside the picture (a generator that
+animates itself, footage with a moving subject), and a generator with Trails is not blurred. A composition is blurred once
+it is [precomposed](#precomposed-compositions), which is how to blur a composition that has a morph inside; a morph
+transition itself is not blurred: put the effect on the composition around it. The blur is applied after all of the
+clip's other effects, wherever it sits in the list. A mask is applied after the blur, so its edge stays sharp.
+
 ## Handheld camera
 
 Library effect (Stylize) that moves footage or a generator as if filmed by hand. The motion depends only on time and the
@@ -83,14 +105,49 @@ settings, so the editor and the render match.
 - **Frame**: *Auto crop* zooms in until no edge shows. It follows *Amount*, so a modulated amount also modulates the zoom. For
   a fixed framing, turn it off and set *Extra crop*. *Edges* sets what is drawn when the picture runs out.
 
+## Motion track
+
+Add **Motion track** to the overlay layer and select its **Footage**. On a clear frame, choose **Trace outline**
+and click points in order around the target. Click the first point to close the outline and key that frame.
+
+Scrub to another frame and drag individual points onto the edge. Drag inside the outline to move all its points.
+Each edit keys the complete outline at the playhead. **Key this frame** pins the displayed outline.
+The numbered diamonds jump to the authored frames. The dopesheet shows them under **Outline points**.
+Untick **Show outline on player** to hide the outline while you are not editing it (remembered between sessions).
+
+**Refit between keys** follows the colour changes across the drawn edges. Between two keys it fits from both ends.
+Before the first key and after the last it follows from the nearest key. **Passes** controls the number of sweeps.
+Manual outlines live in the project. Fitted samples live in a separate analysis file. You can keep editing points
+during a fit and refit again to incorporate those edits.
+
+**Smooth** averages the fitted track over that many frames either side (nearer frames count more, doubtful ones less),
+so a few bad frames are pulled toward their neighbours. 0 follows the fit as measured. Drawn keys stay exactly where you
+put them, and too much smoothing rounds off quick moves.
+
+A new follower pins its centre to the outline and follows its scale and turn. **Offset X/Y** and **Scale** adjust
+the attached layer. In older projects, **Edit points** converts the saved manual poses to editable point outlines.
+
 ## Shader effects
 
 Chromatic aberration, Film grain, Glitch, Glow, Kaleidoscope, Pixelate, VHS / CRT, Vignette, Wave and Zoom blur are GLSL
 files in the library. Project effects are listed under **Project**. See [Shaders](shaders.md).
 
+## Precomposed compositions
+
+A composition clip is normally put together by the page, so only colour effects and Motion track work on it. Tick
+**Precompose** in the clip's Composition properties to draw the composition's clips onto one picture first (the size of the
+frame, bottom to top, with each clip's blend mode and opacity), and then run the clip's effects on it like on footage: green
+screen, edge blur, motion blur, shader effects. The clip's transform, masks, colour and fade then place that picture.
+
+- Precomposing costs more per frame; leave it off when only colour effects are needed.
+- Anything inside is drawn as the page shows it, except the 3D turns of the clips inside, which are drawn flat. Nested
+  compositions, morphs, shader transitions and footage all work inside.
+- The picture is the size of the parent's frame, so a composition clip scaled well above 100% is a little soft.
+- Effects already on the clip start working when the box is ticked.
+
 ## Limits
 
-- Composition clips accept colour effects only. Other effects go on the clips inside the composition.
+- Composition clips accept colour effects and Motion track only, until they are precomposed.
 - During a morph transition, the incoming clip's effects apply to the morphed picture, and each picture keeps the green
   screen of its own clip. An edge blur cannot extend past the morph's pictures, so its fill is disabled for the length of the
   morph.

@@ -52,23 +52,64 @@ export const BLEND_MODES: BlendMode[] = [
   'hue', 'saturation', 'color', 'luminosity',
 ];
 
+/** how a shape (or a whole mask) combines with what is already built above it */
+export type MaskOp = 'add' | 'subtract' | 'intersect';
+
+/** a point of a path: where it is, and (curves) its handles as offsets from it — `i` leads in from the previous point, `o` out to the next */
+export interface MaskPoint {
+  x: number;
+  y: number;
+  i?: [number, number];
+  o?: [number, number];
+}
+
+/** one closed path of a path mask (corner points, or curves through handles), in the mask's space (see Mask.space) */
+export interface MaskShape {
+  id: string;
+  enabled: boolean;
+  /** at least 3 once drawn */
+  pts: MaskPoint[];
+  /** include / exclude / intersect with the shapes above it in the same mask */
+  op: MaskOp;
+  /** edge softness in px (blur spread over the edge) */
+  feather: number;
+  /** px the edge grows (+) or shrinks (−) */
+  expand: number;
+  /** 0–1: how much of the picture this shape lets through */
+  opacity: number;
+}
+
+/**
+ * A clip's mask. `kind` 'layer' (the default, and what a mask without `kind` is) draws a generator (shape, text,
+ * gradient, a visualizer…) as alpha or luminance; 'path' is drawn by hand as paths (`shapes`) on the player.
+ */
 export interface Mask {
   id: string;
   enabled: boolean;
-  /** generator id (shape, text, gradient, any visualizer...) drawn to build the mask */
+  kind?: 'layer' | 'path';
+  /** layer mask: generator id drawn to build the mask */
   gen: string;
   params: ParamMap;
+  /** path mask: the shapes, bottom → top */
+  shapes?: MaskShape[];
+  /**
+   * path mask: what the points are measured in. 'clip' (the default): the clip's own space, so the mask moves, scales
+   * and turns with the clip's transform. 'canvas': the frame, fixed whatever the clip does. (Both follow the camera.)
+   */
+  space?: 'clip' | 'canvas';
   /** how this mask combines with the ones above it */
-  op: 'add' | 'subtract' | 'intersect';
+  op: MaskOp;
   mode: 'alpha' | 'luminance';
   invert: boolean;
   feather: number; // px blur
+  /** 0–1, of the whole mask (default 1) */
+  opacity?: number;
 }
 
 /** an effect on a clip: applied to its picture in list order (comp/effects) */
 export interface Effect {
   id: string;
-  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'shader:<project-relative path>' */
+  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'track' | 'shader:<project-relative path>' */
   type: string;
   enabled: boolean;
   params: ParamMap;
@@ -230,6 +271,8 @@ export interface Project {
   daw?: DawSession;
   /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
   bases?: Record<string, { id: string; name: string }>;
+  /** analyzer warnings the user dismissed (core/analyzers: the key of each finding) */
+  dismissed?: string[];
 }
 
 // ---- DAW stage -----------------------------------------------------------------------------------------

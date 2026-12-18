@@ -23,6 +23,8 @@ const RULES: ((before: Project, after: Project) => Project)[] = [(before, after)
 export interface Selection {
   layerId?: string;
   maskId?: string;
+  /** a polygon of the selected path mask */
+  shapeId?: string;
   section?: number;
   /** lyrics lane: a line, or one word of it */
   lyric?: { line: string; word?: number };
@@ -119,8 +121,16 @@ export interface UIState {
   xform: boolean;
   /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
   meshEdit: 'off' | 'mesh' | 'animate';
+  /** path mask editing on the player: points of the selected mask's polygons */
+  maskEdit: boolean;
+  /** the polygon being drawn point by point (its id) */
+  maskDraw: string | null;
   /** green screen key on the player: picking the screen colour on a clip's raw footage, or looking at its matte */
   keyView: KeyView | null;
+  /** motion track on the player (editor/TrackOverlay.tsx): drawing the shape on the source clip, or correcting the track where it drifts */
+  trackEdit: { layer: string; fx: string; mode: 'draw' | 'fix' } | null;
+  /** show the motion track's outline on the player while no track editing is open (remembered between sessions) */
+  trackShow: boolean;
   /** the "add effect" dropdown: where it hangs and the clips it adds to */
   fxMenu: { anchor: { left: number; right: number; top: number; bottom: number }; ids: string[]; opener?: Element } | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
@@ -185,7 +195,11 @@ class Store {
       footMenu: null,
       xform: (() => { try { return localStorage.getItem('mv.xform') === '1'; } catch { return false; } })(),
       meshEdit: 'off',
+      maskEdit: false,
+      maskDraw: null,
       keyView: null,
+      trackEdit: null,
+      trackShow: (() => { try { return localStorage.getItem('mv.track.show') !== '0'; } catch { return true; } })(),
       fxMenu: null,
       meshRadius: 120,
       dope: [],

@@ -19,6 +19,7 @@ import { isShaderTrans, prevClip, transWindows } from '../core/transitions';
 import { transName } from '../comp/transDefs';
 import { addTransition, canExplode, editTransition, explodeSequence, removeTransition, rippleCut, rollCut, transRoom } from './transitionActions';
 import { AddMenu, useClickOutside } from './AddMenu';
+import { AnalyzersMenu, ClipMark, RulerMark, useIssueMarks } from './Analyzers';
 import { deleteKeys, isNumberRow, keyDrag, layerTracks, paramKeys, sameKey, setEase, setHandles, toggleDope, trackKeyRows, type KeyRow } from './dopesheet';
 import { GRAPH_H, GRAPH_MAX, GRAPH_MIN, graphColor, GraphHead, GraphLane, graphRows, toggleGraph } from './Graph';
 import { EASE_LABELS, EaseIcon } from './Easing';
@@ -1273,6 +1274,7 @@ export const Timeline: React.FC = () => {
   const toggleTrack = (id: string, key: 'hidden' | 'solo' | 'locked') => editTrack(id, (t) => { t[key] = !t[key] || undefined; });
 
   const visible = (l: Layer) => X(l.end) > 0 && X(l.start) < width;
+  const marks = useIssueMarks(compId ?? null, c.layers);
 
   // ---- right-click: cues at the exact time under the pointer --------------------------------------
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; t: number; target?: MenuTarget } | null>(null);
@@ -1327,6 +1329,7 @@ export const Timeline: React.FC = () => {
             </div>
           ) : null}
         </div>
+        <AnalyzersMenu />
         {!project.tempo.length && audio && !inComp ? (
           <button className="accent" onClick={() => import('../core/project').then(({ tempoFromAnalysis }) => store.edit((p) => { p.tempo = tempoFromAnalysis(audio.meta); }))}>
             Seed tempo map from analysis
@@ -1362,6 +1365,7 @@ export const Timeline: React.FC = () => {
         </div>
         <div className="tl-canvas-wrap" ref={mainRef}>
           <canvas ref={topRef} style={{ width, height: TOP_H, display: 'block' }} onMouseDown={onTopDown} onMouseMove={onTopMove} />
+          {marks.loose.map((i, n) => (X(i.t1) > 0 && X(i.t0) < width ? <RulerMark key={`ar${i.analyzer}${i.t0}${n}`} i={i} x0={X(i.t0)} x1={X(i.t1)} height={RULER_H} /> : null))}
           <div className="playhead" ref={playheadRefs[0]} style={{ height: TOP_H }} />
         </div>
       </div>
@@ -1538,6 +1542,9 @@ source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : 
                       </div>
                     );
                   })}
+                  {sorted.flatMap((l) => (visible(l) ? (marks.byClip.get(l.id) ?? []).map((i, n) => (
+                    X(i.t1) > 0 && X(i.t0) < width ? <ClipMark key={`an${l.id}${i.analyzer}${i.t0}${n}`} i={i} slot={Math.min(n, 2)} x0={X(Math.max(i.t0, l.start))} x1={X(Math.min(i.t1, l.end))} top={top + 3} height={ch - 7} /> : null
+                  )) : []))}
                   {xf.map((o) => (X(o.b) > 0 && X(o.a) < width ? <div key={o.k} className="xfade" style={{ left: X(o.a), width: Math.max(2, (o.b - o.a) * zoom), top: top + 3, height: ch - 7 }} title="overlap: the later clip draws on top (its fade-in makes it a crossfade)" /> : null))}
                   {sorted.map((l) => {
                     // the cut between this clip and the one before it: a transition band, or a small knob to add one

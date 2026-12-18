@@ -15,6 +15,7 @@ import { insp, pickNext, useFiltering, useInsp } from './insp';
 import { ParamField } from './ParamField';
 import { PlainProp, Section } from './Props';
 import { store, useStore } from './store';
+import { TrackControls } from './TrackControls';
 
 export const EffectsPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   const multi = useStore((s) => s.sel.layerIds?.filter((id) => id !== layer.id) ?? []);
@@ -74,9 +75,11 @@ const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boo
       {open ? (
         <div className="mask-b">
           {!def ? <div className="hint">Unknown effect “{fx.type}” — it does nothing here.</div> : null}
-          {def && !worksOn(layer, def) ? <div className="hint err">Needs the clip's pixels: it does nothing on a composition.</div> : null}
+          {def && !worksOn(layer, def) ? <div className="hint err">Needs the clip's pixels: tick Precompose on the composition clip, or it does nothing.</div> : null}
           {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
           {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
+          {def?.kind === 'track' ? <TrackControls layer={layer} fx={fx} /> : null}
+          {def?.kind === 'motion' && worksOn(layer, def) ? <div className="hint">Blurs the clip's movement — keyframes, its track and the project camera. A clip that holds still shows no blur.</div> : null}
           {fx.type === 'color' || fx.type === 'tones' ? <LookPick layer={layer} /> : null}
           {defs.map((d, i) => (
             <React.Fragment key={d.key}>

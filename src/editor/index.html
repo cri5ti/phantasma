@@ -5,16 +5,58 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>phantasma</title>
     <style>
-      /* shown until the app has rendered; inline so it's up before any script loads. The spin is a transform
-         animation, so it keeps turning while the main thread is busy */
-      .boot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: 100vh; background: #0d0e12; color: #8a90a0; font: 12px system-ui, sans-serif; }
-      .boot i { width: 30px; height: 30px; border-radius: 50%; border: 3px solid #2a2e3a; border-top-color: #ff8a3d; animation: boot-spin 0.8s linear infinite; }
-      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      /* shown until the app has rendered; inline so it's up before any script loads. The logo's wordmark fades in
+         (300ms), then the waves grow out of the gaps above and below it, rippling out from the middle, and keep
+         bouncing gently until main.tsx fades this overlay out (after the app is up, and at least 2s in unless it is clicked). Each half-bar scales from its inner tip, so the gap
+         to the wordmark never changes. */
+      .boot { position: fixed; inset: 0; z-index: 99999; transition: opacity 500ms ease; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; height: 100vh; background: #0d0e12; color: #8a90a0; font: 12px system-ui, sans-serif; }
+      .boot.out { opacity: 0; pointer-events: none; }
+      .boot-logo .word { animation: boot-text 300ms ease-out both; }
+      .boot-logo .t, .boot-logo .u { transform-box: view-box; --in: calc(300ms + var(--d) * 70ms); animation: boot-grow 650ms cubic-bezier(.3, 1.4, .5, 1) var(--in) both, boot-bounce 1500ms ease-in-out calc(var(--in) + 650ms) infinite; }
+      .boot-logo .t { transform-origin: 0 77px; }
+      .boot-logo .u { transform-origin: 0 143px; }
+      #boot-step { opacity: 0; animation: boot-text 400ms ease-out 1s both; }
+      @keyframes boot-text { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes boot-grow { from { opacity: 0; transform: scaleY(0); } 30% { opacity: 1; } to { opacity: 1; transform: scaleY(1); } }
+      @keyframes boot-bounce { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.8); } }
+      @media (prefers-reduced-motion: reduce) { .boot-logo .t, .boot-logo .u { animation: boot-text 300ms ease-out 300ms both; } }
       body { margin: 0; background: #0d0e12; }
     </style>
   </head>
   <body>
-    <div id="root"><div class="boot" role="status"><img src="./phantasma-logo.svg" width="312" height="132" alt="phantasma"><i></i><span id="boot-step">loading the editor…</span></div></div>
+    <div id="root"></div>
+    <div class="boot" id="boot" role="status">
+    <svg class="boot-logo" xmlns="http://www.w3.org/2000/svg" width="312" height="132" viewBox="0 0 520 220" role="img" aria-label="phantasma">
+      <g class="word" fill="#ffffff">
+        <path d="M136 0H358V561H681C1000 561 1207 740 1207 1026C1207 1311 1007 1490 688 1490H136ZM358 753V1297H677C869 1297 988 1194 988 1026C988 858 869 753 677 753Z" transform="translate(19.4443 124) scale(0.018792 -0.018792)"/>
+        <path d="M136 0H358V665H1099V0H1321V1490H1099V859H358V1490H136Z" transform="translate(72.5245 124) scale(0.018792 -0.018792)"/>
+        <path d="M16 0H252L388 387H989L1121 0H1362L825 1490H557ZM455 576 548 840C589 963 632 1094 692 1287C751 1094 793 963 834 840L924 576Z" transform="translate(130.0020 124) scale(0.018792 -0.018792)"/>
+        <path d="M136 0H358V806C358 872 357 1001 350 1176C449 1006 530 871 572 805L1081 0H1329V1490H1106V603C1106 549 1108 422 1112 314C1052 420 986 533 951 589L382 1490H136Z" transform="translate(185.9950 124) scale(0.018792 -0.018792)"/>
+        <path d="M48 1295H523V0H746V1295H1219V1490H48Z" transform="translate(243.0215 124) scale(0.018792 -0.018792)"/>
+        <path d="M16 0H252L388 387H989L1121 0H1362L825 1490H557ZM455 576 548 840C589 963 632 1094 692 1287C751 1094 793 963 834 840L924 576Z" transform="translate(298.5822 124) scale(0.018792 -0.018792)"/>
+        <path d="M652 -24C990 -24 1209 152 1209 420C1209 633 1071 762 772 833L611 871C406 920 326 982 326 1090C326 1225 453 1320 633 1320C821 1320 943 1215 954 1044H1169C1160 1335 957 1514 636 1514C316 1514 105 1341 105 1079C105 873 237 748 538 677L701 638C908 589 987 523 987 408C987 263 854 170 652 170C429 170 298 286 297 483H75C75 168 295 -24 652 -24Z" transform="translate(355.7215 124) scale(0.018792 -0.018792)"/>
+        <path d="M136 0H355V812C355 913 351 1055 348 1190C402 1036 452 894 483 812L800 0H982L1296 812C1328 897 1379 1049 1434 1211C1431 1070 1427 918 1427 812V0H1645V1490H1331L1002 617C976 541 927 400 893 297C859 400 810 541 783 617L449 1490H136Z" transform="translate(408.8393 124) scale(0.018792 -0.018792)"/>
+        <path d="M16 0H252L388 387H989L1121 0H1362L825 1490H557ZM455 576 548 840C589 963 632 1094 692 1287C751 1094 793 963 834 840L924 576Z" transform="translate(472.4054 124) scale(0.018792 -0.018792)"/>
+      </g>
+      <g class="waves">
+        <g class="b" style="--d:7;--i:0"><path class="t" fill="#d90073" d="M72 72 Q73.41 75.65 72 77 Q70.58 75.65 72 72Z"/><path class="u" fill="#d90073" d="M72 148 Q73.41 144.35 72 143 Q70.58 144.35 72 148Z"/></g>
+        <g class="b" style="--d:6;--i:1"><path class="t" fill="#eb008b" d="M99 66 Q100.54 74.03 99 77 Q97.45 74.03 99 66Z"/><path class="u" fill="#eb008b" d="M99 154 Q100.54 145.97 99 143 Q97.45 145.97 99 154Z"/></g>
+        <g class="b" style="--d:5;--i:2"><path class="t" fill="#f000a4" d="M126 59 Q127.70 72.14 126 77 Q124.29 72.14 126 59Z"/><path class="u" fill="#f000a4" d="M126 161 Q127.70 147.86 126 143 Q124.29 147.86 126 161Z"/></g>
+        <g class="b" style="--d:4;--i:3"><path class="t" fill="#fa09be" d="M153 51 Q154.88 69.98 153 77 Q151.11 69.98 153 51Z"/><path class="u" fill="#fa09be" d="M153 169 Q154.88 150.02 153 143 Q151.11 150.02 153 169Z"/></g>
+        <g class="b" style="--d:3;--i:4"><path class="t" fill="#e714d9" d="M180 43 Q182.06 67.82 180 77 Q177.93 67.82 180 43Z"/><path class="u" fill="#e714d9" d="M180 177 Q182.06 152.18 180 143 Q177.93 152.18 180 177Z"/></g>
+        <g class="b" style="--d:2;--i:5"><path class="t" fill="#ce1ce8" d="M207 34 Q209.27 65.39 207 77 Q204.72 65.39 207 34Z"/><path class="u" fill="#ce1ce8" d="M207 186 Q209.27 154.61 207 143 Q204.72 154.61 207 186Z"/></g>
+        <g class="b" style="--d:1;--i:6"><path class="t" fill="#b52cf2" d="M234 26 Q236.45 63.23 234 77 Q231.54 63.23 234 26Z"/><path class="u" fill="#b52cf2" d="M234 194 Q236.45 156.77 234 143 Q231.54 156.77 234 194Z"/></g>
+        <g class="b" style="--d:0;--i:7"><path class="t" fill="#a12afa" d="M261 15 Q263.7 60.26 261 77 Q258.3 60.26 261 15Z"/><path class="u" fill="#a12afa" d="M261 205 Q263.7 159.74 261 143 Q258.3 159.74 261 205Z"/></g>
+        <g class="b" style="--d:1;--i:8"><path class="t" fill="#834cff" d="M288 22 Q290.54 62.15 288 77 Q285.45 62.15 288 22Z"/><path class="u" fill="#834cff" d="M288 198 Q290.54 157.85 288 143 Q285.45 157.85 288 198Z"/></g>
+        <g class="b" style="--d:2;--i:9"><path class="t" fill="#6265fb" d="M315 32 Q317.31 64.85 315 77 Q312.68 64.85 315 32Z"/><path class="u" fill="#6265fb" d="M315 188 Q317.31 155.15 315 143 Q312.68 155.15 315 188Z"/></g>
+        <g class="b" style="--d:3;--i:10"><path class="t" fill="#4386f7" d="M342 43 Q344.06 67.82 342 77 Q339.93 67.82 342 43Z"/><path class="u" fill="#4386f7" d="M342 177 Q344.06 152.18 342 143 Q339.93 152.18 342 177Z"/></g>
+        <g class="b" style="--d:4;--i:11"><path class="t" fill="#239ff4" d="M369 52 Q370.86 70.25 369 77 Q367.13 70.25 369 52Z"/><path class="u" fill="#239ff4" d="M369 168 Q370.86 149.75 369 143 Q367.13 149.75 369 168Z"/></g>
+        <g class="b" style="--d:5;--i:12"><path class="t" fill="#00b8f1" d="M396 58 Q397.72 71.87 396 77 Q394.27 71.87 396 58Z"/><path class="u" fill="#00b8f1" d="M396 162 Q397.72 148.13 396 143 Q394.27 148.13 396 162Z"/></g>
+        <g class="b" style="--d:6;--i:13"><path class="t" fill="#00c6e9" d="M423 65 Q424.57 73.76 423 77 Q421.42 73.76 423 65Z"/><path class="u" fill="#00c6e9" d="M423 155 Q424.57 146.24 423 143 Q421.42 146.24 423 155Z"/></g>
+        <g class="b" style="--d:7;--i:14"><path class="t" fill="#00cce9" d="M450 71 Q451.43 75.38 450 77 Q448.56 75.38 450 71Z"/><path class="u" fill="#00cce9" d="M450 149 Q451.43 144.62 450 143 Q448.56 144.62 450 149Z"/></g>
+      </g>
+    </svg>
+    <span id="boot-step">loading the editor…</span></div>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

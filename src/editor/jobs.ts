@@ -2,6 +2,8 @@
 // and the other background jobs (server/jobs.ts: flow interpolation, picture analysis, renders, media scans).
 // Polls fast while something runs, slowly otherwise (jobs started by another tab / script show up too).
 import { isGenActive, isUnread, type GenRow } from '../core/gen';
+import { reloadTrack } from '../gen/trackData';
+import { trackProgress } from './trackProgress';
 import { reloadMedia } from './storyActions';
 import { store } from './store';
 
@@ -33,6 +35,9 @@ async function poll() {
     const before = store.state.jobs;
     store.set({ jobs });
     // a flow job finished since the last look: the media item now has its flow copy
+    // a motion track is running: show its file growing; finished: read it
+    for (const j of jobs) if (j.kind === 'track') trackProgress(j);
+    for (const j of jobs) if (j.kind === 'track' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done' && typeof j.meta.key === 'string') reloadTrack(j.meta.key);
     if (jobs.some((j) => j.kind === 'flow' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done')) void reloadMedia();
   }
   if (gens && JSON.stringify(gens) !== JSON.stringify(store.state.gens)) store.set({ gens });

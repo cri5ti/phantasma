@@ -9,6 +9,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PlayerRef } from '@remotion/player';
 import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, mediaRect, MEDIA_PARAMS, VIDEO_PARAMS } from '../comp/common';
+import { trackedCommon } from '../comp/effects/track';
 import { baseAt, easeForKey, evalParams, isAnimated, setValue, type Values } from '../core/params';
 import { containerOf } from '../core/timeline';
 import type { Layer, ParamValue } from '../core/types';
@@ -20,13 +21,13 @@ import { compShift, store, useStore, useTempo, useTime } from './store';
 export function toggleTransform() {
   const on = !store.state.xform;
   // one tool at a time on the player
-  store.set(on ? { xform: true, meshEdit: 'off', keyView: null } : { xform: false });
+  store.set(on ? { xform: true, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null, trackEdit: null } : { xform: false });
   try { localStorage.setItem('mv.xform', on ? '1' : '0'); } catch { /* ignore */ }
 }
 
 export const TransformOverlay: React.FC<{ zoom: number }> = () => {
   // (`zoom` only re-renders us when the view zooms, so the handles keep their size on screen)
-  const on = useStore((s) => s.xform && !s.keyView);
+  const on = useStore((s) => s.xform && !s.keyView && !s.trackEdit);
   return on ? <Hud /> : null;
 };
 
@@ -87,7 +88,9 @@ const Hud: React.FC = () => {
   if (t < layer.start || t >= layer.end) return <div className="mesh-msg xf-msg">move the playhead onto the clip to transform it</div>;
 
   const ec = { t, audio: audio?.shifted(compShift()) ?? null, tempo, layerStart: layer.start, layerEnd: layer.end };
-  const c = evalParams(layer.params, COMMON_PARAMS, ec) as Values & LayerXform;
+  // (a clip following a motion track is shown where the track puts it; dragging works on from there)
+  const layers = store.state.comp ? containerOf(store.state.project, store.state.comp).layers : store.state.project.layers;
+  const c = trackedCommon(layer, evalParams(layer.params, COMMON_PARAMS, ec), ec, { layers, media: new Map(media.map((m) => [m.id, m])), W, H }) as Values & LayerXform;
   const cam = camera
     ? cameraMatrix(cameraState(evalParams(camera, CAMERA_PARAMS, { ...ec, layerStart: 0, layerEnd: duration })), c.depth, W, H)
     : new DOMMatrix();
@@ -299,7 +302,7 @@ const Hud: React.FC = () => {
         : dragging === 'move' ? (ownMove ? `x ${n(Number(genAt!.x), 3)} · y ${n(Number(genAt!.y), 3)}` : `offset ${n(c.x)} · ${n(c.y)}`) : '';
   return (
     <>
-      <svg ref={svg} className="xf-overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet" onContextMenu={(e) => e.preventDefault()}>
+      <svg ref={svg} className="xf-overlay" style={{ '--px': k } as React.CSSProperties} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet" onContextMenu={(e) => e.preventDefault()}>
         <path d={path} className="xf-box xf-hit" onPointerDown={down('move')} />
         <path d={path + stem} className="xf-line xf-shadow" />
         <path d={path + stem} className="xf-line" />
