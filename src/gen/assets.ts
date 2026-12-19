@@ -4,7 +4,7 @@
 import { loadStarted } from '../core/loading';
 import type { MediaItem } from '../core/types';
 
-let assetFn: (p: string) => string = (p) => '/' + p;
+let assetFn: (p: string) => string = (p) => p; // relative to the project's page until the composition sets it
 let mediaMap = new Map<string, MediaItem>();
 
 export function configureAssets(asset: (p: string) => string, media: Map<string, MediaItem>) {

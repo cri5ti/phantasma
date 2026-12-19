@@ -3,9 +3,9 @@
 // what the model is told about the references, and how its answer is read. Spec: design/skills.md
 import { maskCode } from './cardMarkdown';
 import { focusCards, mediaOf, noteMarks, promptPlace, refTag, type GenCardOut, type GenWhat, type Invalid, type Media } from './gen';
-import { namesOf } from './planNames';
+import { namesOf, type Place } from './planNames';
 import { cardLabel, outgoing } from './lyricBoard';
-import { boardCards, cardImages, handleOf, isBox, mentionSplit, promptText } from './plan';
+import { boardCards, cardFiles, handleOf, isBox, mentionSplit, promptText } from './plan';
 import { sheetToText } from './sheet';
 import type { BoardItem, CardAsk, CardSkill, Project, SkillAnswer, SkillQuestion } from './types';
 
@@ -164,7 +164,7 @@ export interface SkillContext {
   bare: boolean;
 }
 
-interface Used { board: string; card: BoardItem; /** how the answer writes it */ token?: string; focus: boolean }
+interface Used { board: string; card: BoardItem; place: Place; /** how the answer writes it */ token?: string; focus: boolean }
 
 const songSections = (p: ContextProject) => (p.tempo ?? []).map((t) => `- ${t.label || 'section'}: ${t.start.toFixed(1)}–${t.end.toFixed(1)} s, ${Math.round(t.bpm)} bpm`).join('\n');
 export function builtinText(p: ContextProject, what: Builtin): string {
@@ -200,23 +200,25 @@ export function skillContext(o: ContextOpts): SkillContext {
   const isResult = (c: BoardItem) => !!recipe && c.skill?.recipe === recipe.id;
 
   const used: Used[] = [];
+  const key = (board: string, card: BoardItem, at: Place) => JSON.stringify([board, card.id, at.board, at.frame]);
   const seen = new Map<string, Used>();
-  const use = (board: string, card: BoardItem, focus = false): Used | undefined => {
+  const use = (board: string, card: BoardItem, focus = false, caller?: Place): Used | undefined => {
     if (!usable(card) || (board === boardId && card.id === recipe?.id)) return undefined;
-    const k = `${board}/${card.id}`;
+    const at = named.context({ board, card: card.id }, caller);
+    const k = key(board, card, at);
     let u = seen.get(k);
-    if (!u) { u = { board, card, focus }; seen.set(k, u); used.push(u); }
+    if (!u) { u = { board, card, place: at, focus }; seen.set(k, u); used.push(u); }
     if (focus) u.focus = true;
     return u;
   };
 
   // the request's own pictures come first: `@Image1` in it is the first of them
-  const own = [...new Set([...(recipe ? cardImages(recipe) : []), ...(o.own ?? [])])];
+  const own = [...new Set([...(recipe ? cardFiles(recipe) : []), ...(o.own ?? [])])];
 
   // what `@card` stands for: the selected cards and those the recipe links to (a `[[title]]` in its words is named there)
   const links = (recipe?.links ?? []).map((id) => here.find((c) => c.id === id)!).filter((c) => usable(c) && !isResult(c));
   const focus = focusCards(project, boardId, [...o.sel.filter((id) => id !== recipe?.id), ...links.map((c) => c.id)]).filter((f) => usable(f.card) && !(f.board === boardId && f.card.id === recipe?.id));
-  for (const f of focus) use(f.board, f.card, true);
+  const selected = focus.flatMap((f) => use(f.board, f.card, true) ?? []);
 
   // what the request names
   const builtins = new Set<Builtin>(o.context ?? []);
@@ -235,27 +237,27 @@ export function skillContext(o: ContextOpts): SkillContext {
     const name = m.v.toLowerCase();
     if (name === 'card') { wantsCard = true; if (!focus.length) nowhere(raw, '@card: no card is selected or linked'); continue; }
     const f = named.find(name, place);
-    if (f?.hit) use(f.hit.board, f.hit.card);
+    if (f?.hit) use(f.hit.board, f.hit.card, false, place);
     else if (f) nowhere(raw, named.why(f));
     else if (isBuiltin(name)) { builtins.add(name); asked.add(name); }
   }
   for (const m of masked.matchAll(LINKED)) {
     const title = args.slice(m.index + 2, m.index + m[0].length - 2);
     const c = linkTarget(boardId, title);
-    if (c) use(boardId, c); else nowhere(`[[${title}]]`, `no card here is called “${title}”`);
+    if (c) use(boardId, c, false, place); else nowhere(`[[${title}]]`, `no card here is called “${title}”`);
   }
 
   // …and what those cards name and link to
   for (let i = 0; i < used.length && i < 40; i++) {
-    const { board, card } = used[i];
+    const { board, card, place: atPlace } = used[i];
     const cards = boardCards(project, board);
     const text = maskCode(card.text ?? '');
-    for (const m of mentionSplit(text, named.visible({ board, card: card.id }))) {
-      const f = m.t === 'at' ? named.find(m.v, { board, card: card.id }) : undefined;
+    for (const m of mentionSplit(text, named.visible(atPlace))) {
+      const f = m.t === 'at' ? named.find(m.v, atPlace) : undefined;
       if (f?.clash) nowhere(`@${m.v}`, `${named.why(f)} (on “${cardLabel(card)}”)`);
-      if (f?.hit && !(recipe && isResult(f.hit.card))) use(f.hit.board, f.hit.card);
+      if (f?.hit && !(recipe && isResult(f.hit.card))) use(f.hit.board, f.hit.card, false, atPlace);
     }
-    for (const id of outgoing(card, cards)) { const c = cards.find((x) => x.id === id); if (c && !isResult(c)) use(board, c); }
+    for (const id of outgoing(card, cards)) { const c = cards.find((x) => x.id === id); if (c && !isResult(c)) use(board, c, false, atPlace); }
   }
 
   // how each is written by the model, and which files have to travel with the result
@@ -285,19 +287,24 @@ export function skillContext(o: ContextOpts): SkillContext {
     const handle = handleOf(u.card.title);
     const title = u.card.title?.trim();
     const meant = handle ? named.find(handle, place)?.hit : undefined;
+    const at = named.context({ board: u.board, card: u.card.id }, place);
+    if (at.board !== u.place.board || at.frame !== u.place.frame) continue;
     if (handle && meant?.board === u.board && meant.card.id === u.card.id) u.token = `@${handle}`;
     else if (title && u.board === boardId && linkTarget(boardId, title)?.id === u.card.id) u.token = `[[${title}]]`;
   }
   /** a used card's words, with each `@name` that means another card in the request put as that card's token (or label) */
-  const asRead = (u: Used, words: string) => mentionSplit(words, named.visible({ board: u.board, card: u.card.id })).map((m) => {
+  const asRead = (u: Used, words: string) => mentionSplit(words, named.visible(u.place)).map((m) => {
     if (m.t === 'text') return m.v;
-    const h = named.find(m.v, { board: u.board, card: u.card.id })?.hit;
+    const h = named.find(m.v, u.place)?.hit;
     const there = named.find(m.v, place)?.hit;
     if (!h || (there && there.board === h.board && there.card.id === h.card.id)) return `@${m.v}`;
-    return seen.get(`${h.board}/${h.card.id}`)?.token ?? `“${cardLabel(h.card)}”`;
+    const at = named.context({ board: h.board, card: h.card.id }, u.place);
+    const other = seen.get(key(h.board, h.card, at));
+    const files = other && cardFiles(other.card);
+    return other?.token ?? (files?.length ? files.map(carryTag).join(', ') : `“${cardLabel(h.card)}”`);
   }).join('');
   for (const u of used) {
-    const files = cardImages(u.card);
+    const files = cardFiles(u.card);
     let words = asRead(u, wordsOf(u.card));
     const mark = u.focus ? ' (selected)' : '';
     if (u.token) {
@@ -313,7 +320,7 @@ export function skillContext(o: ContextOpts): SkillContext {
     } else if (words) background.push(`- ${cardLabel(u.card)}${mark}: ${words.replace(/\n+/g, ' ')}`);
   }
 
-  const cardWords = focus.map((f) => seen.get(`${f.board}/${f.card.id}`)).map((u) => (u ? u.token ?? (cardImages(u.card).length ? cardImages(u.card).map(carryTag).join(', ') : `“${cardLabel(u.card)}”`) : '')).filter(Boolean).join(', ');
+  const cardWords = selected.map((u) => u.token ?? (cardFiles(u.card).length ? cardFiles(u.card).map(carryTag).join(', ') : `“${cardLabel(u.card)}”`)).join(', ');
   const request = mentionSplit(args, names).map((m) => (m.t === 'text' ? m.v.replace(AT_TAG, (w, kind: string, n: string) => ownTags.get(`${kind.toLowerCase()}${n}`) ?? w)
     : m.v.toLowerCase() === 'card' ? cardWords || '@card' : `@${m.v}`)).join('').replace(/[ \t]+\n/g, '\n').trim();
 

@@ -114,11 +114,32 @@ export function parseHeader(line: string): { name: string; kind: BlockKind; extr
 
 const LRC = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
 
-export interface ParsedBlock { name?: string; kind?: BlockKind; lines: string[]; hint?: number }
+// ---- SRT-like line stamps: "00:11.85 --> 00:14.59  words" (the Raw view's timing) ----------------------
+
+export interface Span { t: number; e: number }
+const CLOCK = '(?:\\d+:)?\\d{1,2}:\\d{1,2}(?:[.,]\\d{1,3})?';
+const STAMP = new RegExp(`^\\s*(${CLOCK})\\s*-->\\s*(${CLOCK})\\s*`);
+const clockSec = (c: string) => c.replace(',', '.').split(':').reduce((a, x) => a * 60 + Number(x), 0);
+/** seconds → "mm:ss.cc" ("h:mm:ss.cc" past an hour) */
+export function fmtStamp(t: number): string {
+  const cs = Math.round(Math.max(0, t) * 100);
+  const h = Math.floor(cs / 360000), m = Math.floor(cs / 6000) % 60, sec = ((cs % 6000) / 100).toFixed(2).padStart(5, '0');
+  return `${h ? `${h}:` : ''}${String(m).padStart(2, '0')}:${sec}`;
+}
+/** a line's leading "start --> end" stamp, and the rest of the line */
+export function splitStamp(line: string): { span?: Span; text: string } {
+  const m = line.match(STAMP);
+  if (!m) return { text: line };
+  const t = clockSec(m[1]), e = clockSec(m[2]);
+  return { span: { t, e: Math.max(t, e) }, text: line.slice(m[0].length) };
+}
+
+export interface ParsedBlock { name?: string; kind?: BlockKind; lines: string[]; hint?: number; /** per line: its SRT-like stamp */ spans?: (Span | undefined)[] }
 
 /**
  * Pasted lyrics → blocks of lines. A header starts a block, so does a blank line after some lines.
- * LRC stamps are removed (the first one in a block is kept as a timing hint).
+ * LRC stamps are removed (the first one in a block is kept as a timing hint); a leading "start --> end" stamp is
+ * taken off its line and kept in `spans`.
  */
 export function parseSheetText(text: string): ParsedBlock[] {
   const out: ParsedBlock[] = [];
@@ -126,7 +147,8 @@ export function parseSheetText(text: string): ParsedBlock[] {
   const push = () => { if (cur && (cur.lines.length || cur.name)) out.push(cur); cur = null; };
   for (const raw of text.replace(/\r/g, '').split('\n')) {
     let hint: number | undefined;
-    const line = raw.replace(LRC, (_, mm, ss) => { hint ??= Number(mm) * 60 + Number(ss); return ''; }).trim();
+    const { span, text: rest } = splitStamp(raw);
+    const line = rest.replace(LRC, (_, mm, ss) => { hint ??= Number(mm) * 60 + Number(ss); return ''; }).trim();
     if (!line) { if (cur?.lines.length) push(); continue; }
     const h = parseHeader(line);
     if (h) {
@@ -136,6 +158,7 @@ export function parseSheetText(text: string): ParsedBlock[] {
     }
     cur ??= { lines: [], hint };
     if (cur.hint === undefined) cur.hint = hint;
+    if (span) (cur.spans ??= [])[cur.lines.length] = span;
     cur.lines.push(line.replace(/\s+/g, ' '));
   }
   push();
@@ -144,9 +167,13 @@ export function parseSheetText(text: string): ParsedBlock[] {
 
 export const blockText = (b: SheetBlock) => b.lines.map((l) => l.text).join('\n');
 
-/** Plain lyrics with section headers (no layer descriptors) — the storyboard brief / alignment text. */
-export function sheetToText(s: LyricSheet): string {
-  return sorted(s).map((b) => [`[${b.name}]`, ...b.lines.map((l) => l.text)].join('\n')).join('\n\n');
+/**
+ * Plain lyrics with section headers (no layer descriptors) — the storyboard brief / alignment text. With `at`, lines
+ * it has a time for start with an SRT-like "mm:ss.cc --> mm:ss.cc" stamp.
+ */
+export function sheetToText(s: LyricSheet, at?: (block: string, line: string) => Span | undefined): string {
+  const line = (b: SheetBlock, l: SheetLine) => { const sp = at?.(b.id, l.id); return sp ? `${fmtStamp(sp.t)} --> ${fmtStamp(sp.e)}  ${l.text}` : l.text; };
+  return sorted(s).map((b) => [`[${b.name}]`, ...b.lines.map((l) => line(b, l))].join('\n')).join('\n\n');
 }
 
 // ---- syllables & rhyme (by sound: CMUdict when loaded, else letter-to-sound rules — see phonetics.ts) -----
@@ -840,12 +867,16 @@ export function setLines(s: LyricSheet, b: SheetBlock, texts: string[]) {
   if (b.link) syncLinks(s, b.id);
 }
 
+export interface LineStamp extends Span { block: string; line: string }
+
 /**
  * Whole-sheet text edit (Raw view). Blocks are matched to the existing ones by name sequence, so inserting or
- * removing a section keeps the ids, tags and positions of everything else.
+ * removing a section keeps the ids, tags and positions of everything else. Returns the "start --> end" stamps the
+ * text carried, on the sheet lines they ended up on (applying them to the timed lyrics is the caller's).
  */
-export function applyRawText(s: LyricSheet, text: string) {
+export function applyRawText(s: LyricSheet, text: string): LineStamp[] {
   const parsed = parseSheetText(text);
+  const landed: [ParsedBlock, SheetBlock][] = [];
   const ex = sorted(s);
   const names = parsed.map((p, i) => (p.name ?? `\u0000${i}`).toLowerCase());
   const ops = diffLines(ex.map((b) => b.name.toLowerCase()), names);
@@ -855,6 +886,7 @@ export function applyRawText(s: LyricSheet, text: string) {
       const b = ex[ei++], p = parsed[pi++];
       if (p.kind) b.kind = p.kind;
       if (p.lines.length || !b.link) setLines(s, b, p.lines);
+      landed.push([p, b]);
       cursor = b.at + b.len;
     } else if (op.op === '-') {
       const b = ex[ei++];
@@ -869,11 +901,15 @@ export function applyRawText(s: LyricSheet, text: string) {
         : blocksFromParsed(s, [p], cursor)[0];
       ripple(s, cursor, nb.len);
       s.blocks.push(nb);
+      landed.push([p, nb]);
       cursor += nb.len;
     }
   }
   pruneTags(s);
   normalize(s);
+  return landed.flatMap(([p, b]) => (p.spans && b.lines.length === p.lines.length
+    ? p.spans.flatMap((sp, i) => (sp ? [{ block: b.id, line: b.lines[i].id, ...sp }] : []))
+    : []));
 }
 
 /** Move a line up / down; past the block edge it moves into the neighbouring block. */

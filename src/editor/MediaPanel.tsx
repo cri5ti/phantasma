@@ -5,7 +5,9 @@
 // Three modes: collapsed (a rail; opens as an overlay over the player), docked (its own column), full (the whole width).
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { footageUse, useGradient, useSummary, type FootageUse } from '../core/footageUse';
 import { mediaRef } from '../core/storyboard';
+import { Tempo } from '../core/tempo';
 import { allLayers, compUses } from '../core/timeline';
 import type { Comp, MediaItem } from '../core/types';
 import { useDismiss } from './useDismiss';
@@ -20,13 +22,13 @@ import {
   setDragSrc, srcKey, DND_SRC, type Src,
 } from './tracks';
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
 type Kind = 'all' | 'video' | 'image';
 type View = 'grid' | 'list' | 'detail';
-type SortKey = 'name' | 'folder' | 'kind' | 'size' | 'duration' | 'fps' | 'used';
+type SortKey = 'name' | 'folder' | 'kind' | 'size' | 'duration' | 'fps' | 'use' | 'used';
 
 function startDrag(e: React.DragEvent, src: Src, label: string) {
   setDragSrc(src);
@@ -55,7 +57,7 @@ let dragIds: string[] | null = null;
 /** POST to the media organising API; alerts the server's complaint and returns null on failure */
 async function mediaApi<T = any>(path: string, body: unknown): Promise<T | null> {
   try {
-    const r = await fetch(`/api/media/${path}`, { method: 'POST', body: JSON.stringify(body) });
+    const r = await fetch(`api/media/${path}`, { method: 'POST', body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { alert(j.error ?? `${path} failed`); return null; }
     return j as T;
@@ -78,6 +80,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const openId = useStore((s) => s.comp);
   const busy = useStore((s) => s.busy);
   const scan = useStore((s) => s.scan);
+  const audio = useStore((s) => s.audio);
   const [hideUsed, setHideUsed] = useState(() => ls('mv.media.hideUsed', '0') === '1');
   // the selected clip's source is "linked"
   const linked = useStore((s) => { const l = findClip(s.sel.layerId, s.project); const src = l && clipSrc(l); return src ? srcKey(src) : null; });
@@ -92,7 +95,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const [selSet, setSelSet] = useState<Set<string>>(() => new Set());
   const anchor = useRef<string | null>(null);
   const [dirs, setDirs] = useState<string[]>([]); // every folder under the media folders (empty ones too)
-  const loadDirs = () => fetch('/api/media/dirs').then((r) => r.json()).then((j) => setDirs(j.dirs ?? [])).catch(() => null);
+  const loadDirs = () => fetch('api/media/dirs').then((r) => r.json()).then((j) => setDirs(j.dirs ?? [])).catch(() => null);
   useEffect(() => { if (mode === 'full') loadDirs(); }, [media, mode]);
   const [rubber, setRubber] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -138,6 +141,22 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return m;
   }, [project.layers, project.comps]);
 
+  // the usage bar of each video (list / details): which parts of the file the project shows (core/footageUse.ts) — worked
+  // out a moment after the project stops changing, since it walks every frame of the timeline
+  const [useBars, setUseBars] = useState<Map<string, { bg: string; tip: string; used: number }>>(() => new Map());
+  useEffect(() => {
+    if (view === 'grid') return;
+    const h = setTimeout(() => {
+      try {
+        const tempo = new Tempo(project.tempo ?? [], audio?.meta.beats ?? [], project.duration);
+        const out = new Map<string, { bg: string; tip: string; used: number }>();
+        footageUse({ project, media, audio, tempo }).forEach((u: FootageUse, id) => out.set(id, { bg: useGradient(u.bins), tip: useSummary(u), used: 1 - u.unused }));
+        setUseBars(out);
+      } catch { setUseBars(new Map()); } // odd project data: no bars, the list still works
+    }, 300);
+    return () => clearTimeout(h);
+  }, [view, project, media, audio]);
+
   const needle = q.trim().toLowerCase();
   // streamed stock picks aren't footage on disk
   const onDisk = media.filter((m) => !m.remote);
@@ -152,6 +171,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
         case 'size': return m.width * m.height;
         case 'duration': return m.kind === 'video' ? m.duration : 0;
         case 'fps': return m.kind === 'video' ? m.fps : 0;
+        case 'use': return m.kind === 'video' ? useBars.get(m.id)?.used ?? 0 : 2; // least used first (pictures last)
         case 'used': return uses.get(m.id) ?? 0;
         default: return m.id;
       }
@@ -294,7 +314,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     const first = ids.length === 1 && !compIds.length ? ` (${media.find((m) => m.id === ids[0])?.src ?? ids[0]})` : '';
     if (!confirm(`Permanently delete ${what}${first}?${ids.length ? '\n\nThe files are removed from disk — this cannot be undone.' : ''}${usedClips ? `\n\n${usedClips} clip${usedClips === 1 ? ' is' : 's are'} in the project using ${keys.length === 1 ? 'it' : 'them'}.` : ''}`)) return;
     if (ids.length) {
-      const r = await fetch('/api/media/delete', { method: 'POST', body: JSON.stringify({ ids }) });
+      const r = await fetch('api/media/delete', { method: 'POST', body: JSON.stringify({ ids }) });
       if (!r.ok) { alert('could not delete the files'); return; }
     }
     compIds.forEach((id) => deleteComp(id));
@@ -413,12 +433,12 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
           {view === 'detail' ? (
             <div className="mp-dhead">
               <span />
-              {([['name', 'Name'], ['folder', 'Folder'], ['kind', 'Type'], ['size', 'Size'], ['duration', 'Duration'], ['fps', 'FPS'], ['used', 'Used']] as [SortKey, string][]).map(([k, label]) => (
+              {([['name', 'Name'], ['folder', 'Folder'], ['kind', 'Type'], ['size', 'Size'], ['duration', 'Duration'], ['fps', 'FPS'], ['use', 'Footage use'], ['used', 'Used']] as [SortKey, string][]).map(([k, label]) => (
                 <button key={k} className={sort.key === k ? 'on' : ''} onClick={() => sortBy(k)}>{label}{sort.key === k ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}</button>
               ))}
             </div>
           ) : null}
-          {foot.map((m) => <FootItem key={m.id} m={m} view={view} sel={selSet.has(m.id)} linked={linked === m.id} uses={uses.get(m.id) ?? 0} onCtx={ctx} onPick={pick} onDragIds={(id) => { dragIds = selSet.has(id) ? [...selSet].filter((k) => !k.startsWith('comp:')) : [id]; }} />)}
+          {foot.map((m) => <FootItem key={m.id} m={m} view={view} sel={selSet.has(m.id)} linked={linked === m.id} uses={uses.get(m.id) ?? 0} bar={m.kind === 'video' ? useBars.get(m.id) : undefined} onCtx={ctx} onPick={pick} onDragIds={(id) => { dragIds = selSet.has(id) ? [...selSet].filter((k) => !k.startsWith('comp:')) : [id]; }} />)}
         </div>
       </div>
       {prevOn ? <><Splitter dir="x" size={prevW} min={220} max={() => Math.max(260, window.innerWidth * 0.7)} sign={-1} onSize={setPrevW} /><PreviewPane width={prevW} m={selItem} comp={selComp} count={selSet.size} /></> : null}
@@ -610,7 +630,7 @@ export const MediaPeek: React.FC = () => {
   );
 };
 
-const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boolean; uses: number; onCtx: (e: React.MouseEvent, s: Src) => void; onPick: (s: Src, e: React.MouseEvent) => void; onDragIds: (id: string) => void }> = ({ m, view, sel, linked, uses, onCtx, onPick, onDragIds }) => {
+const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boolean; uses: number; bar?: { bg: string; tip: string }; onCtx: (e: React.MouseEvent, s: Src) => void; onPick: (s: Src, e: React.MouseEvent) => void; onDragIds: (id: string) => void }> = ({ m, view, sel, linked, uses, bar, onCtx, onPick, onDragIds }) => {
   const src: Src = { kind: 'media', id: m.id };
   const common = {
     'data-src': m.id,
@@ -625,6 +645,8 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     onMouseDown: hoverEnd,
     title: undefined,
   };
+  // which parts of the file the project shows: blue once, hotter the more often; dark = never (core/footageUse.ts)
+  const useBar = m.kind === 'video' ? <span className="mp-use" title={bar?.tip ?? 'footage use: working it out…'}><i style={bar ? { background: bar.bg } : undefined} /></span> : <span className="dim mp-c">—</span>;
   const thumb = m.thumb ? <img src={enc(m.thumb)} draggable={false} /> : <div className="noimg" />;
   if (view === 'detail') {
     const dir = m.src.includes('/') ? m.src.slice(0, m.src.lastIndexOf('/')) : '';
@@ -637,6 +659,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
         <span className="dim mp-c">{m.width}×{m.height}</span>
         <span className="dim mp-c">{m.kind === 'video' ? `${m.duration.toFixed(2)}s` : '—'}</span>
         <span className="dim mp-c">{m.kind === 'video' ? m.fps : '—'}</span>
+        {useBar}
         <span className="dim mp-c">{uses ? `${uses}×` : '—'}</span>
       </div>
     );
@@ -646,6 +669,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
       <div {...common} className={`mp-row ${sel ? 'sel' : ''} ${linked ? 'linked' : ''}`}>
         <span className="mp-mini">{thumb}{m.kind === 'video' ? <i className="mp-scrubline" /> : null}</span>
         <span className="mp-name">{m.id}</span>
+        {m.kind === 'video' ? useBar : null}
         <span className="dim">{m.kind === 'video' ? `${m.duration.toFixed(1)}s` : 'img'}</span>
           {m.outside ? <span className="mp-out" title="outside the media folders — kept because the project uses it"><L.TriangleAlert /></span> : null}
         {uses ? <b className="used">{uses}</b> : null}
@@ -724,7 +748,7 @@ const FoldersBox: React.FC<{ close: () => void }> = ({ close }) => {
   const [add, setAdd] = useState('');
   const [err, setErr] = useState('');
   const busy = useStore((s) => s.busy);
-  const load = () => fetch('/api/media/folders').then((r) => r.json()).then(setInfo).catch(() => setErr('could not read the folders'));
+  const load = () => fetch('api/media/folders').then((r) => r.json()).then(setInfo).catch(() => setErr('could not read the folders'));
   useEffect(() => { load(); }, []);
   const apply = async (list: string[]) => {
     setErr('');

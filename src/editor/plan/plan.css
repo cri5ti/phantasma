@@ -69,6 +69,22 @@
 .bc-img { display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; border-radius: 4px; margin: 3px 0; object-fit: contain; background: #0006; }
 .bcard.sel .bc-img.main { cursor: zoom-in; }
 .bc-img.main { width: 100%; max-height: 360px; margin: 0; }
+/* an audio file on a card: a DAW-style block (tinted body, header strip, filled min/max waveform) */
+.bc-audio { --ac: var(--accent-2); position: relative; display: grid; grid-template-rows: 15px 72px; margin: 3px 0; border: 1px solid color-mix(in srgb, var(--ac) 75%, transparent); border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--ac) 17%, transparent); }
+.bc-audio-info { display: flex; align-items: center; gap: 4px; padding: 0 5px 0 2px; font: 600 10px system-ui, sans-serif; color: #e8ebf2; background: color-mix(in srgb, var(--ac) 38%, transparent); white-space: nowrap; min-width: 0; }
+.bc-audio-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bc-audio-info time { flex: none; font-variant-numeric: tabular-nums; font-weight: 500; opacity: .85; }
+.bc-audio-play { display: grid; place-items: center; flex: none; width: 15px; height: 15px; padding: 0; border: none; background: none; color: #fff; cursor: pointer; opacity: .8; }
+.bc-audio-play:hover { opacity: 1; }
+.bc-audio-play svg { width: 9px; height: 9px; fill: currentColor; }
+.bc-audio-wave { position: relative; display: block; cursor: ew-resize; min-height: 0; }
+.bc-audio-wave svg { display: block; width: 100%; height: 100%; }
+.bc-audio-wave path { fill: color-mix(in srgb, var(--ac) 95%, transparent); stroke: none; }
+.bc-audio-wave path.flat { fill: none; stroke: color-mix(in srgb, var(--ac) 30%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.bc-audio-line, .bc-audio-pos { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; pointer-events: none; }
+.bc-audio-line { background: var(--accent); box-shadow: 0 0 3px #000; transition: opacity .1s; }
+.bc-audio-pos { background: #fff; opacity: .9; }
+.bc-audio-at { position: absolute; top: 2px; transform: translateX(-50%); font: 600 9px ui-monospace, monospace; line-height: 1; padding: 2px 3px; border-radius: 3px; background: #000b; color: #fff; pointer-events: none; white-space: nowrap; }
 .bc-text .bc-img { max-height: 170px; }
 .bc-tag { color: #7fc4ff; cursor: pointer; border-radius: 3px; }
 .bc-tag:hover { background: #7fc4ff22; }
@@ -78,6 +94,7 @@
 .bc-ref::after { content: ']]'; opacity: .5; }
 /* @name: a reference to a named card, with a tiny picture of it */
 .bc-at { color: #ffc46b; font-weight: 600; background: #ffc46b1f; border-radius: 4px; padding: 0 3px; }
+.bc-at > svg { width: 1em; height: 1em; margin-right: 3px; vertical-align: -0.15em; }
 .bc-at-pic { display: inline-block; width: 2.5em; height: 2.5em; object-fit: cover; border-radius: 4px; vertical-align: middle; margin: 1px 5px 1px -2px; cursor: zoom-in; }
 .bc-peek { position: fixed; z-index: 750; pointer-events: none; display: flex; flex-direction: column; gap: 3px; padding: 5px; background: var(--bg-2); border: 1px solid #ffc46b; border-radius: 8px; box-shadow: 0 14px 40px #000c; }
 .bc-peek img { display: block; max-width: 360px; border-radius: 4px; }
@@ -125,7 +142,6 @@ body.pg-carrying, body.pg-carrying * { cursor: grabbing !important; }
 .rz-se { right: calc(var(--c) / -2 - var(--bw) / 2); bottom: calc(var(--c) / -2 - var(--bw) / 2); width: calc(12px + var(--c) / 2 + var(--bw) / 2); height: calc(12px + var(--c) / 2 + var(--bw) / 2); cursor: nwse-resize; }
 .rz-se::after { content: ''; position: absolute; left: 0; top: 0; width: 12px; height: 12px; opacity: 0; background: linear-gradient(135deg, transparent 50%, var(--fg-dim) 50%); border-bottom-right-radius: 5px; }
 .bcard:hover > .rz-se::after, .bcard.sel > .rz-se::after, .bgroup:hover > .rz-se::after, .bgroup.sel > .rz-se::after, .bframe.sel > .rz-se::after { opacity: .7; }
-.ptl-pop .bc-resize { display: none; }
 
 /* ---- card text: size, set height, basic markdown ---- */
 .bcard.bcard.sized .bc-text, .bcard.sized .bc-edit.grow textarea { font-size: var(--bc-fs); }
@@ -249,7 +265,7 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 
 /* ---- references: the list at the top of a card, and names that could mean several cards ---- */
 .bc-amb { color: #ff9a9a; font-weight: 600; background: #ff5c5c22; border-radius: 4px; padding: 0 3px; text-decoration: underline wavy #ff6b6b99; text-underline-offset: 2px; }
-.bc-refs { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.bc-refs { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; margin-top: 4px; }
 .bc-refchip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; padding: 0 6px 0 1px; font-size: 10px; line-height: 16px; border-radius: 9px; background: #ffc46b14; border: 1px solid #ffc46b38; color: var(--fg); cursor: pointer; }
 .bc-refchip:hover { border-color: #ffc46b; }
 .bc-refchip img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; flex: none; }
@@ -316,12 +332,6 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .ptl-bar b { display: inline-flex; gap: 5px; align-items: center; }
 .ptl-bar svg { width: 13px; height: 13px; }
 .ptl-main { flex: 1; display: flex; min-height: 0; }
-.ptl-tray { width: 190px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); padding: 4px; display: flex; flex-direction: column; gap: 3px; }
-.ptl-chip { display: flex; gap: 6px; align-items: center; padding: 3px 5px; border-radius: 4px; background: var(--bg-2); border-left: 3px solid var(--fg-dim); cursor: grab; font-size: 11px; min-height: 28px; }
-.ptl-chip.sel { outline: 1px solid var(--accent-2); }
-.ptl-chip img { width: 28px; height: 22px; object-fit: cover; border-radius: 2px; flex: none; }
-.ptl-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ptl-chip .ptl-k { width: 28px; flex: none; color: var(--fg-dim); text-transform: uppercase; font-size: 9px; text-align: center; }
 .ptl-scroll { flex: 1; overflow: auto; position: relative; outline: none; }
 .ptl-world { position: relative; }
 .ptl-ruler { position: absolute; left: 0; right: 0; top: 0; border-bottom: 1px solid var(--line); background: var(--bg-2); }
@@ -329,29 +339,7 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .ptl-grid { position: absolute; left: 0; top: 0; pointer-events: none; }
 .ptl-grid .bar { stroke: #3a4158; stroke-width: 1; }
 .ptl-grid .beat { stroke: #232838; stroke-width: 1; }
-.ptl-lanes { position: absolute; left: 0; right: 0; bottom: 0; }
-.ptl-lane { position: absolute; left: 0; right: 0; border-bottom: 1px solid #1f2330; }
-.ptl-lane:nth-child(odd) { background: #ffffff04; }
-.ptl-block { position: absolute; display: flex; gap: 5px; align-items: center; background: #26304f; border: 1px solid #3a4a78; border-left: 4px solid var(--accent-2); border-radius: 4px; overflow: clip; overflow-clip-margin: 8px; cursor: grab; padding: 0 14px 0 6px; color: var(--fg); }
-.ptl-block.sel { outline: 2px solid var(--accent-2); outline-offset: 0; z-index: 2; background: #2e3b66; }
-.ptl-block img.ptl-img, .ptl-block video.ptl-img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
-.ptl-block .ptl-t.over { position: relative; z-index: 1; align-self: flex-end; background: #000b; padding: 0 5px; border-radius: 3px; margin-bottom: 2px; max-width: 100%; }
-.ptl-block .ptl-t { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
-.ptl-block .ptl-t b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 11px; }
-.ptl-block .ptl-t em { font-style: normal; font-size: 9.5px; color: var(--fg-dim); }
-.ptl-block > button { position: absolute; right: 8px; top: 1px; padding: 0 2px; background: none; border: none; opacity: 0; }
-.ptl-block:hover > button { opacity: .8; }
-.ptl-block > button svg { width: 11px; height: 11px; }
 /* edge handles are centred on the border; .in: another block touches that edge, so each keeps to its own side */
-.ptl-block .h { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 3; }
-.ptl-block .h.l { left: -8px; }
-.ptl-block .h.r { right: -5px; }
-.ptl-block .h.l.in { left: 0; }
-.ptl-block .h.r.in { right: 0; }
-.ptl-block .h:hover { background: #ffffff33; }
-.ptl-ghost { position: absolute; border: 2px dashed var(--mod); border-radius: 4px; background: #3ddc9722; pointer-events: none; overflow: hidden; display: flex; align-items: center; z-index: 4; }
-.ptl-ghost span { font-size: 10.5px; padding: 0 6px; white-space: nowrap; color: var(--mod); }
-.ptl-empty { position: absolute; left: 20px; top: 60px; right: 20px; pointer-events: none; }
 
 /* a card that is only a picture is just the picture */
 .bcard.img-only { padding: 0; border-top-width: 1px; gap: 0; }
@@ -405,21 +393,15 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .bc-clip:hover .bc-clip-tag { opacity: 0; }
 .ptl-env { position: absolute; background: var(--bg-1); border-bottom: 1px solid var(--line); overflow: hidden; pointer-events: none; }
 
-.ptl-pop { position: fixed; z-index: 60; width: 280px; max-height: 60vh; overflow-y: auto; background: var(--bg-2, #1b2033); border: 1px solid var(--accent-2); border-radius: 6px; box-shadow: 0 8px 28px #000a; padding: 4px; }
-.ptl-pop-h { display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 0 2px 4px; }
-.ptl-pop-h b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ptl-pop-h button { background: none; border: none; padding: 1px 3px; }
-.ptl-pop-h button svg { width: 12px; height: 12px; }
-.ptl-pop .bcard { position: relative; left: auto; top: auto; width: auto !important; }
 
-.ptl-block .ptl-t .ptl-lines { white-space: pre-wrap; overflow: hidden; font-size: 11px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; overflow-wrap: anywhere; }
-.ptl-block .ptl-t { max-height: 100%; overflow: hidden; }
 
 .ptl-lyr { position: absolute; left: 0; background: var(--bg-1); border-bottom: 1px solid var(--line); pointer-events: none; overflow: hidden; }
-.ptl-lyr span { position: absolute; top: 2px; bottom: 2px; padding: 0 4px; font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #ffffff12; border-left: 2px solid var(--accent-2); border-radius: 2px; }
+.ptl-lyr span { position: absolute; top: 2px; bottom: 2px; padding: 0 4px; font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #ffffff12; border-left: 2px solid var(--accent-2); border-radius: 2px; pointer-events: auto; }
 
 .bcard.img-drop { outline: 2px dashed var(--accent-2); outline-offset: 2px; }
 
+.ptl-lyr span { cursor: pointer; }
+.ptl-lyr span.sel { background: color-mix(in srgb, var(--accent-2) 35%, transparent); box-shadow: inset 0 0 0 1px var(--accent-2); }
 .ptl-lyr.wrap span { white-space: normal; line-height: 14px; text-overflow: clip; overflow-wrap: anywhere; }
 
 /* ---- AI side panel (ideas / images) ---- */
@@ -464,6 +446,12 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .ai-in { border-top: 1px solid var(--line); padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 5px; flex: none; }
 .ai-in textarea { min-height: 54px; resize: vertical; font-size: 12.5px; }
 .ai-in > .accent { align-self: flex-end; }
+.ai-send { display: flex; align-items: center; gap: 6px; }
+.ai-clip { padding: 3px 6px; display: inline-flex; color: var(--fg-dim); }
+.ai-clip:hover { color: var(--fg); }
+.ai-clip svg { width: 14px; height: 14px; }
+.ai-msg.user .cf-chips { margin-top: 4px; }
+.ai-msg.user .cf-chip { background: #1b2640; border-color: #34466e; }
 .ai-pins { display: flex; gap: 4px; flex-wrap: wrap; }
 .ai-pin { display: inline-flex; align-items: center; gap: 4px; max-width: 160px; font-size: 10.5px; background: var(--bg-3); border: 1px solid transparent; border-radius: 8px; padding: 1px 6px 1px 2px; cursor: pointer; }
 .ai-pin.ref { border-color: var(--accent-2); }
@@ -518,3 +506,125 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .ai-steps button { flex: 1; padding: 2px 0; }
 .ai-steps button.on { border-color: var(--accent-2); background: #1d2540; }
 .ai-menu-sec .dim { text-transform: none; letter-spacing: 0; margin-left: 4px; }
+
+/* plan timeline: the song as sections */
+.ptl-ruler { cursor: pointer; z-index: 3; }
+.psec { --sc: var(--accent-2); position: absolute; display: flex; flex-direction: column; gap: 2px; padding: 11px 7px 4px; background: #ffffff05; border: 1px solid #3a4158; border-radius: 4px; overflow: hidden; cursor: grab; color: var(--fg); z-index: 1; }
+.psec.sel { outline: 2px solid #fff; outline-offset: -1px; background: #ffffff0d; z-index: 2; }
+.psec::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 7.5px; background: var(--sc); pointer-events: none; }
+.psec.virtual::before { display: none; }
+.psec.virtual { background: transparent; border: 1px dashed #3a4a78; padding-top: 4px; cursor: default; align-items: center; justify-content: center; color: var(--fg-dim); }
+.psec-name { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; align-self: flex-start; max-width: 100%; }
+.psec.virtual .psec-name { cursor: inherit; align-self: center; font-weight: 400; }
+.psec-in { font: 600 12px system-ui, sans-serif; width: 100%; min-width: 60px; background: var(--bg-0); border: 1px solid var(--accent-2); border-radius: 3px; padding: 1px 4px; color: var(--fg); }
+.psec-time { font: 10px ui-monospace, monospace; color: var(--fg-dim); white-space: nowrap; overflow: hidden; }
+/* a section that is on a board (as references): a filled tab in its colour, clicking it goes there */
+.psec-refs { position: absolute; right: 4px; top: 10px; display: inline-flex; gap: 1px; align-items: center; z-index: 3; }
+.psec-refs button { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 15px; padding: 0; border: none; background: none; color: var(--sc); opacity: .55; cursor: pointer; }
+.psec-refs button.here { opacity: 1; }
+.psec-refs button:hover { opacity: 1; filter: brightness(1.3); transform: scale(1.15); }
+.psec-refs button svg { width: 12px; height: 12px; }
+.psec-refs button.here svg { fill: color-mix(in srgb, var(--sc) 40%, transparent); }
+.psec-refs button.more { width: auto; padding: 0 3px; font: 700 9.5px system-ui, sans-serif; opacity: .85; }
+.psec.onboard .psec-name { max-width: calc(100% - var(--nref, 1) * 15px - 14px); }
+.psec-edge { position: absolute; width: 8px; cursor: ew-resize; z-index: 4; }
+.psec-edge:hover, .psec-edge:active { background: linear-gradient(90deg, transparent 3px, var(--accent-2) 3px, var(--accent-2) 5px, transparent 5px); }
+.psec-guide { position: absolute; width: 0; border-left: 1px dashed #ffffffaa; pointer-events: none; z-index: 5; }
+.psec-guide span { position: absolute; left: 4px; bottom: 2px; font: 10px ui-monospace, monospace; color: #fff; background: #000a; padding: 0 3px; border-radius: 2px; white-space: nowrap; }
+.ptl-ph { position: absolute; left: 0; top: 0; width: 1px; background: #ff4d4d; pointer-events: none; z-index: 7; }
+/* a block: a frame for a section of the plan timeline; its label is the section's, in its colour */
+.bframe.block { outline: 1.5px solid #4a526e; background: #ffffff03; }
+.bframe.block::before { content: ''; position: absolute; left: 1px; right: 1px; top: 1px; height: calc(7.5px * var(--inv, 1)); border-radius: 7px 7px 0 0; background: var(--blk); pointer-events: none; }
+.bframe.block.sel { outline: 2px solid #fff; }
+.bframe.block.gone { outline-style: dashed; outline-color: #ff6b6b88; }
+.bframe.block:has(> .bf-edge:hover, > .bf-label:hover) { outline-color: #9aa5cc; }
+.bf-label.bf-block { display: flex; align-items: center; gap: 6px; max-width: none; min-width: 100%; box-sizing: border-box; padding: 0 2px 3px; color: var(--fg); user-select: none; -webkit-user-select: none; }
+.bf-block .dot { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--blk); }
+.bf-block b { overflow: hidden; text-overflow: ellipsis; }
+.bf-block .t { flex: none; font: 10.5px ui-monospace, monospace; font-weight: 400; color: var(--fg-dim); }
+.bf-block .n { flex: none; display: inline-flex; align-items: center; gap: 3px; font: 10.5px ui-monospace, monospace; color: var(--fg-dim); }
+.bf-block .n.on { color: var(--blk); }
+.bf-block svg { width: 11px; height: 11px; }
+.bf-block .go { flex: none; display: inline-flex; align-items: center; margin-left: auto; padding: 1px 3px; line-height: 1; border-radius: 3px; background: transparent; border: 1px solid transparent; color: var(--blk); cursor: pointer; }
+.bf-block .go:hover { background: color-mix(in srgb, var(--blk) 18%, transparent); border-color: color-mix(in srgb, var(--blk) 50%, transparent); }
+.bframe.gone .bf-block { color: #ff9a9a; }
+/* a card in a block: its picture / clip as the block's main asset (on the editor timeline over the section) */
+.bc-main { position: absolute; top: 3px; left: 3px; z-index: 4; display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px 1px 3px; font-size: 10px; line-height: 14px; border-radius: 8px; background: #000a; border: 1px solid #ffffff30; color: var(--fg); opacity: 0; pointer-events: none; cursor: pointer; }
+.bc-main svg { width: 10px; height: 10px; }
+.bc-main .spin { width: 8px; height: 8px; border-width: 1.5px; }
+.bcard:hover > .bc-main, .bc-main:focus-visible, .bc-main:disabled { opacity: .95; pointer-events: auto; }
+.bc-main:hover { border-color: var(--blk, var(--accent-2)); }
+.bc-main.on { opacity: 1; pointer-events: auto; background: var(--blk, var(--accent-2)); border-color: transparent; color: #111; font-weight: 600; }
+.bcard.main-on { box-shadow: 0 0 0 2px var(--blk, var(--accent-2)); }
+.bc-thumbs .tl { outline: 2px solid var(--blk, var(--accent-2)); outline-offset: -2px; }
+/* the P layer of the editor timeline: the plan's sections */
+.tl-plan { display: flex; border-bottom: 1px solid var(--line); }
+.tl-plan .rowlabel { flex: none; background: var(--bg-2); border-right: 1px solid var(--line); border-top: none; cursor: pointer; }
+.tl-plan-lane { position: relative; overflow: hidden; background: var(--bg-0); flex: 1; cursor: pointer; }
+.tl-plan-lane .tlp-sec { --sc: var(--accent-2); position: absolute; top: 2px; bottom: 2px; padding: 0 5px; font-size: 11px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: color-mix(in srgb, var(--sc) 24%, #171b2a); border-left: 3px solid var(--sc); border-radius: 2px; color: var(--fg); }
+.tl-plan-lane .tlp-sec .dim { color: var(--fg-dim); }
+
+/* AI chat: what the assistant did with its tools */
+.ai-did { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; padding: 4px 6px; border-left: 2px solid var(--mod); background: #3ddc970d; border-radius: 3px; font-size: 11px; }
+.ai-did > div { display: flex; gap: 5px; align-items: center; color: var(--fg); }
+.ai-did > div.bad { color: #f0a040; }
+.ai-did svg { width: 11px; height: 11px; flex: none; color: var(--mod); }
+.ai-did > div.bad svg { color: #f0a040; }
+
+/* plan timeline: transport */
+.ptl-transport { display: inline-flex; gap: 2px; align-items: center; margin-left: 4px; }
+.ptl-transport button { padding: 2px 5px; }
+.ptl-transport button.on { color: var(--accent-2); }
+.ptl-clock { font: 11px ui-monospace, monospace; margin-left: 6px; min-width: 96px; }
+.ptl-clock i { font-style: normal; color: var(--fg-dim); }
+.ptl-loop { position: absolute; top: 0; bottom: 0; background: #4dd4ff22; border-left: 1px solid #4dd4ff88; border-right: 1px solid #4dd4ff88; pointer-events: none; }
+.psec.now { box-shadow: inset 0 0 0 1px var(--sc), 0 0 10px -2px var(--sc); }
+
+/* cues on the plan timeline: diamonds, a range's band (label inside when it fits), a guide through the rows */
+.ptl-cueline { position: absolute; width: 0; border-left: 1px dashed var(--cc); opacity: .7; pointer-events: none; z-index: 3; }
+.ptl-cdia { position: absolute; top: 5px; width: 11px; height: 11px; margin-left: -6px; background: var(--cc); transform: rotate(45deg); border: 1.5px solid #0d0f16; box-shadow: 0 0 0 1px var(--cc), 0 1px 4px #000a; cursor: ew-resize; z-index: 7; }
+.ptl-cdia:hover, .ptl-cdia.on { box-shadow: 0 0 0 2px #fff, 0 1px 6px #000c; }
+.ptl-cdia.ol { box-shadow: 0 0 0 2px #05060a, 0 1px 4px #000a; }
+.ptl-cdia.ol:hover, .ptl-cdia.ol.on { box-shadow: 0 0 0 2px #05060a, 0 0 0 3.5px #fff; }
+/* the cue bar: its expand arrow (at the right of the visible ruler) and, expanded, the rows' band above the time labels */
+.ptl-cuex { position: absolute; top: 4px; width: 15px; height: 14px; padding: 0; display: grid; place-items: center; z-index: 8; border-radius: 3px; background: var(--bg-2); }
+.ptl-cuex svg { width: 11px; height: 11px; }
+.ptl-cueband { position: absolute; left: 0; right: 0; top: 0; border-bottom: 1px solid var(--line); pointer-events: none; }
+.ptl-clabel { position: absolute; top: 4px; box-sizing: border-box; max-width: 220px; overflow: hidden; text-overflow: ellipsis; font: 600 10px system-ui, sans-serif; color: var(--cc); background: #0d0f16cc; padding: 0 4px; border-radius: 3px; white-space: nowrap; z-index: 6; cursor: grab; line-height: 13px; }
+.ptl-cuepill { position: absolute; height: 11px; z-index: 6; cursor: grab; }
+/* a range: a slim bar with angle-bracket tips — a dark outline (::before) and the colour inset in it (::after); a clip-path
+   drops borders and shadows, and on the element itself it would also shrink where it can be grabbed. Overlapping (.ol):
+   a heavier outline */
+.ptl-cuepill::before, .ptl-cuepill::after { content: ''; position: absolute; pointer-events: none; --t: 3px;
+  clip-path: polygon(0 50%, var(--t) 0, calc(100% - var(--t)) 0, 100% 50%, calc(100% - var(--t)) 100%, var(--t) 100%); }
+.ptl-cuepill::before { left: -1px; right: -1px; top: 1px; height: 8px; background: #0d0f16; --t: 4px; }
+.ptl-cuepill::after { left: 0; right: 0; top: 2px; height: 6px; background: var(--cc); }
+.ptl-cuepill.ol::before { left: -2.5px; right: -2.5px; top: -0.5px; height: 11px; background: #05060a; --t: 5.5px; }
+.ptl-cuepill:hover::after, .ptl-cuepill.on::after { filter: brightness(1.25); }
+.ptl-cuepill.on::before { background: #fff; }
+.ptl-cedge { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
+/* a range's label: under its bar, from its start, as long as it needs up to the next cue (the max-width; … when cut) */
+.ptl-clabel.under { max-width: none; line-height: 11px; padding: 0 3px; border-radius: 2px; }
+.ptl-cedge.l { left: 0; }
+.ptl-cedge.r { right: 0; }
+/* the inspector of a block: its pictures / clips, and which are on the editor timeline there */
+.pi-assets { display: flex; flex-direction: column; gap: 3px; }
+.pi-asset { display: flex; align-items: center; gap: 6px; font-size: 11px; min-width: 0; }
+.pi-asset > svg { width: 12px; height: 12px; flex: none; color: var(--fg-dim); }
+.pi-asset.on > svg { color: var(--mod); }
+.pi-asset .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pi-asset button { flex: none; font-size: 10.5px; padding: 1px 6px; }
+.pi-asset button.on { color: var(--mod); border-color: var(--mod); }
+.pi-row button svg { width: 12px; height: 12px; vertical-align: -2px; }
+
+/* the cards inside a section's block(s), as small previews: text (its first 20 chars), pictures and clips (a thumbnail), audio (an icon) — click to go to the card */
+.psec-pv { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 3px; margin-top: 2px; flex: none; }
+.psec-pv > button { position: relative; display: grid; place-items: center; flex: none; width: var(--pv, 34px); height: var(--pv, 34px); padding: 0; overflow: hidden; border: 1px solid #ffffff26; border-radius: 3px; background: #0006; color: var(--fg-dim); cursor: pointer; }
+.psec-pv > button:hover { border-color: #fff; color: var(--fg); }
+.psec-pv > button.text { width: 64px; place-items: start; padding: 2px 3px; font: 7.5px/9px system-ui, sans-serif; text-align: left; color: var(--fg); background: #ffffff0d; overflow-wrap: anywhere; }
+.psec-pv > button.more { width: auto; min-width: 20px; padding: 0 4px; font: 700 9.5px system-ui, sans-serif; }
+.psec-pv > button img, .psec-pv > button .bc-clip { display: block; width: 100%; height: 100%; object-fit: cover; cursor: pointer; }
+.psec-pv > button .bc-clip video { width: 100%; height: 100%; object-fit: cover; }
+.psec-pv > button .bc-clip-tag { right: 1px; bottom: 1px; font-size: 6px; padding: 1px 2px; }
+.psec-pv > button svg { width: 15px; height: 15px; }
+.bframe.block.sel:has(> .bf-edge:hover, > .bf-label:hover) { outline-color: #fff; }

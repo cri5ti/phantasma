@@ -28,6 +28,8 @@ export interface Selection {
   section?: number;
   /** lyrics lane: a line, or one word of it */
   lyric?: { line: string; word?: number };
+  /** every selected lyric line when several are (Ctrl/Shift+click) — `lyric` stays the primary one */
+  lyricLines?: string[];
   /** extra selected layers (Ctrl/Shift+click) — layerId stays the primary one */
   layerIds?: string[];
   groupId?: string;
@@ -379,7 +381,7 @@ class Store {
     clearTimeout(this.saveTimer);
     this.set({ saveState: 'saving' });
     try {
-      const r = await fetch('/api/project', { method: 'PUT', body: JSON.stringify(this.state.project, null, 1) });
+      const r = await fetch('api/project', { method: 'PUT', body: JSON.stringify(this.state.project, null, 1) });
       if (!r.ok) throw new Error(await r.text());
       if (this.state.saveState === 'saving') this.set({ saveState: 'saved' });
     } catch (e) {

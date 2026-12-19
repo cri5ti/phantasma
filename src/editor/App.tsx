@@ -1,6 +1,7 @@
 import { removeTransition } from './transitionActions';
 import { keyBeside } from './Props';
 import { frameAt } from '../core/frames';
+import { cueTimes } from '../core/cues';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -86,7 +87,7 @@ const Preview: React.FC = () => {
   const keyView = useStore((s) => (s.mode === 'edit' ? s.keyView : null));
   const solo = useStore((s) => (s.mode === 'edit' ? s.isolate : null));
   const inputProps = useMemo<MVProps>(
-    () => ({ project, media: allMedia, assetBase: '/', useProxies, renderScale: previewScale, maskScale: 0.35, comp, skip: skipLive, mixVersion, keyView, solo }),
+    () => ({ project, media: allMedia, assetBase: '' /* project files: relative to the page, /p/<name>/ */, useProxies, renderScale: previewScale, maskScale: 0.35, comp, skip: skipLive, mixVersion, keyView, solo }),
     [project, allMedia, useProxies, previewScale, comp, mixVersion, keyView, solo],
   );
   const peek = useStore((s) => s.peek);
@@ -355,6 +356,8 @@ function useShortcuts() {
       if (ctrl && k === 'c' && !e.shiftKey && !window.getSelection()?.toString()) {
         if (copyFromPanel()) { e.preventDefault(); return; }
         if (s.keySel.length) { e.preventDefault(); const n = copyKeys(s.keySel); clipboardKind.last = 'keys'; osNote(`${n} keyframe(s)`); return; }
+        const lyr = s.sel.lyricLines?.length ? s.sel.lyricLines : s.sel.lyric ? [s.sel.lyric.line] : [];
+        if (lyr.length) { e.preventDefault(); import('./lyricsActions').then(({ copyLyricLines }) => copyLyricLines(lyr, s.sel.lyric?.word)); return; }
         if (selectedLayerIds().length) { const n = copyClips(); if (n) { e.preventDefault(); osNote(`${n} clip(s)`); return; } }
       }
       // Ctrl+V: handled in onPaste (a picture / video on the OS clipboard becomes footage + a clip; else clips / keyframes)
@@ -374,6 +377,12 @@ function useShortcuts() {
           w.t = +(w.t + d).toFixed(3); w.e = +(w.e + d).toFixed(3); w.src = 'manual';
           store.seek(w.t);
         }, `nudge-${lw.line}-${lw.word}`);
+        return;
+      }
+      if (lw && s.sel.lyricLines && s.sel.lyricLines.length > 1 && (k === 'delete' || k === 'backspace')) {
+        const gone = new Set(s.sel.lyricLines);
+        store.edit((p) => { if (p.lyrics) p.lyrics.lines = p.lyrics.lines.filter((x) => !gone.has(x.id)); });
+        store.set({ sel: {} });
         return;
       }
       if (lw && (k === 'delete' || k === 'backspace')) {
@@ -400,7 +409,7 @@ function useShortcuts() {
       if (k === 'home') { store.seek(0); return; }
       if (k === 'end') { store.seek(c.duration); return; }
       if (k === '[' || k === ']') {
-        const bounds = [0, ...tempo.sections.map((x) => x.start), ...(s.comp ? [] : [...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).map((cu) => cu.t)])].sort((a, b) => a - b);
+        const bounds = [0, ...tempo.sections.map((x) => x.start), ...(s.comp ? [] : [...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).flatMap(cueTimes)])].sort((a, b) => a - b);
         const tgt = keyBeside(bounds, store.time, k === ']' ? 1 : -1);
         if (tgt !== undefined) store.seek(tgt);
         return;

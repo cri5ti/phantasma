@@ -156,7 +156,7 @@ export function openaiGateway(project: string): Gateway {
   }
 
   return {
-    info: () => ({ id: 'openai', label: 'OpenAI', available: !!process.env.OPENAI_API_KEY, why: process.env.OPENAI_API_KEY ? undefined : 'set OPENAI_API_KEY in .env, then restart the editor', whats: ['text', 'image'], paid: true }),
+    info: () => ({ id: 'openai', label: 'OpenAI', available: !!process.env.OPENAI_API_KEY, why: process.env.OPENAI_API_KEY ? undefined : 'set OPENAI_API_KEY in .env, then restart phantasma (npm start)', whats: ['text', 'image'], paid: true }),
     models, build, run,
     quote: async (spec) => ({ estimated: true, note: spec.what === 'image' && IMAGE_RATES.some(([re]) => re.test(spec.model)) ? 'billed by tokens ($30 per 1M image output)' : 'billed by tokens' }),
   };

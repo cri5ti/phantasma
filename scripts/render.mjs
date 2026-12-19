@@ -20,11 +20,11 @@ import { projectDir, flag, run, readShaderLibrary, ROOT, WORK, PROJECT_FILE } fr
 
 const dir = projectDir();
 const projectPath = path.join(dir, PROJECT_FILE);
-if (!fs.existsSync(projectPath)) throw new Error(`No ${PROJECT_FILE} in ${dir} — open the editor first (npm run edit -- "${dir}")`);
+if (!fs.existsSync(projectPath)) throw new Error(`No ${PROJECT_FILE} in ${dir} — open it in the editor first (npm start, then the project)`);
 const project = JSON.parse(fs.readFileSync(projectPath, 'utf8'));
 // the DAW stage feeds the video: its mix is bounced by the editor (on leaving the DAW stage)
 if (project.daw?.toVideo && project.daw.tracks?.length && !fs.existsSync(path.join(dir, WORK, 'daw', 'mix.wav'))) {
-  throw new Error(`The DAW mix hasn't been bounced yet — open the editor (npm run edit -- "${dir}"), it mixes the DAW session on its own`);
+  throw new Error(`The DAW mix hasn't been bounced yet — open the project in the editor (npm start), it mixes the DAW session on its own`);
 }
 const media = JSON.parse(fs.readFileSync(path.join(dir, WORK, 'media.json'), 'utf8')).media;
 {

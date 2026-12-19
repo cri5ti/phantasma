@@ -8,8 +8,7 @@
   "scripts": {
     "analyze": "node scripts/analyze.mjs",
     "media": "node scripts/media.mjs",
-    "manage": "node scripts/manage.mjs",
-    "edit": "node scripts/edit.mjs",
+    "start": "node scripts/start.mjs",
     "render": "node scripts/render.mjs",
     "still": "node scripts/render.mjs --still",
     "typecheck": "tsc --noEmit"

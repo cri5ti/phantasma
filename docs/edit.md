@@ -59,8 +59,11 @@ The timeline is a stack of tracks. A track holds any number of clips: footage (v
 
 ### Lanes above the tracks
 
-The buttons **T**, **A**, **D**, **L**, **H** show or hide, in order: the tempo map, the audio waveform, the DAW stems, the
-lyrics lane and hidden tracks.
+The buttons **T**, **A**, **D**, **L**, **P**, **H** show or hide, in order: the tempo map, the audio waveform, the DAW
+stems, the lyrics lane, the plan lane and hidden tracks.
+
+The **plan lane** shows the sections the song was blocked out into on the [Plan](plan.md) timeline, with their names.
+Click it to move the playhead; double-click a section to open it on the Plan stage.
 
 #### Lyrics lane
 
@@ -74,8 +77,17 @@ The lyrics lane shows lines. ▸ expands a line into words.
 ### Markers and cues
 
 - **M** adds a marker and **C** adds a cue at the playhead. Right-clicking the timeline adds a cue at that position (or on the
-  nearest beat, or at the playhead). Right-clicking a cue renames or moves it, or removes it.
-- Cue flags in the ruler are draggable (**Shift** snaps). Cues are snapping targets.
+  nearest beat, or at the playhead), or a range cue. Right-clicking a cue renames or moves it, or removes it.
+- A cue is a diamond in the ruler, with a dashed line down through the tracks. A **range** cue is a slim bar with
+  angle-bracket tips on its start and end. Its label sits under the bar, starting at the range's start: it shows in full,
+  even past the end of the range, unless another cue starts first. In that case it stops there and ends with "…".
+- Cues that overlap get a heavier dark outline, so each one's ends stay visible. The arrow at the left of the ruler expands
+  the cues onto rows above the time labels, each on the first row where neither it nor its label overlaps another;
+  click it again to collapse them onto one line.
+- **Click a cue** for the cue editor: its name, **Point** or **Range**, start and end times, colour, and go to / play /
+  loop (a range) / delete.
+- Drag a diamond to move it; on a range, drag a tip to move that end, or the middle to move the whole range. **Shift** snaps. Cues,
+  and both ends of a range, are snapping targets.
 - **[** and **]** jump between sections, markers and cues.
 
 ## Tempo map
@@ -110,11 +122,13 @@ For a selected clip the sections are:
 
 ![Clip inspector](screenshots/edit-clip-inspector.webp)
 
-- **Timing & blend**: start, end, fade in, fade out, blend mode, **clip to below** (clips the clip to the picture under it),
+- **Timing**: start, end, fade in, fade out, **clip to below** (clips the clip to the picture under it),
   enabled, track.
 - **Transition in / out**: the cut at each end ([Transitions](transitions.md)).
 - **Effects**: effect stack ([Effects](effects.md)).
-- **Media**: speed, in-point, loop, hold, optical flow, time remap for video ([Time remapping](time-remap.md)).
+- **Layer**: opacity, offset, scale, rotation, centre and the blend mode.
+- **Media**: fit, focus, flip, speed, in-point and optical flow for video.
+- **Time remap**: the time remap checkbox and its Time curve, loop and hold ([Time remapping](time-remap.md)).
 - **Masks**: path masks drawn on the player, and layer masks made from a generator ([Masks](#masks)).
 - Generator groups (Shape, Motion, 3D, Tint and others).
 

@@ -9,7 +9,7 @@ import type { MediaItem } from '../core/types';
 import { lsGet, lsSet } from './feViews';
 import { scanFootage } from './storyActions';
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 interface Opts { cols: number; rows: number; inset: number; key: boolean; tagW: number; tagH: number }
 const DEF: Opts = { cols: 2, rows: 3, inset: 0, key: false, tagW: 0, tagH: 0 };
 
@@ -93,7 +93,7 @@ export const TileSplit: React.FC<{ m: MediaItem; onClose: () => void }> = ({ m, 
           }
           const blob = await new Promise<Blob>((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error('png'))), 'image/png'));
           const path = `${out}/${name}-${String(k).padStart(2, '0')}.png`;
-          const res = await fetch(`/api/media/file?path=${encodeURIComponent(path)}${overwrite ? '&overwrite=1' : ''}`, { method: 'PUT', body: blob });
+          const res = await fetch(`api/media/file?path=${encodeURIComponent(path)}${overwrite ? '&overwrite=1' : ''}`, { method: 'PUT', body: blob });
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `writing ${path} failed`);
           setMsg(`${k} / ${n}…`);
         }

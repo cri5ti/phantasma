@@ -4,7 +4,7 @@
 // Spec: design/generate.md
 import { maskCode } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
-import { boardCards, cardImages, cardTags, commonFrame, handleOf, isBox, isVideoSrc, mentionSplit, promptText, refTarget, withMembers } from './plan';
+import { boardCards, cardFiles, cardImages, cardTags, commonFrame, handleOf, isAudioSrc, isBox, isVideoSrc, mentionSplit, promptText, refTarget, withMembers } from './plan';
 import { namesOf, type Names, type Place } from './planNames';
 import type { SkillSpec } from './skills';
 import type { BoardItem, Project, SkillQuestion } from './types';
@@ -109,7 +109,6 @@ export interface TextTask {
   cards: TaskCard[];
   focus: string[];
   sheet?: unknown;
-  brief?: { prompt: string; style: string };
 }
 
 /** one generation request, as the editor sends it */
@@ -183,6 +182,8 @@ export interface GenJob {
   error?: string;
   estimate?: Cost;
   cost?: Cost;
+  /** how long a video like this took before (video only; see expectedTime) */
+  expect?: Expect;
   usage?: Record<string, unknown>;
   /** ids of the tasks at the gateway (asynchronous gateways): what lets a job be picked up again */
   remote?: string[];
@@ -220,6 +221,7 @@ export interface GenRow {
   tokens?: { in?: number; out?: number };
   cost?: Cost;
   estimate?: Cost;
+  expect?: Expect;
   error?: string;
   notice?: 'new' | 'seen';
 }
@@ -243,7 +245,7 @@ export function genRow(j: GenJob): GenRow {
     cards: j.cards?.length ?? 0, questions: j.questions?.length ?? 0, chars: outputs.reduce((n, o) => n + (o.text?.length ?? 0), 0),
     shape: s.what === 'text' ? {} : shapeOf(s.params ?? {}),
     ...(tin !== undefined || tout !== undefined ? { tokens: { in: tin, out: tout } } : {}),
-    cost: j.cost, estimate: j.estimate, error: j.error, notice: j.notice,
+    cost: j.cost, estimate: j.estimate, expect: j.expect, error: j.error, notice: j.notice,
   };
 }
 
@@ -312,6 +314,24 @@ export function cleanParams(params: ParamSpec[], chosen: Record<string, unknown>
   return out;
 }
 
+/** the length control of a model and the value of it nearest `secs` rounded up to the second: the shortest offered
+ *  choice that is long enough (else the longest), or within its bounds. None when the model has no length control. */
+export function fitDuration(params: ParamSpec[], secs: number): { key: string; value: unknown } | undefined {
+  const p = params.find((x) => x.key === 'duration' || x.key === 'seconds');
+  if (!p || !Number.isFinite(secs) || secs <= 0) return undefined;
+  const want = Math.ceil(secs - 1e-6);
+  if (p.options?.length) {
+    const opts = p.options.filter((o) => Number.isFinite(Number(o))).sort((a, b) => Number(a) - Number(b));
+    if (!opts.length) return undefined;
+    return { key: p.key, value: opts.find((o) => Number(o) >= want) ?? opts[opts.length - 1] };
+  }
+  if (p.type !== 'int' && p.type !== 'number' && p.type !== 'string') return undefined;
+  let v = want;
+  if (p.min !== undefined) v = Math.max(v, p.min);
+  if (p.max !== undefined) v = Math.min(v, p.max);
+  return { key: p.key, value: p.type === 'string' ? String(v) : v };
+}
+
 const RATIO = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/;
 const DIMS = /^(\d{2,5})\s*[x×*]\s*(\d{2,5})$/i;
 /** the proportions a size / aspect value asks for */
@@ -352,6 +372,78 @@ export function shapeOf(params: Record<string, unknown>): Shape {
   if (Number.isFinite(dur) && dur > 0) out.duration = dur;
   return out;
 }
+// ---- times a prompt mentions ----------------------------------------------------------------------------------
+
+/** a length of time written in a prompt */
+export interface TimeMention {
+  /** as written */
+  text: string;
+  /** seconds (a range gives both ends) */
+  lo: number; hi: number;
+  /** says how long the whole clip is ("a 5-second clip", "8 seconds long", "duration: 6s"), not when something happens */
+  length: boolean;
+}
+
+const WORD_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30 };
+const NUM = `(\\d+(?:[.,]\\d+)?|${Object.keys(WORD_NUM).join('|')})`;
+const UNIT = '(minutes?|mins?|seconds?|secs?|s)(?![\\p{L}\\d])';
+/** "5 seconds", "2.5s", "5-second", "three seconds", "3 to 5 s", "0-3s" */
+const SPAN = new RegExp(`(?<![\\p{L}\\d.:,#@/$-])${NUM}(?:\\s*(?:-|–|—|to)\\s*${NUM})?\\s*-?\\s*${UNIT}`, 'giu');
+/** "0:05", "1:30", "0:02.5" — minutes and seconds (not an aspect ratio like 9:16, which is far past any clip) */
+const CLOCK = /(?<![\p{L}\d.:])(\d{1,2}):([0-5]\d)(?:[.,](\d{1,3}))?(?![\p{L}\d:])/gu;
+const LENGTH_BEFORE = /(?:duration|length|runtime|run time|lasting|lasts?|total|clip of|video of|up to)\W{0,4}(?:of|is|are|=|about|around|roughly|approximately|exactly)?\W{0,3}$/i;
+const LENGTH_AFTER = /^\s*(?:long\b|in length|clip|video|shot|take|loop|animation|sequence|footage|scene|movie|film|render|duration)/i;
+
+/** past this a number is not a clip length ("the 2010s", "1990s") */
+const MAX_SECS = 100;
+/** words that put a time inside the clip, not on the length of it */
+const MOMENT_BEFORE = /\b(?:at|after|from|in|within|until|till|by|every|before|than|past|since|into|first|last|next|each)\s+$/i;
+
+const numberOf = (s: string) => WORD_NUM[s.toLowerCase()] ?? Number(s.replace(',', '.'));
+
+/** the lengths of time a prompt names, in the order written. A guess from patterns, so only what is plainly a time. */
+export function timesIn(prompt: string): TimeMention[] {
+  const out: (TimeMention & { at: number })[] = [];
+  for (const m of prompt.matchAll(SPAN)) {
+    const unit = m[3].toLowerCase();
+    const k = unit.startsWith('m') ? 60 : 1;
+    const a = numberOf(m[1]), b = m[2] !== undefined ? numberOf(m[2]) : a;
+    if (![a, b].every((n) => Number.isFinite(n) && n >= 0 && n * k <= MAX_SECS)) continue;
+    const at = m.index ?? 0, end = at + m[0].length;
+    const length = LENGTH_BEFORE.test(prompt.slice(Math.max(0, at - 24), at)) || LENGTH_AFTER.test(prompt.slice(end, end + 24));
+    out.push({ at, text: m[0].trim(), lo: Math.min(a, b) * k, hi: Math.max(a, b) * k, length });
+  }
+  for (const m of prompt.matchAll(CLOCK)) {
+    const min = Number(m[1]);
+    if (min >= 3) continue;
+    const s = min * 60 + Number(m[2]) + (m[3] ? Number(`0.${m[3]}`) : 0);
+    if (s > MAX_SECS) continue;
+    const at = m.index ?? 0;
+    out.push({ at, text: m[0], lo: s, hi: s, length: LENGTH_BEFORE.test(prompt.slice(Math.max(0, at - 24), at)) });
+  }
+  out.sort((x, y) => x.at - y.at);
+  // the only time in the prompt, not tied to a moment ("at", "after" …): it is how long the clip should be ("extend it for 3 seconds")
+  const one = out.length === 1 ? out[0] : undefined;
+  if (one && !one.length && !one.text.includes(':') && !MOMENT_BEFORE.test(prompt.slice(Math.max(0, one.at - 12), one.at))) one.length = true;
+  return out.map(({ at: _at, ...t }) => t);
+}
+
+const secText = (n: number) => `${+n.toFixed(2)} s`;
+
+/** short notes where the prompt and the clip's length part: it says the clip is N seconds, or something happens after
+ *  the clip has ended. Nothing when the prompt names no time or the length is not known. */
+export function durationWarnings(prompt: string, clip: number | undefined): string[] {
+  if (!clip || !Number.isFinite(clip) || clip <= 0) return [];
+  const slack = 0.5;
+  const times = timesIn(prompt);
+  const out: string[] = [];
+  const off = times.find((t) => t.length && (clip < t.lo - slack || clip > t.hi + slack));
+  if (off) out.push(`the prompt says “${off.text}” but the clip is set to ${secText(clip)}`);
+  const late = times.filter((t) => !t.length && t.hi > clip + slack).sort((x, y) => y.hi - x.hi)[0];
+  if (late) out.push(`the prompt mentions “${late.text}” but the clip ends at ${secText(clip)}: what comes later is cut off`);
+  return out;
+}
+
 function simplify(w: number, h: number) {
   const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
   const k = g(w, h) || 1;
@@ -370,7 +462,7 @@ export const timesCost = (c: Cost | undefined, n: number): Cost | undefined =>
 
 // ---- references -------------------------------------------------------------------------------------------------
 
-export const mediaOf = (src: string): Media => (isVideoSrc(src) ? 'video' : /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(src) ? 'audio' : 'image');
+export const mediaOf = (src: string): Media => (isVideoSrc(src) ? 'video' : isAudioSrc(src) ? 'audio' : 'image');
 
 /** Treat equivalent spellings of a project path as the same reference. */
 function refKey(src: string): string {
@@ -512,6 +604,8 @@ export interface Expansion {
   refs: { src: string; from: string }[];
   /** labels of the cards that fed the prompt */
   used: string[];
+  /** those cards, where they are */
+  usedCards: { board: string; card: string }[];
   invalid: Invalid[];
 }
 
@@ -530,6 +624,7 @@ export interface ExpandOpts {
 interface Used {
   board: string;
   card: BoardItem;
+  place: Place;
   label: string;
   /** named in the prompt or in a card's words */
   named: boolean;
@@ -580,11 +675,14 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
   const nowhere = (token: string, why: string) => invalid.set(`${token}\n${why}`, { token, why });
   const used: Used[] = [];
   const key = (b: string, c: BoardItem) => `${b}/${c.id}`;
+  const scopedKey = (board: string, card: BoardItem, at: Place) => JSON.stringify([board, card.id, at.board, at.frame]);
   const seen = new Map<string, Used>();
-  const use = (board: string, card: BoardItem, named = false, whole = true): Used => {
-    let u = seen.get(key(board, card));
-    if (!u) { u = { board, card, label: nameOf(card), named, whole }; seen.set(key(board, card), u); used.push(u); }
-    if (named) u.named = true;
+  const use = (board: string, card: BoardItem, byName = false, whole = true, caller?: Place): Used => {
+    const at = named.context({ board, card: card.id }, caller);
+    const k = scopedKey(board, card, at);
+    let u = seen.get(k);
+    if (!u) { u = { board, card, place: at, label: nameOf(card), named: byName, whole }; seen.set(k, u); used.push(u); }
+    if (byName) u.named = true;
     if (whole) u.whole = true;
     return u;
   };
@@ -607,16 +705,15 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
   });
 
   // first pass: which cards are named, in order
-  type Part = { t: 'text'; v: string } | { t: 'card' } | { t: 'name'; u: Used; written: string; alone: boolean };
+  type Part = { t: 'text'; v: string } | { t: 'card'; cards: Used[] } | { t: 'name'; u: Used; written: string; alone: boolean };
   const lines: Part[][] = prepared.split('\n').map((line) => mentionSplit(line, names).map((m): Part => {
     if (m.t === 'text') {
-      for (const l of m.v.matchAll(/\uE030(\d+)\uE031/g)) { const i = Number(l[1]); linked[i] = use(hits[i].board, hits[i].card, true); }
+      for (const l of m.v.matchAll(/\uE030(\d+)\uE031/g)) { const i = Number(l[1]); linked[i] = use(hits[i].board, hits[i].card, true, true, place); }
       return { t: 'text', v: m.v };
     }
     if (m.v.toLowerCase() === CARD_TOKEN) {
       if (!focus.length) { nowhere(`@${m.v}`, '@card: no card is selected'); return { t: 'text', v: `@${m.v}` }; }
-      for (const f of focus) use(f.board, f.card);
-      return { t: 'card' };
+      return { t: 'card', cards: focus.map((f) => use(f.board, f.card)) };
     }
     const f = named.find(m.v, place);
     if (!f?.hit) {
@@ -625,19 +722,19 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
     }
     const h = f.hit;
     const alone = MENTION_LINE(line, `@${m.v}`);
-    return { t: 'name', u: use(h.board, h.card, true, false), written: m.v, alone };
+    return { t: 'name', u: use(h.board, h.card, true, false, place), written: m.v, alone };
   }));
 
   // the cards those point at, through their links and the @names in their own words
   for (let i = 0; i < used.length && i < 60; i++) {
-    const { board, card } = used[i];
+    const { board, card, place: atPlace } = used[i];
     const cards = boardCards(project, board);
     // in the order the card's words come to them, so numbers follow the reading; then the links drawn on the board
     const text = maskCode(card.text ?? '');
     const found: { at: number; board: string; card: BoardItem; named: boolean }[] = [];
     let at = 0;
-    for (const m of mentionSplit(text, named.visible({ board, card: card.id }))) {
-      const h = m.t === 'at' ? named.find(m.v, { board, card: card.id })?.hit : undefined;
+    for (const m of mentionSplit(text, named.visible(atPlace))) {
+      const h = m.t === 'at' ? named.find(m.v, atPlace)?.hit : undefined;
       if (h) found.push({ at, board: h.board, card: h.card, named: true });
       at += m.v.length + (m.t === 'at' ? 1 : 0);
     }
@@ -645,10 +742,10 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
       const hit = linkTarget(board, m[1]);
       if (hit) found.push({ at: m.index, ...hit, named: false });
     }
-    for (const f of found.sort((a, b) => a.at - b.at)) if (f.card !== card && !isBox(f.card) && f.card.kind !== 'ref' && !f.card.gen) use(f.board, f.card, f.named, !f.named);
+    for (const f of found.sort((a, b) => a.at - b.at)) if (f.card !== card && !isBox(f.card) && f.card.kind !== 'ref' && !f.card.gen) use(f.board, f.card, f.named, !f.named, atPlace);
     for (const id of outgoing(card, cards)) {
       const c = cards.find((x) => x.id === id);
-      if (c && !isBox(c) && c.kind !== 'ref' && !c.gen) use(board, c);
+      if (c && !isBox(c) && c.kind !== 'ref' && !c.gen) use(board, c, false, true, atPlace);
     }
   }
   // cards of the same name, from different places, are told apart by number
@@ -663,7 +760,7 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
   const calledBy = (u: Used, written: string) => (u.label === nameOf(u.card) ? written : u.label);
 
   const filesOf = (u: Used) => {
-    const files = cardImages(u.card);
+    const files = cardFiles(u.card);
     const handle = handleOf(u.card.title);
     const tag = handle && TAG_WORD.exec(handle);
     if (u.whole || !tag || wordsOf(u.card)) return files;
@@ -698,7 +795,7 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
     const on = `on “${u.label}”`;
     if (!tag) { nowhere(written, word.toLowerCase() === CARD_TOKEN ? `@card ${on} means nothing: it is for the prompt` : `${named.missing(word)} (${on})`); return written; }
     const media = tag[1].toLowerCase() as Media;
-    const list = cardImages(u.card).filter((s) => mediaOf(s) === media);
+    const list = cardFiles(u.card).filter((s) => mediaOf(s) === media);
     const src = list[Number(tag[2]) - 1];
     if (!src) { nowhere(written, `${written} ${on}: it has ${list.length ? `only ${list.length}` : 'no'} ${media}${list.length === 1 ? '' : 's'}`); return written; }
     const source = sourceOf(src);
@@ -707,8 +804,18 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
     if (!reindex) return written;
     return numbers.has(source) ? tagOf(source) : `the ${ROLE_LABEL[role]}`;
   });
-  /** a card's words: other cards it names become their files' numbers (or their names), its own `@ImageN` are renumbered */
-  const wordsFor = (u: Used) => {
+  /** cards whose words are already set down in the prompt, so they are not defined again at the end */
+  const defined = new Set<Used>();
+  /** cards whose words are being written out: a card naming itself (or a loop of them) stops there */
+  const writing = new Set<Used>();
+  /** a card's words: other cards it names become their files' numbers (or their names), its own `@ImageN` are renumbered;
+   *  a card with no files named on a line of its own is written out right there, as the prompt does */
+  const wordsFor = (u: Used): string => {
+    if (writing.has(u)) return calledBy(u, u.label);
+    writing.add(u);
+    try { return wordsOfCard(u); } finally { writing.delete(u); }
+  };
+  const wordsOfCard = (u: Used) => {
     // a [[link]] that points nowhere stays as written, so it shows
     const text = u.card.text?.replace(/\[\[([^\]\n]{1,80})\]\]/g, (m, t) => {
       if (linkTarget(u.board, t)) return m;
@@ -716,13 +823,22 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
       return `\uE020${t}\uE021`;
     });
     const words = wordsOf({ ...u.card, text }).replace(/\uE020/g, '[[').replace(/\uE021/g, ']]');
-    return mentionSplit(words, named.visible({ board: u.board, card: u.card.id })).map((m) => {
+    const visible = named.visible(u.place);
+    return words.split('\n').map((line) => mentionSplit(line, visible).map((m) => {
       if (m.t === 'text') return ownTags(u, m.v);
-      const f = named.find(m.v, { board: u.board, card: u.card.id });
+      const f = named.find(m.v, u.place);
       if (!f?.hit) { if (f) nowhere(`@${m.v}`, `${named.why(f)} (on “${u.label}”)`); return `@${m.v}`; }
-      const other = seen.get(key(f.hit.board, f.hit.card));
-      return other ? tagsOf(other)[0] || calledBy(other, m.v) : m.v;
-    }).join('');
+      const { board, card } = f.hit;
+      const other = seen.get(scopedKey(board, card, named.context({ board, card: card.id }, u.place)));
+      if (!other) return m.v;
+      const tags = tagsOf(other);
+      if (tags.length) return tags[0];
+      if (MENTION_LINE(line, `@${m.v}`) && !writing.has(other)) {
+        const full = fullOf(other);
+        if (full) { defined.add(other); return full; }
+      }
+      return calledBy(other, m.v);
+    }).join('')).join('\n');
   };
   /** the card in full: its words, with the numbers of its files that they do not already say */
   const fullOf = (u: Used) => {
@@ -748,10 +864,9 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
     return reindex ? refTag(media, n, o.tagStyle) : written;
   });
 
-  const defined = new Set<Used>();
   const out = lines.map((line) => line.map((p) => {
     if (p.t === 'text') return sentTags(p.v);
-    if (p.t === 'card') return focus.map((f) => { const u = seen.get(key(f.board, f.card))!; defined.add(u); return fullOf(u); }).filter(Boolean).join('\n\n');
+    if (p.t === 'card') return p.cards.map((u) => { defined.add(u); return fullOf(u); }).filter(Boolean).join('\n\n');
     const tags = tagsOf(p.u);
     if (p.alone) {
       // a name on a line of its own stands for the whole card
@@ -779,7 +894,8 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
   }
   const body2 = out.replace(/\uE040(\d+)\uE041/g, (_, i) => unsure[Number(i)]);
   const text = [body2.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(), defs.join('\n').replace(/\uE040(\d+)\uE041/g, (_, i) => unsure[Number(i)])].filter(Boolean).join('\n\n');
-  return { text, refs, used: used.map((u) => u.label), invalid: [...invalid.values()] };
+  const usedCards = new Map(used.map((u) => [key(u.board, u.card), { board: u.board, card: u.card.id }]));
+  return { text, refs, used: used.map((u) => u.label), usedCards: [...usedCards.values()], invalid: [...invalid.values()] };
 }
 
 /** a spec's prompt, references and what points nowhere, for a model: expand, give the references their uses, number what is sent */
@@ -803,3 +919,47 @@ export const generatedFiles = (b: BoardItem): string[] =>
 export const takeOf = (b: Pick<BoardItem, 'takes'>, src: string, media: { id: string }[]): string | undefined =>
   (Array.isArray(b.takes) ? b.takes.find((t) => t?.src === src && media.some((m) => m.id === t.media))?.media : undefined);
 
+
+
+// ---- how long a video should take, from the ones made before ------------------------------------------------------
+// A gateway's own progress is often useless (APIMart: 10 % for a minute or two, then 100 %), so the editor also keeps
+// its own clock: what the same model took before, scaled by the work — picture size × length.
+
+export interface Expect {
+  /** typical time from submit to result */
+  ms: number;
+  /** how many earlier videos it is based on */
+  n: number;
+}
+
+/** what a video costs in time, in comparable units: pixels of a frame × seconds (what the model's defaults say when the request leaves it out) */
+export function videoWork(params: Record<string, unknown>, defs: Record<string, unknown> = {}): number {
+  const sh = shapeOf({ ...defs, ...params });
+  const short = parseInt(String(params.resolution ?? defs.resolution ?? ''), 10);
+  const px = sh.width && sh.height ? sh.width * sh.height : short > 0 ? short * short * (16 / 9) : 1280 * 720;
+  return px * (sh.duration ?? 5);
+}
+
+const median = (a: number[]) => { const b = [...a].sort((x, y) => x - y); const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+
+/** The time a video request is expected to take: the earlier ones of the same gateway and model (done, with a known
+ *  end), weighted by work. Same work (±2 %) → their median; otherwise the nearest ones, scaled by the ratio of the work
+ *  to the power 0.8 (a part of the time — queue, upload, download — doesn't grow with the size). Undefined: none yet. */
+export function expectedTime(past: { spec: GenSpec; at: number; endedAt?: number; status: JobStatus }[], spec: GenSpec, defs: Record<string, unknown> = {}): Expect | undefined {
+  if (spec.what !== 'video') return undefined;
+  const w = videoWork(spec.params ?? {}, defs);
+  const same = past
+    .filter((j) => j.status === 'done' && j.endedAt && j.endedAt > j.at && j.spec.what === 'video' && j.spec.gateway === spec.gateway && j.spec.model === spec.model)
+    .slice(-40)
+    .map((j) => ({ ms: j.endedAt! - j.at, w: videoWork(j.spec.params ?? {}, defs) }));
+  if (!same.length) return undefined;
+  const exact = same.filter((x) => Math.abs(x.w / w - 1) < 0.02);
+  if (exact.length) return { ms: Math.round(median(exact.map((x) => x.ms))), n: exact.length };
+  const near = [...same].sort((a, b) => Math.abs(Math.log(a.w / w)) - Math.abs(Math.log(b.w / w))).slice(0, 5);
+  return { ms: Math.round(median(near.map((x) => x.ms * (w / x.w) ** 0.8))), n: near.length };
+}
+
+/** how far along a video is by the clock (0–0.95; it never says "done" before the gateway does) and how long is left (null: it is taking longer than usual) */
+export function clockProgress(e: Expect, elapsedMs: number): { fraction: number; leftMs: number | null } {
+  return { fraction: Math.min(0.95, Math.max(0, elapsedMs / e.ms)), leftMs: elapsedMs < e.ms ? e.ms - elapsedMs : null };
+}

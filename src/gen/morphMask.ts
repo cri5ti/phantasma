@@ -194,7 +194,7 @@ export async function saveMasks(D: RigDoc, live: Set<string>, only?: { layer: st
   gone.get(D)?.clear();
 }
 export const fileUrl = (D: RigDoc, layer: string, file: string) =>
-  `/api/morph/file?rig=${encodeURIComponent(D.id)}&layer=${encodeURIComponent(layer)}&file=${encodeURIComponent(file)}`;
+  `api/morph/file?rig=${encodeURIComponent(D.id)}&layer=${encodeURIComponent(layer)}&file=${encodeURIComponent(file)}`;
 export async function putFile(D: RigDoc, layer: string, file: string, blob: Blob) {
   const r = await fetch(fileUrl(D, layer, file), { method: 'PUT', body: blob });
   if (!r.ok) throw new Error(await r.text());

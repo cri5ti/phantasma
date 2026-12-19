@@ -18,7 +18,7 @@ are in [design/](../design/).
 
 ## Stages
 
-- [Plan](plan.md): boards of cards, frames, pages, blocking timeline
+- [Plan](plan.md): boards of cards, frames, pages, a timeline of sections
   - [Generation](generate.md): text, picture and video generation from cards
   - [Skills](skills.md): reusable prompt-writing instructions
 - [Lyrics](lyrics.md): sheet, bar timeline, analysis, word timing, AI chat, export

@@ -361,6 +361,8 @@ export interface Cue {
   t: number;
   label: string;
   color?: string;
+  /** a range cue: where it ends (after `t`); unset = a single point (core/cues.ts) */
+  end?: number;
 }
 
 export interface LyricWord {
@@ -589,7 +591,7 @@ export interface BoardItem {
   camera?: string;
   /** shot kind: the prompt for the video model (built from the text + linked cards; editable) */
   prompt?: string;
-  /** blocking timeline: where this card sits (s on the song's clock; lane = row) */
+  /** a section of the plan timeline (plan.timeline): where it starts on the song's clock; `dur` follows from the next section's start */
   slot?: { start: number; dur: number; lane: number };
   /** ref kind: the card this stands for (on this or another board); edits made through it go to that card */
   ref?: { board: string; id: string };
@@ -669,6 +671,8 @@ export interface Plan {
   mainGlobal?: boolean;
   /** board order incl. 'main'; missing ids are appended */
   order?: string[];
+  /** the plan timeline: the song blocked out into sections, each a card (core/plan.ts: sectionsOf). Boards show them through references. */
+  timeline?: { board: BoardItem[] };
 }
 
 export interface StoryBrief {

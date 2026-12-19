@@ -109,7 +109,7 @@ const DictBadge: React.FC = () => {
   const d = useDictState();
   return d === 'loaded'
     ? <span className="dim small" title="pronunciations from the CMU Pronouncing Dictionary">CMUdict</span>
-    : <span className="dim small" title="pronunciations from a built-in word list + spelling rules (words outside the list are estimated). Run `node scripts/cmudict.mjs` and restart the editor for the full dictionary.">estimated pronunciations</span>;
+    : <span className="dim small" title="pronunciations from a built-in word list + spelling rules (words outside the list are estimated). Run `node scripts/cmudict.mjs` and restart phantasma (npm start) for the full dictionary.">estimated pronunciations</span>;
 };
 
 function jumpTo(f: Pick<Finding, 'block' | 'line'>) {

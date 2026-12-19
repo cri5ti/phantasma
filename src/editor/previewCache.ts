@@ -98,7 +98,7 @@ export function cachedRuns(a: number, b: number): [number, number][] {
 
 async function refresh() {
   try {
-    const st = await (await fetch('/api/pcache/status')).json();
+    const st = await (await fetch('api/pcache/status')).json();
     const next = new Map<number, string>();
     for (const k of st.frames as string[]) { const i = k.indexOf('-'); next.set(Number(k.slice(0, i)), k.slice(i + 1)); }
     cached = next;
@@ -179,7 +179,7 @@ function fill() {
   // nothing missing in the A/B range: a render still running may be outside it, so the empty request goes out to stop it
   if (!ranges.length && !(ranged && busy)) return;
   const props = { project: p, media: withStreamed(p.storyboard, s.media), assetBase: null, comp: s.comp, ...RENDER };
-  fetch('/api/pcache/render', {
+  fetch('api/pcache/render', {
     method: 'POST',
     body: JSON.stringify({ props, ranges, scale: 1, maxFrames: keep }),
   }).then(() => poll()).catch(() => null);
@@ -197,7 +197,7 @@ export function setCacheEnabled(on: boolean) {
   try { localStorage.setItem('mv.pcache', on ? '1' : '0'); } catch { /* ignore */ }
   if (on) { refresh(); scheduleFill(200); }
   else {
-    fetch('/api/pcache/clear', { method: 'POST' }).catch(() => null);
+    fetch('api/pcache/clear', { method: 'POST' }).catch(() => null);
     cached = new Map();
     dropBitmaps(-1);
     bump();
@@ -220,7 +220,7 @@ function dropBitmaps(before: number) {
   for (const [f, b] of bitmaps) if (f < before || before < 0) { b.close(); bitmaps.delete(f); }
 }
 
-const frameUrl = (f: number, h: string) => `/_phantasma/pcache/f${f}-${h}.jpg`;
+const frameUrl = (f: number, h: string) => `_phantasma/pcache/f${f}-${h}.jpg`;
 
 /** decode the next cached frames from f */
 export function prefetch(f: number) {

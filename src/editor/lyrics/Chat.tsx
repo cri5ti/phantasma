@@ -20,12 +20,12 @@ const subs = new Set<() => void>();
 const setMsgs = (m: DMsg[]) => { msgs = m; subs.forEach((f) => f()); saveDisplay(); };
 const useMsgs = () => { const [, f] = useState(0); useEffect(() => { const g = () => f((x) => x + 1); subs.add(g); return () => void subs.delete(g); }, []); return msgs; };
 let saveT: any;
-const saveDisplay = () => { clearTimeout(saveT); saveT = setTimeout(() => fetch('/api/sheet/chat/display', { method: 'PUT', body: JSON.stringify({ display: msgs.filter((m) => !(m.role === 'assistant' && m.pending)) }) }).catch(() => {}), 600); };
+const saveDisplay = () => { clearTimeout(saveT); saveT = setTimeout(() => fetch('api/sheet/chat/display', { method: 'PUT', body: JSON.stringify({ display: msgs.filter((m) => !(m.role === 'assistant' && m.pending)) }) }).catch(() => {}), 600); };
 let loaded = false;
 async function loadThread() {
   if (loaded) return;
   loaded = true;
-  try { const r = await (await fetch('/api/sheet/chat')).json(); msgs = r.display ?? []; subs.forEach((f) => f()); } catch { /* ignore */ }
+  try { const r = await (await fetch('api/sheet/chat')).json(); msgs = r.display ?? []; subs.forEach((f) => f()); } catch { /* ignore */ }
 }
 
 /** outcomes of proposals since the last message, told to the model on the next turn */
@@ -90,7 +90,7 @@ export function cycleAlternative(dir: -1 | 1) {
 }
 
 export async function newThread() {
-  await fetch('/api/sheet/chat', { method: 'DELETE' });
+  await fetch('api/sheet/chat', { method: 'DELETE' });
   review = [];
   setMsgs([]);
 }
@@ -100,7 +100,7 @@ let ctl: AbortController | null = null;
 /** stop the running turn: the server aborts the model call and the unfinished turn is dropped from the thread */
 export function stopChat() {
   ctl?.abort();
-  void fetch('/api/sheet/chat/stop', { method: 'POST' }).catch(() => {});
+  void fetch('api/sheet/chat/stop', { method: 'POST' }).catch(() => {});
 }
 export async function send(text: string, provider: 'claude' | 'openai' = 'claude', model?: string) {
   if (!text.trim() || running) return;
@@ -127,7 +127,7 @@ export async function send(text: string, provider: 'claude' | 'openai' = 'claude
   const body = { message: text, cards: cards.slice(0, 120).map((c) => ({ id: c.id, kind: c.kind, title: c.title, text: c.text, tags: c.tags, links: c.links, pinned: c.pinned })), inPlay, sheet: s, focus: fb ? { block: fb.id, blocks: multi.length ? multi.map((b) => b.id) : undefined } : null, selection: st.wsel ? { lines: st.wsel.lines, text: st.wsel.text } : null, review, provider, model, sung: sung?.length ? sung : undefined };
   review = [];
   try {
-    const r = await fetch('/api/sheet/chat', { method: 'POST', body: JSON.stringify(body), signal: abort.signal });
+    const r = await fetch('api/sheet/chat', { method: 'POST', body: JSON.stringify(body), signal: abort.signal });
     if (!r.ok || !r.body) throw new Error((await r.json().catch(() => ({}))).error ?? r.statusText);
     const reader = r.body.getReader();
     const dec = new TextDecoder();
@@ -193,7 +193,7 @@ export const Chat: React.FC = () => {
   const inRef = useRef<HTMLTextAreaElement>(null);
   const busy = list.some((m) => m.role === 'assistant' && m.pending);
 
-  useEffect(() => { void loadThread(); fetch('/api/story/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => {}); }, []);
+  useEffect(() => { void loadThread(); fetch('api/story/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => {}); }, []);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [list]);
   useEffect(() => {
     const f = () => inRef.current?.focus();
@@ -236,7 +236,7 @@ export const Chat: React.FC = () => {
         <button onClick={() => newThread()} disabled={busy} title="start a new conversation">New thread</button>
         <button onClick={() => lx.set({ chat: false })} title="hide the chat"><L.X /></button>
       </div>
-      {status && !status.ok ? <div className="hint pad err">No AI provider is configured: {status.why} — add it to phantasma/.env and restart the editor.</div> : null}
+      {status && !status.ok ? <div className="hint pad err">No AI provider is configured: {status.why} — add it to phantasma/.env and restart phantasma (npm start).</div> : null}
       <div className="lx-msgs">
         {!list.length ? <div className="hint pad">Ask for changes: “change these to something less literal”, “rewrite verse 2 to rhyme ABAB and keep the meter”, “where should the female voice come in?”. Select words first to point at them; the block under the cursor and its layers, tags and the style go along automatically.</div> : null}
         {list.map((m, i) => m.role === 'user' ? (

@@ -28,7 +28,7 @@ export async function loadDict() {
   if (dict.get() !== 'none') return;
   dict.set('loading');
   try {
-    const r = await fetch('/api/sheet/cmudict');
+    const r = await fetch('api/sheet/cmudict');
     if (!r.ok) { dict.set('missing'); return; }
     setDict(await r.json());
     dict.set('loaded');
@@ -49,7 +49,7 @@ export async function syncSem(s: LyricSheet) {
   if (!hashes.length) return;
   hashes.forEach((h) => asked.add(h));
   try {
-    const r = await (await fetch('/api/sheet/analysis', { method: 'POST', body: JSON.stringify({ hashes }) })).json();
+    const r = await (await fetch('api/sheet/analysis', { method: 'POST', body: JSON.stringify({ hashes }) })).json();
     if (r.sem && Object.keys(r.sem).length) sem.set({ ...sem.get(), ...r.sem });
   } catch { /* offline: analyse later */ }
 }
@@ -60,7 +60,7 @@ export async function runMeaning(provider: 'claude' | 'openai', force = false) {
   meaningBusy.set(true);
   toast('analysing meaning…');
   try {
-    const r = await fetch('/api/sheet/analyze', { method: 'POST', body: JSON.stringify({ sheet: sheet(), provider, force }) });
+    const r = await fetch('api/sheet/analyze', { method: 'POST', body: JSON.stringify({ sheet: sheet(), provider, force }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error ?? r.statusText);
     sem.set({ ...sem.get(), ...j.sem });

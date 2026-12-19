@@ -261,12 +261,22 @@ function cardsVerb(a: BoardItem[], b: BoardItem[]): string | null {
   if (!ch.length) return 'Reorder cards';
   const keys = new Set(ch.flatMap((c) => changedKeys(A.get(c.id)!, c)));
   if ([...keys].every((k) => k === 'x' || k === 'y')) return `Move ${n(ch.length)}`;
-  if (keys.size === 1 && keys.has('slot')) return ch.every((c) => !c.slot) ? 'Unplace from the timeline' : 'Block on the timeline';
   if ((keys.has('w') || keys.has('h')) && [...keys].every((k) => 'xywh'.includes(k))) return 'Resize card';
   if (keys.size === 1 && keys.has('textSize')) return 'Text size';
   if (keys.size === 1 && keys.has('tags')) return `Tag ${n(ch.length)}`;
   if (keys.size === 1 && keys.has('text')) return 'Edit card';
   return `Edit ${n(ch.length)}`;
+}
+
+/** what changed among the plan timeline's sections */
+function sectionsVerb(a: BoardItem[], b: BoardItem[]): string {
+  if (b.length > a.length) return 'Split section';
+  if (b.length < a.length) return 'Merge sections';
+  const A = new Map(a.map((c) => [c.id, c]));
+  const ch = b.filter((c) => A.get(c.id) !== c);
+  if (ch.some((c) => A.get(c.id)?.slot?.start !== c.slot?.start)) return 'Move section boundary';
+  if (ch.some((c) => A.get(c.id)?.title !== c.title)) return 'Name section';
+  return 'Edit section';
 }
 
 const planScope: Scope = {
@@ -278,6 +288,7 @@ const planScope: Scope = {
     if (rm.length) return `Delete board ${q(rm[0].name)}`;
     for (const x of B) { const y = A.find((z) => z.id === x.id); if (y && y.name !== x.name) return `Rename board ${q(x.name)}`; if (y && y.board !== x.board) return cardsVerb(y.board, x.board); }
     if (a.plan?.mainName !== b.plan?.mainName) return 'Rename board';
+    if (a.plan?.timeline !== b.plan?.timeline) return sectionsVerb(a.plan?.timeline?.board ?? [], b.plan?.timeline?.board ?? []);
     return 'Reorder boards';
   },
 };

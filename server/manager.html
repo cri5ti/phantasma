@@ -4,13 +4,14 @@
 <style>
 :root{--bg-0:#0d0e12;--bg-1:#14161c;--bg-2:#1b1e26;--bg-3:#252935;--line:#2a2e3a;--fg:#e6e8ee;--dim:#8a90a0;--accent:#ff8a3d;--green:#3ddc97;color-scheme:dark}
 *{box-sizing:border-box}
-html,body{height:100%;margin:0}
+html,body{height:100%;margin:0;overscroll-behavior:none}
 body{background:var(--bg-0);color:var(--fg);font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column}
 button,input,select{font:inherit;color:var(--fg)}
 button{background:var(--bg-3);border:1px solid var(--line);border-radius:5px;padding:4px 10px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
 button:hover{border-color:var(--dim)}
 button.primary{background:var(--accent);border-color:var(--accent);color:#1a1008;font-weight:600}
-button.stop{border-color:#a04040;color:#ff8a8a}
+button.ghost{background:transparent;border-color:transparent;color:var(--dim);padding:3px 5px}
+button.ghost:hover{color:var(--fg);border-color:var(--line)}
 button.sm{padding:2px 8px;font-size:12px}
 input{background:var(--bg-1);border:1px solid var(--line);border-radius:5px;padding:4px 8px}
 a{text-decoration:none;color:inherit}
@@ -41,9 +42,10 @@ th.sortable{cursor:pointer}th.sortable:hover{color:var(--fg)}
 th.f,td.f{width:34px;text-align:center;padding:0}
 td{padding:7px 10px;border-bottom:1px solid #1a1d25;vertical-align:middle}
 tr:hover td{background:#11131a}
-tr.running td{background:#0f1c18}
 tr.other .name{opacity:.55}
-.name{font-weight:600;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.name{font-weight:600;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+a.name:hover{color:var(--accent)}
+.ren{width:300px;font-weight:600}
 .sub{color:var(--dim);font-size:11px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 td.f svg{width:17px;height:17px;color:var(--fg)}
 td.f.off svg{color:#3a3f4d;opacity:.55}
@@ -56,12 +58,23 @@ td.f.off svg{color:#3a3f4d;opacity:.55}
 .when{color:var(--dim);font-size:11px;white-space:nowrap}
 td.act{text-align:right;white-space:nowrap}
 td.act>*{margin-left:6px}
-.log{color:var(--dim);font-size:11px}
 .newbar{display:none;gap:8px;align-items:center;padding:8px 16px;background:var(--bg-2);border-bottom:1px solid var(--line)}
 .newbar.on{display:flex}.newbar input{width:340px}
 .err{display:none;padding:7px 16px;background:#3a1c1c;color:#ffb0b0;border-bottom:1px solid #6a2a2a;cursor:pointer}
 .err.on{display:block}
 .empty{color:var(--dim);text-align:center;padding:50px}
+button.danger{background:#c0392b;border-color:#c0392b;color:#fff;font-weight:600}
+button.danger:disabled{opacity:.35;cursor:not-allowed}
+button.ghost.del:hover{color:#ff8a8a}
+.veil{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:50}
+.veil.on{display:flex}
+.dlg{width:460px;max-width:92vw;background:var(--bg-1);border:1px solid #6a2a2a;border-radius:8px;padding:18px;box-shadow:0 14px 40px #000c;display:flex;flex-direction:column;gap:10px}
+.dlg h3{margin:0;font-size:15px;display:flex;gap:8px;align-items:center;color:#ff9a9a}
+.dlg p{margin:0;color:#c4c8d4}
+.dlg code{background:var(--bg-0);border:1px solid var(--line);border-radius:4px;padding:1px 6px;user-select:all;word-break:break-all}
+.dlg .what{color:var(--dim);font-size:12px}
+.dlg input{width:100%}
+.dlg .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
 </style></head><body>
 <header>
   <h1><svg class="logo" viewBox="16 20 492 180" width="98" height="36" role="img" aria-label="phantasma"><g><path fill="#d90073" d="M72 72 Q73.41290322580645 75.65 72 77 Q70.58709677419355 75.65 72 72Z M72 148 Q73.41290322580645 144.35 72 143 Q70.58709677419355 144.35 72 148Z"/><path fill="#eb008b" d="M99 66 Q100.54838709677419 74.03 99 77 Q97.45161290322581 74.03 99 66Z M99 154 Q100.54838709677419 145.97 99 143 Q97.45161290322581 145.97 99 154Z"/><path fill="#f000a4" d="M126 59 Q127.70645161290322 72.14 126 77 Q124.29354838709678 72.14 126 59Z M126 161 Q127.70645161290322 147.86 126 143 Q124.29354838709678 147.86 126 161Z"/><path fill="#fa09be" d="M153 51 Q154.88709677419354 69.98 153 77 Q151.11290322580646 69.98 153 51Z M153 169 Q154.88709677419354 150.02 153 143 Q151.11290322580646 150.02 153 169Z"/><path fill="#e714d9" d="M180 43 Q182.06774193548387 67.82 180 77 Q177.93225806451613 67.82 180 43Z M180 177 Q182.06774193548387 152.18 180 143 Q177.93225806451613 152.18 180 177Z"/><path fill="#ce1ce8" d="M207 34 Q209.2709677419355 65.39 207 77 Q204.7290322580645 65.39 207 34Z M207 186 Q209.2709677419355 154.61 207 143 Q204.7290322580645 154.61 207 186Z"/><path fill="#b52cf2" d="M234 26 Q236.4516129032258 63.23 234 77 Q231.5483870967742 63.23 234 26Z M234 194 Q236.4516129032258 156.77 234 143 Q231.5483870967742 156.77 234 194Z"/><path fill="#a12afa" d="M261 15 Q263.7 60.26 261 77 Q258.3 60.26 261 15Z M261 205 Q263.7 159.74 261 143 Q258.3 159.74 261 205Z"/><path fill="#834cff" d="M288 22 Q290.541935483871 62.15 288 77 Q285.458064516129 62.15 288 22Z M288 198 Q290.541935483871 157.85 288 143 Q285.458064516129 157.85 288 198Z"/><path fill="#6265fb" d="M315 32 Q317.31612903225806 64.85 315 77 Q312.68387096774194 64.85 315 32Z M315 188 Q317.31612903225806 155.15 315 143 Q312.68387096774194 155.15 315 188Z"/><path fill="#4386f7" d="M342 43 Q344.06774193548387 67.82 342 77 Q339.93225806451613 67.82 342 43Z M342 177 Q344.06774193548387 152.18 342 143 Q339.93225806451613 152.18 342 177Z"/><path fill="#239ff4" d="M369 52 Q370.86451612903227 70.25 369 77 Q367.13548387096773 70.25 369 52Z M369 168 Q370.86451612903227 149.75 369 143 Q367.13548387096773 149.75 369 168Z"/><path fill="#00b8f1" d="M396 58 Q397.72903225806454 71.87 396 77 Q394.27096774193546 71.87 396 58Z M396 162 Q397.72903225806454 148.13 396 143 Q394.27096774193546 148.13 396 162Z"/><path fill="#00c6e9" d="M423 65 Q424.5709677419355 73.76 423 77 Q421.4290322580645 73.76 423 65Z M423 155 Q424.5709677419355 146.24 423 143 Q421.4290322580645 146.24 423 155Z"/><path fill="#00cce9" d="M450 71 Q451.43548387096774 75.38 450 77 Q448.56451612903226 75.38 450 71Z M450 149 Q451.43548387096774 144.62 450 143 Q448.56451612903226 144.62 450 149Z"/></g><g fill="#ffffff"><path d="M136 0H358V561H681C1000 561 1207 740 1207 1026C1207 1311 1007 1490 688 1490H136ZM358 753V1297H677C869 1297 988 1194 988 1026C988 858 869 753 677 753Z" transform="translate(19.4443 124) scale(0.018792 -0.018792)"/><path d="M136 0H358V665H1099V0H1321V1490H1099V859H358V1490H136Z" transform="translate(72.5245 124) scale(0.018792 -0.018792)"/><path d="M16 0H252L388 387H989L1121 0H1362L825 1490H557ZM455 576 548 840C589 963 632 1094 692 1287C751 1094 793 963 834 840L924 576Z" transform="translate(130.0020 124) scale(0.018792 -0.018792)"/><path d="M136 0H358V806C358 872 357 1001 350 1176C449 1006 530 871 572 805L1081 0H1329V1490H1106V603C1106 549 1108 422 1112 314C1052 420 986 533 951 589L382 1490H136Z" transform="translate(185.9950 124) scale(0.018792 -0.018792)"/><path d="M48 1295H523V0H746V1295H1219V1490H48Z" transform="translate(243.0215 124) scale(0.018792 -0.018792)"/><path d="M16 0H252L388 387H989L1121 0H1362L825 1490H557ZM455 576 548 840C589 963 632 1094 692 1287C751 1094 793 963 834 840L924 576Z" transform="translate(298.5822 124) scale(0.018792 -0.018792)"/><path d="M652 -24C990 -24 1209 152 1209 420C1209 633 1071 762 772 833L611 871C406 920 326 982 326 1090C326 1225 453 1320 633 1320C821 1320 943 1215 954 1044H1169C1160 1335 957 1514 636 1514C316 1514 105 1341 105 1079C105 873 237 748 538 677L701 638C908 589 987 523 987 408C987 263 854 170 652 170C429 170 298 286 297 483H75C75 168 295 -24 652 -24Z" transform="translate(355.7215 124) scale(0.018792 -0.018792)"/><path d="M136 0H355V812C355 913 351 1055 348 1190C402 1036 452 894 483 812L800 0H982L1296 812C1328 897 1379 1049 1434 1211C1431 1070 1427 918 1427 812V0H1645V1490H1331L1002 617C976 541 927 400 893 297C859 400 810 541 783 617L449 1490H136Z" transform="translate(408.8393 124) scale(0.018792 -0.018792)"/><path d="M16 0H252L388 387H989L1121 0H1362L825 1490H557ZM455 576 548 840C589 963 632 1094 692 1287C751 1094 793 963 834 840L924 576Z" transform="translate(472.4054 124) scale(0.018792 -0.018792)"/></g></svg><span>projects</span></h1>
@@ -76,6 +89,14 @@ td.act>*{margin-left:6px}
   <div class="listwrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
 </div>
 <datalist id="tagList"></datalist>
+<div class="veil" id="veil"><form class="dlg" id="dlg" autocomplete="off">
+  <h3 id="dlgTitle"></h3>
+  <p>This permanently deletes the project folder <b id="dlgPath"></b> and everything in it: the song, stems, footage, generated media, renders and the project file. It can't be undone.</p>
+  <div class="what" id="dlgWhat"></div>
+  <p>To confirm, type the project name: <code id="dlgName"></code></p>
+  <input id="dlgInput" placeholder="project name" spellcheck="false">
+  <div class="btns"><button type="button" class="sm" id="dlgCancel">Cancel</button><button type="submit" class="danger sm" id="dlgGo" disabled></button></div>
+</form></div>
 <script>
 // feature columns: key, lucide icon, label
 const FEATURES = [
@@ -88,7 +109,6 @@ const FEATURES = [
 ];
 const VIEWS = [
   ['all', 'folder', 'All projects', () => true],
-  ['running', 'play', 'Editor running', (p) => !!p.editor],
   ['lyrics-only', 'pen-line', 'Lyrics only', (p) => p.stages.lyrics && !p.stages.music],
   ['song-only', 'music', 'Song, no video yet', (p) => p.stages.music && !p.stages.video && !p.stages.render],
   ['in-edit', 'clapperboard', 'In the editor', (p) => p.stages.video && !p.stages.render],
@@ -98,9 +118,9 @@ const VIEWS = [
 const PRESET = ['draft', 'in progress', 'produced', 'published', 'idea', 'archived'];
 const COLORS = { draft: '#d6a23a', 'in progress': '#5b8cff', produced: '#3ddc97', published: '#2fb4c4', idea: '#b07bff', archived: '#6c7280' };
 const hue = (t) => COLORS[t] ?? `hsl(${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
-const ICONS = [...new Set([...FEATURES.map((f) => f[1]), ...VIEWS.map((v) => v[1]), 'search', 'folder-plus', 'tag', 'x', 'play', 'square', 'external-link', 'loader', 'eye', 'eye-off', 'filter-x'])];
+const ICONS = [...new Set([...FEATURES.map((f) => f[1]), ...VIEWS.map((v) => v[1]), 'search', 'folder-plus', 'tag', 'x', 'pencil', 'eye', 'eye-off', 'filter-x', 'trash-2', 'triangle-alert'])];
 const $ = (id) => document.getElementById(id);
-let icons = {}, data = { root: '', projects: [] }, busy = false;
+let icons = {}, data = { root: '', projects: [] }, busy = false, renaming = null;
 const S = { view: 'all', feat: {}, tags: new Set(), other: false, sort: 'modified', dir: -1 }; // feat: key -> 1 (has) | -1 (lacks)
 
 const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${icons[n] ?? ''}</svg>`;
@@ -128,6 +148,7 @@ function kind(st) {
 async function load() {
   if (busy) return;
   try { data = await api('projects'); } catch { return; }
+  if (busy) return; // a field got focus meanwhile
   $('root').textContent = data.root;
   render();
 }
@@ -177,19 +198,19 @@ function render() {
 }
 
 function row(p) {
-  const st = p.stages, ed = p.editor;
+  const st = p.stages;
   const bits = [p.audio, dur(p.duration), p.clips && p.clips + (p.clips === 1 ? ' clip' : ' clips'), p.shots && p.shots + (p.shots === 1 ? ' shot' : ' shots'), p.renders && p.renders + (p.renders === 1 ? ' render' : ' renders')].filter(Boolean).join(' · ');
   const feats = FEATURES.map(([k, i, l]) => `<td class="f ${st[k] ? '' : 'off'}" title="${l}${st[k] ? '' : ' — not yet'}">${ic(i)}</td>`).join('');
   const tags = p.tags.map((t) => `<span class="tag" style="color:${hue(t)}" data-ftag="${esc(t)}" title="Filter by ${esc(t)}">${esc(t)}<b data-rm="${esc(t)}" title="Remove tag">${ic('x')}</b></span>`).join('');
-  let act;
-  if (ed && ed.ready) act = `<a href="${url(p.name)}" target="_blank" rel="noopener"><button class="primary sm">${ic('external-link')}Open</button></a><button class="stop sm" data-stop>${ic('square')}Stop</button>`;
-  else if (ed) act = `<span class="log">${esc(ed.log.at(-1) ?? 'starting…')}</span><button class="stop sm" data-stop>Cancel</button>`;
-  else act = `<button class="primary sm" data-open>${ic('play')}${p.hasProject ? 'Open' : 'Start'}</button>`;
-  return `<tr class="${ed ? 'running' : ''} ${p.other ? 'other' : ''}" data-n="${esc(p.name)}">
-    <td><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub" title="${esc(bits)}">${esc(bits) || '&nbsp;'}</div></td>
+  const name = renaming === p.name
+    ? `<input class="ren" value="${esc(p.name)}" data-ren autocomplete="off" title="Enter to rename the folder, Esc to cancel">`
+    : `<a class="name" href="${url(p.name)}" title="Open ${esc(p.name)}">${esc(p.name)}</a>`;
+  return `<tr class="${p.other ? 'other' : ''}" data-n="${esc(p.name)}">
+    <td>${name}<div class="sub" title="${esc(bits)}">${esc(bits) || '&nbsp;'}</div></td>
     ${feats}<td class="kind">${kind(st)}</td>
     <td><div class="tags">${tags}<input class="add" list="tagList" placeholder="+ tag" data-add></div></td>
-    <td class="when">${ago(p.modified)}</td><td class="act">${act}</td></tr>`;
+    <td class="when">${ago(p.modified)}</td>
+    <td class="act"><button class="ghost sm" data-rename title="Rename the project folder">${ic('pencil')}</button><button class="ghost sm del" data-delete title="Delete the project folder…">${ic('trash-2')}</button><a href="${url(p.name)}"><button class="primary sm">${p.hasProject ? 'Open' : 'Start'}</button></a></td></tr>`;
 }
 
 const url = (n) => '/p/' + encodeURIComponent(n) + '/';
@@ -197,7 +218,7 @@ const nameOf = (el) => el.closest('tr').dataset.n;
 async function setTags(name, fn) {
   const p = data.projects.find((x) => x.name === name);
   p.tags = fn(p.tags); render();
-  await api('tags', { name, tags: p.tags });
+  await api('projects/tags', { name, tags: p.tags });
 }
 const toggle = (set, v) => (set.has(v) ? set.delete(v) : set.add(v));
 
@@ -222,20 +243,64 @@ $('rows').addEventListener('click', async (e) => {
   if (rm) return setTags(nameOf(rm), (tags) => tags.filter((x) => x !== rm.dataset.rm));
   const ft = e.target.closest('[data-ftag]');
   if (ft) { S.tags.add(ft.dataset.ftag); return render(); }
-  const stop = e.target.closest('[data-stop]');
-  if (stop) { await api('stop', { name: nameOf(stop) }); return load(); }
-  const open = e.target.closest('[data-open]');
-  if (open) window.open(url(nameOf(open)), '_blank'); // the project page starts its editor on demand
+  const del = e.target.closest('[data-delete]');
+  if (del) return askDelete(nameOf(del));
+  const ren = e.target.closest('[data-rename]');
+  if (ren) { renaming = nameOf(ren); render(); const i = document.querySelector('[data-ren]'); i?.focus(); i?.select(); }
 });
+async function rename(input, commit) {
+  const from = renaming;
+  renaming = null;
+  const to = input.value.trim();
+  if (commit && to && to !== from) {
+    try { await api('projects/rename', { name: from, to }); $('err').classList.remove('on'); } catch (err) { fail(err.message); }
+  }
+  busy = false;
+  await load();
+  render();
+}
 $('rows').addEventListener('keydown', (e) => {
+  if (e.target.dataset.ren !== undefined && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); return rename(e.target, e.key === 'Enter'); }
   if (e.key === 'Enter' && e.target.dataset.add !== undefined) {
     const v = e.target.value.trim().toLowerCase();
     if (v) setTags(nameOf(e.target), (tags) => (tags.includes(v) ? tags : [...tags, v]));
   }
 });
 $('rows').addEventListener('focusin', () => (busy = true));
-$('rows').addEventListener('focusout', () => (busy = false));
+$('rows').addEventListener('focusout', (e) => { busy = false; if (e.target.dataset.ren !== undefined && renaming) rename(e.target, false); });
 $('q').addEventListener('input', render);
+
+// delete: the project's name has to be typed out
+let deleting = null;
+function askDelete(name) {
+  const p = data.projects.find((x) => x.name === name);
+  deleting = name;
+  busy = true; // no list refresh under the dialog
+  $('dlgTitle').innerHTML = ic('triangle-alert') + 'Delete project?';
+  $('dlgPath').textContent = data.root.replace(/[\\/]+$/, '') + '/' + name;
+  $('dlgName').textContent = name;
+  $('dlgWhat').textContent = p ? [p.audio, dur(p.duration), p.clips && p.clips + ' clips', p.renders && p.renders + ' renders'].filter(Boolean).join(' · ') : '';
+  $('dlgInput').value = '';
+  $('dlgGo').textContent = 'Delete forever';
+  $('dlgGo').disabled = true;
+  $('veil').classList.add('on');
+  $('dlgInput').focus();
+}
+function closeDelete() { deleting = null; busy = false; $('veil').classList.remove('on'); }
+$('dlgInput').addEventListener('input', () => ($('dlgGo').disabled = $('dlgInput').value !== deleting));
+$('dlgCancel').onclick = closeDelete;
+$('veil').addEventListener('mousedown', (e) => { if (e.target === $('veil')) closeDelete(); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && deleting) closeDelete(); });
+$('dlg').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = deleting;
+  if (!name || $('dlgInput').value !== name) return;
+  $('dlgGo').disabled = true; $('dlgGo').textContent = 'Deleting…';
+  try { await api('projects/delete', { name, confirm: $('dlgInput').value }); $('err').classList.remove('on'); }
+  catch (err) { fail(err.message); }
+  closeDelete();
+  await load();
+});
 const fail = (m) => { $('err').textContent = String(m); $('err').classList.add('on'); };
 $('err').onclick = () => $('err').classList.remove('on');
 $('new').onclick = () => {
@@ -250,13 +315,8 @@ $('newbar').addEventListener('submit', async (e) => {
   const name = $('newname').value.trim();
   if (!name) return;
   try {
-    const made = (await api('new', { name })).name; // the server may have cleaned up the name
-    $('newcancel').onclick();
-    $('err').classList.remove('on');
-    S.view = 'all'; S.feat = {}; S.tags.clear();
-    $('q').value = '';
-    await load();
-    window.open(url(made), '_blank');
+    const made = (await api('projects/new', { name })).name; // the server may have cleaned up the name
+    location.href = url(made);
   } catch (err) { fail(err.message); }
 });
 (async () => {

@@ -2,8 +2,8 @@
 
 [Documentation](README.md) · [Edit](edit.md)
 
-Video and composition clips can change speed over time. The settings are in the **Media** section of a video clip or the
-**Composition** section of a composition clip.
+Video and composition clips can change speed over time. The settings are in the **Time remap** section of the inspector (loop and hold are there too); speed and in-point are in
+the **Media** section of a video clip or the **Composition** section of a composition clip.
 
 ## Constant speed
 

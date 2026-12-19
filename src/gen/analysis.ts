@@ -209,7 +209,7 @@ let polling = 0;
 export function analysisReady(): AnalysisReady | null {
   if (!ready) {
     ready = { face: false, faceVenv: false, flow: false, seg: false, ufm: false };
-    fetch('/api/morph/ready').then((r) => r.json()).then((j) => { ready = j; bump(); }).catch(() => {});
+    fetch('api/morph/ready').then((r) => r.json()).then((j) => { ready = j; bump(); }).catch(() => {});
   }
   return ready;
 }
@@ -228,7 +228,7 @@ function poll() {
   if (polling) return;
   polling = window.setInterval(async () => {
     try {
-      const j: AnalysisJob = await (await fetch('/api/morph/analyze')).json();
+      const j: AnalysisJob = await (await fetch('api/morph/analyze')).json();
       job = j;
       if (!j.running) { clearInterval(polling); polling = 0; forget(j); }
     } catch { /* server restarting */ }
@@ -238,7 +238,7 @@ function poll() {
 
 /** analyse faces / depth / face parts of these pictures and / or the flow of these pairs (cached results are skipped unless force) */
 export async function runAnalysis(req: { faces?: string[]; flows?: [string, string][]; layerFlows?: LayerFlowReq[]; guides?: FlowGuide[]; engine?: FlowEngine; keys?: KeyFile[]; depth?: string[]; parse?: string[]; force?: boolean }): Promise<string | null> {
-  const r = await fetch('/api/morph/analyze', { method: 'POST', body: JSON.stringify(req) });
+  const r = await fetch('api/morph/analyze', { method: 'POST', body: JSON.stringify(req) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) return j.error ?? 'failed';
   window.dispatchEvent(new Event('mv-jobs-kick')); // the Jobs panel looks now
@@ -258,7 +258,7 @@ export async function analysisDone(): Promise<boolean> {
 
 /** one request to analyze/segworker.py (kept running by the server, models stay loaded); throws its error */
 export async function segRequest(body: Record<string, unknown>): Promise<any> {
-  const r = await fetch('/api/morph/seg', { method: 'POST', body: JSON.stringify(body) });
+  const r = await fetch('api/morph/seg', { method: 'POST', body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok || j.error) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j;
@@ -266,5 +266,5 @@ export async function segRequest(body: Record<string, unknown>): Promise<any> {
 
 /** pick up an analysis that is already running (editor reopened) */
 export function watchAnalysis() {
-  fetch('/api/morph/analyze').then((r) => r.json()).then((j: AnalysisJob) => { job = j; if (j.running) poll(); bump(); }).catch(() => {});
+  fetch('api/morph/analyze').then((r) => r.json()).then((j: AnalysisJob) => { job = j; if (j.running) poll(); bump(); }).catch(() => {});
 }

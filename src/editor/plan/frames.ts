@@ -1,7 +1,7 @@
 // Frames in the editor: how far each overflowing frame is scrolled (a view setting, not part of the project), and the
 // moves in and out of them. A card's x / y are board units as if nothing were scrolled; it is drawn that much less by
 // the scroll of every frame around it.
-import { bbox, boardCards, frameMap, framesAround, GRID, holderMap, holdersOf, outermost, parentMap, setFrame, shiftCards, snapTo, withMembers } from '../../core/plan';
+import { bbox, boardCards, fitBlock, frameMap, framesAround, GRID, holderMap, holdersOf, outermost, parentMap, setFrame, shiftCards, snapTo, withMembers } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { store } from '../store';
 
@@ -54,6 +54,7 @@ export function intoFrame(cards: BoardItem[], ids: string[], frame: string | und
   const go = ids.filter((id) => !around.has(id));
   shiftCards(cards, go, s.x, s.y);
   setFrame(cards, go, frame);
+  fitBlock(cards, frame); // a block grows to hold what goes in
 }
 
 /** take cards off a board. What a removed group or frame held, and is not removed with it, stays where it is seen, in

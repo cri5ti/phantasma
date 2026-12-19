@@ -92,7 +92,7 @@ export async function uploadKeyMattes(list: { src: string; key: PicKey }[]): Pro
   const out: KeyFile[] = [];
   for (const { src, key } of list) {
     const name = `key.${assetKey(src)}.${key.matteId}.png`;
-    const r = await fetch(`/api/morph/tmp?file=${encodeURIComponent(name)}`, { method: 'PUT', body: await keyMattePng(src, key) });
+    const r = await fetch(`api/morph/tmp?file=${encodeURIComponent(name)}`, { method: 'PUT', body: await keyMattePng(src, key) });
     if (!r.ok) throw new Error(await r.text());
     out.push({ src, file: (await r.json()).path, id: key.matteId });
   }

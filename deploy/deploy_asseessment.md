@@ -17,8 +17,8 @@ This is an assessment only: nothing was ported, deployed or benchmarked.
 
 - The "server" is middleware inside the Vite **dev** server ([vite.config.ts](../vite.config.ts) plus
   [server/](../server/), roughly 3,500 lines).
-- One process serves one project folder (also used as Vite's public directory). The
-  [project manager](../scripts/manage.mjs) starts one editor per project.
+- One process serves every project folder under a root ([server/app.ts](../server/app.ts)); each project's editor,
+  API and files are under `/p/<folder>/`.
 - It reads and writes the folder directly and spawns Node (render, media scan), ffmpeg / ffprobe and Python workers.
 - Python lives in several virtual environments (`.venv-face`, `.venv-flow`, `.venv-mflux`, `.venv-seg`, `.venv-ufm`),
   about 5.6 GB together on this machine.

@@ -36,7 +36,7 @@ export function useClickOutside(open: boolean, close: () => void) {
 /** Skeleton rigs in <project>/rigs (*.rig.json) */
 function useRigs(pick: (id: string) => void): PickGroup {
   const [files, setFiles] = useState<string[] | null>(null);
-  useEffect(() => { fetch('/api/rigs').then((r) => r.json()).then((j) => setFiles(j.files ?? [])).catch(() => setFiles([])); }, []);
+  useEffect(() => { fetch('api/rigs').then((r) => r.json()).then((j) => setFiles(j.files ?? [])).catch(() => setFiles([])); }, []);
   return {
     title: 'Skeletons', hint: 'cut-out characters: rig JSON files in the project\'s rigs/ folder (sprite parts on a bone hierarchy) — they reload on save',
     empty: files ? 'no rigs/*.rig.json' : '…',

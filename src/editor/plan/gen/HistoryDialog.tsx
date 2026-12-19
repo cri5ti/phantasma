@@ -42,7 +42,7 @@ export const JobsHistory: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     let alive = true;
     const failed = (e: Error) => { if (alive) setErr(e.message); };
     fetchHistory().then((l) => { if (alive) { setGens(l); setErr(''); } }, failed);
-    fetch('/api/jobs/history').then((r) => r.json()).then((j) => { if (alive) setOthers(j.jobs ?? []); }, failed);
+    fetch('api/jobs/history').then((r) => r.json()).then((j) => { if (alive) setOthers(j.jobs ?? []); }, failed);
     return () => { alive = false; };
   }, [changed]);
 

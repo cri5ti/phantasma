@@ -1,10 +1,12 @@
-// Top bar: project name · the stages (centred) · view menu | undo, redo, history | AI log | jobs | shortcuts | properties.
+// Top bar: project switcher · import (+) and the stages (centred) · view menu | undo, redo, history | AI log | jobs | shortcuts | properties | full screen.
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { closeAiLog, toggleAiLog, useAiLogOpen } from './AiLog';
 import { toggleHistory } from './history/HistoryPanel';
+import { ImportButton } from './ImportPanel';
 import { JobsButton } from './JobsPanel';
 import { LoadBar } from './LoadBar';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { lx } from './lyrics/state';
 import { pl, usePlan } from './plan/state';
 import { CACHE_AB, setCacheEnabled, setCacheSecs } from './previewCache';
@@ -41,6 +43,7 @@ const Stages: React.FC = () => {
   const mode = useStore((s) => s.mode);
   return (
     <nav className="stages">
+      <ImportButton />
       {STAGES.map((s) => (
         <button key={s.mode} className={`stage-tab s-${s.mode} ${mode === s.mode ? 'on' : ''}`} onClick={() => (s.mode === 'render' ? openRender() : store.set({ mode: s.mode }))} title={s.tip}>
           {s.icon}<span>{s.label}</span>
@@ -129,8 +132,27 @@ const PropsToggle: React.FC = () => {
   );
 };
 
+/** the whole app in full screen (the browser's own, so Esc also leaves it) */
+const FullscreenToggle: React.FC = () => {
+  const [full, setFull] = useState(() => document.fullscreenElement === document.documentElement);
+  useEffect(() => {
+    const h = () => setFull(document.fullscreenElement === document.documentElement);
+    document.addEventListener('fullscreenchange', h);
+    return () => document.removeEventListener('fullscreenchange', h);
+  }, []);
+  const toggle = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => { /* refused by the browser */ });
+  };
+  const label = full ? 'exit full screen' : 'full screen';
+  return (
+    <button className={`tb-ico ${full ? 'on' : ''}`} onClick={toggle} title={label} aria-label={label}>
+      {full ? <L.Minimize /> : <L.Maximize />}
+    </button>
+  );
+};
+
 export const TopBar: React.FC = () => {
-  const name = useStore((s) => s.project.name);
   const saveState = useStore((s) => s.saveState);
   const canUndo = useStore((s) => s.canUndo);
   const canRedo = useStore((s) => s.canRedo);
@@ -138,8 +160,8 @@ export const TopBar: React.FC = () => {
   return (
     <div className="topbar">
       <div className="tb-left">
-        <img className="logo" src="./phantasma-logo.svg#svgView(viewBox(16,20,492,180))" width={93} height={34} alt="phantasma" />
-        <span className="pname" onClick={() => store.set({ sel: {}, mode: 'edit' })} title="project settings">{name}</span>
+        <img className="logo" src="/phantasma-logo.svg#svgView(viewBox(16,20,492,180))" width={93} height={34} alt="phantasma" />
+        <ProjectSwitcher />
         <span className={`save ${saveState}`}>{saveState}</span>
         <LoadBar />
       </div>
@@ -158,6 +180,7 @@ export const TopBar: React.FC = () => {
         <span className="tb-sep" />
         <button className="tb-ico" onClick={toggleShortcuts} title="keyboard shortcuts of this page (?)" aria-label="keyboard shortcuts"><L.Keyboard /></button>
         <PropsToggle />
+        <FullscreenToggle />
       </div>
     </div>
   );

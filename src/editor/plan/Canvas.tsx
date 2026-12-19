@@ -17,7 +17,7 @@ import { uid } from '../../core/project';
 import { cardLabel, edges } from '../../core/lyricBoard';
 import { placeCards } from '../../core/place';
 import {
-  asShown, baseTextSize, bbox, boardCards, boardExists, cardImages, boardsOf, cardsAsText, cardTags, CLIP_MIME, commonFrame, enclosingFrame, packFromHtml, estH, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, frameMap, GRID, GROUP_LAYOUTS, GROUP_W, holderMap, holdersOf, IMAGE_EXT, imageUrl, isBox, isVideoSrc, inlineTags, layoutGroups, MAIN, outermost, packCards, pageOwners, pictureOnly, parentMap, parsePack, plainText, reading, refCards, refNumbers, refTarget, setFrame, shiftCards, showsText, snapTo, stepTextSize, TEXT_MAX, TEXT_MIN, textSizeOf, unpackCards, wOf, withImages, withMembers,
+  asShown, baseTextSize, bbox, boardCards, boardExists, cardFiles, cardImages, boardsOf, cardsAsText, cardTags, CLIP_MIME, commonFrame, enclosingFrame, fitBlock, packFromHtml, estH, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, frameMap, GRID, GROUP_LAYOUTS, GROUP_W, holderMap, holdersOf, IMAGE_EXT, imageUrl, isAudioSrc, isBox, isVideoSrc, inlineTags, layoutGroups, MAIN, outermost, packCards, pageOwners, pictureOnly, parentMap, parsePack, plainText, reading, refCards, refNumbers, refTarget, setFrame, shiftCards, showsText, snapTo, stepTextSize, TEXT_MAX, TEXT_MIN, textSizeOf, unpackCards, wOf, withImages, withMembers, sectionOfRef, TIMELINE, SECTIONS_MIME, isBlock, blockName, sectionColor,
 } from '../../core/plan';
 import { generatedFiles, isRejected, takeOf } from '../../core/gen';
 import { mediaRef } from '../../core/storyboard';
@@ -30,18 +30,23 @@ import { useLLM } from '../usePersist';
 import { fmtTime, store, useStore } from '../store';
 import { boardView, saveViewSoon } from '../viewState';
 import { attachCard, markCardVersion } from '../lyrics/actions';
+import { pasteDawBlocks } from '../daw/clipboard';
 import { lx } from '../lyrics/state';
 import { AI_PRESETS, AskPanel, CleanupMenu, isTextCard, type AiPreset } from './Bars';
 import { CardLabels, CardView, GroupView, labelsOf, naturalHeight, RefDot, showImage, type Edge } from './Card';
 import { ContextMenu, type MenuItem } from './Menu';
 import { openAI } from './AIPanel';
 import { Lightbox } from './Lightbox';
-import { pin } from './ai';
-import { copyImage, editBoard, GLOBAL_HINT, grabFrame, imageCards, isImageFile, makePages, setGlobal, pageFromSelection, sendCards, unmakePage, uploadImage, writeCards } from './actions';
+import { pin, pinsFor } from './ai';
+import { copyImage, editBoard, sectionBlocks, GLOBAL_HINT, grabFrame, imageCards, isImageFile, makePages, setGlobal, pageFromSelection, sendCards, unmakePage, uploadImage, writeCards } from './actions';
 import { carry, makeSpring, offerCanvas, springTarget } from './carry';
 import { FrameView } from './Frame';
+import { blockStates, makeMain, unmark, type Asset } from './blocks';
+import { copyVideoFrame } from '../videoFrame';
 import { drawer, intoFrame, scrollIn, seenBoard, showInFrames, takeOff } from './frames';
-import { pl, usePlan } from './state';
+import { canvasView, pl, usePlan } from './state';
+import { cropName, findGrid, loadImage as loadPic, saveCrop } from './imageOps';
+import { putPictures } from './tools';
 import { showJob } from './gen/Dialogs';
 import { takeBarWish } from './gen/state';
 import { dismissGen } from '../jobs';
@@ -59,7 +64,7 @@ const useSyncLx = <T,>(f: (s: ReturnType<typeof lx.get>) => T): T => useSyncExte
 
 const GAP = GRID;
 /** a card with nothing written in it: no words, no title, no picture */
-const isBlankCard = (b: BoardItem) => !plainText(b.text) && !b.title?.trim() && cardImages(b).length === 0 && !b.stock && !b.media;
+const isBlankCard = (b: BoardItem) => !plainText(b.text) && !b.title?.trim() && cardFiles(b).length === 0 && !b.stock && !b.media;
 type Rect = { x: number; y: number; w: number; h: number };
 /** a measured card: where it is, and the part of that which its frames let through (null: scrolled out of sight) */
 type Measured = Rect & { vis: Rect | null };
@@ -486,12 +491,22 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     return { x: (cx - r.left - v.x) / v.z, y: (cy - r.top - v.y) / v.z };
   };
   const centre = () => { const r = ref.current!.getBoundingClientRect(); return toCanvas(r.left + r.width / 2 - 105, r.top + 40); };
+  // what the timeline's "go to the nearest reference" measures from
+  useEffect(() => {
+    const f = () => { const r = ref.current?.getBoundingClientRect(); return r ? { board: boardId, ...toCanvas(r.left + r.width / 2, r.top + r.height / 2) } : { board: boardId, x: 0, y: 0 }; };
+    canvasView.centre = f;
+    return () => { if (canvasView.centre === f) canvasView.centre = null; };
+  }, [boardId]);
   const place = (p: { x: number; y: number }) => (snapOn ? { x: snapTo(p.x), y: snapTo(p.y) } : { x: Math.round(p.x), y: Math.round(p.y) });
   /** new cards inherit the tags being filtered on, so they stay visible */
   const baseTags = () => [...fTags];
 
   /** new cards that just took text from outside: once drawn, one taller than half a screen gets that height and scrolls */
   const tallNew = useRef(new Set<string>());
+  /** blocks that grew for new cards: the size they had before, to fit them again once the cards have their real height */
+  const refit = useRef(new Map<string, { w?: number; h?: number; key: string }>());
+  /** the caps of this pass are not drawn yet: fit the blocks on the next one */
+  const capping = useRef(false);
   /** the height joins the edit that brought the text: one undo for both */
   const tallKey = (id: string) => (tallNew.current.has(id) ? `tall-${id}` : undefined);
 
@@ -500,7 +515,16 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     const where = new Map<string, string>();
     const inner = holderMap(items);
     for (const c of items) { const f = inner.has(c.id) ? undefined : into ?? frameAt({ x: c.x + 4, y: c.y + 4 }); if (f) where.set(c.id, f); }
-    edit((d) => { d.board.push(...items); for (const [id, f] of where) intoFrame(d.board, [id], f); }, merge);
+    // a block grows to hold what goes in by the cards' estimated heights; a new text card is then drawn and may be cropped
+    // to scroll (see tallNew), so the block is fitted again to the heights they really end up with (see `refit`)
+    const key = merge ?? `put-${items[0]?.id}`;
+    if (items.some((c) => tallNew.current.has(c.id))) {
+      for (const id of new Set(where.values())) {
+        const f = board.find((c) => c.id === id);
+        if (f && isBlock(f)) refit.current.set(id, { w: f.w, h: f.h, key });
+      }
+    }
+    edit((d) => { d.board.push(...items); for (const [id, f] of where) intoFrame(d.board, [id], f); }, key);
   };
 
   const add = (b: Partial<BoardItem>, startEditing = false, at?: { x: number; y: number }, into?: string) => {
@@ -714,7 +738,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       return { side, grp, frm };
     };
     // picture-only cards dropped on another card join it as thumbnails
-    const imgOnly = items.length > 0 && items.every((x) => !['group', 'frame', 'ref', 'stock', 'media'].includes(x.kind) && cardImages(x).length > 0 && !plainText(x.text) && !x.title && !x.page);
+    const imgOnly = items.length > 0 && items.every((x) => !['group', 'frame', 'ref', 'stock', 'media'].includes(x.kind) && cardImages(x).length > 0 && !cardFiles(x).some(isAudioSrc) && !plainText(x.text) && !x.title && !x.page);
     const mergeTarget = (ev: MouseEvent): HTMLElement | null => {
       if (!imgOnly) return null;
       for (const el of document.elementsFromPoint(ev.clientX, ev.clientY)) {
@@ -824,9 +848,27 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       if (b && !b.h && showsText(b)) {
         const half = snapTo(window.innerHeight / 2);
         const { h } = fitH(id, wOf(b), half, half);
-        if (h) editItem(id, (x) => { x.h = h; }, tallKey(id));
+        if (h) { editItem(id, (x) => { x.h = h; }, tallKey(id)); capping.current = true; }
       }
       tallNew.current.delete(id);
+    }
+  }, [board, editing]);
+
+  // blocks that grew for new text cards: fitted again to what the cards measure now they are drawn (and cropped)
+  useLayoutEffect(() => {
+    if (!refit.current.size || tallNew.current.size) return;
+    if (capping.current) { capping.current = false; return; }
+    const todo = [...refit.current];
+    refit.current.clear();
+    const hs = heights(), ws = widths();
+    for (const [frame, r] of todo) {
+      edit((d) => {
+        const f = d.board.find((c) => c.id === frame);
+        if (!f) return;
+        if (r.w === undefined) delete f.w; else f.w = r.w;
+        if (r.h === undefined) delete f.h; else f.h = r.h;
+        fitBlock(d.board, frame, hs, ws);
+      }, r.key);
     }
   }, [board, editing]);
 
@@ -991,6 +1033,21 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     paste: (e) => {
       const dt = e.clipboardData;
       if (!dt) return;
+      const audio = pasteDawBlocks(dt);
+      if (audio) {
+        e.preventDefault();
+        const host = imageHost();
+        const at = host ? undefined : pastePoint();
+        flash('Saving audio…');
+        void audio.then((text) => {
+          if (host) {
+            if (!boardCards(store.state.project, boardId).some((c) => c.id === host.id)) { flash('The card was removed. Paste again to use the audio.'); return; }
+            editItem(host.id, (c) => { c.text = [c.text?.trimEnd(), text].filter(Boolean).join('\n'); });
+          } else add({ text }, false, at);
+          flash('Pasted audio - Ctrl+Z to undo');
+        }).catch((err) => flash(`audio not saved: ${err instanceof Error ? err.message : err}`));
+        return;
+      }
       const pack = parsePack(dt.getData(CLIP_MIME)) ?? packFromHtml(dt.getData('text/html'));
       const imgs = [...dt.files].filter((f) => isImageFile(f));
       if (pack) {
@@ -1228,6 +1285,17 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       else void imageCards(fs, place(at), baseTags()).then(pasteCards, (err) => flash(`image not saved: ${err?.message ?? err}`));
       return;
     }
+    // sections from the plan timeline: blocks (frames for that part of the song), one under the other
+    const secs = e.dataTransfer.getData(SECTIONS_MIME);
+    if (secs) {
+      e.preventDefault();
+      const fresh = sectionBlocks((JSON.parse(secs) as { ids: string[] }).ids, place(toCanvas(e.clientX - 105, e.clientY - 12)));
+      if (!fresh.length) return;
+      put(fresh);
+      setSelIds(fresh.map((r) => r.id));
+      flash(`Added ${fresh.length} block${fresh.length === 1 ? '' : 's'} - put cards in ${fresh.length === 1 ? 'it' : 'them'}; their pictures and clips can go on the timeline there - Ctrl+Z to undo`);
+      return;
+    }
     const cards = e.dataTransfer.getData('application/x-mv-plan-cards');
     if (cards) {
       const j = JSON.parse(cards) as { board: string; ids: string[] };
@@ -1372,7 +1440,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           return { x: r.x + s.x, y: r.y + s.y, w: r.w, h: r.h };
         };
         const taken = cards.filter((c) => holds.get(c.id) === frame).map((c) => {
-          const r = boxOf(c), label = c.kind === 'frame' && c.title ? GRID : 0; // a frame's label stands above it
+          const r = boxOf(c), label = c.kind === 'frame' && (c.title || isBlock(c)) ? GRID : 0; // a frame's label stands above it
           return { ...r, y: r.y - label, h: r.h + label };
         });
         const head = !frame && headCard ? m.get(headCard.id) : undefined;
@@ -1469,9 +1537,40 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const edgesNow = useMemo(() => edges(board), [board]);
 
   /** where a reference points: open that board and show the card */
-  const goToSource = (r: NonNullable<BoardItem['ref']>) => {
-    if (r.board !== boardId) pl.open(r.board);
-    pl.set({ focus: { id: r.id, n: Date.now() } });
+  const goToSource = (r: NonNullable<BoardItem['ref']>) => pl.goTo(r);
+  /** cut a picture made of several into one card per cell, next to its card */
+  const splitPicture = async (id: string, src: string, rows?: number, cols?: number) => {
+    const c = byId.get(id);
+    if (!c) return;
+    try {
+      flash('Splitting…');
+      const img = await loadPic(src);
+      const g = findGrid(img, { rows, cols });
+      if (g.boxes.length < 2) { flash('Only one picture found — try rows × cols'); return; }
+      if (g.boxes.length > 64) { flash(`${g.boxes.length} cells is too many — try rows × cols`); return; }
+      const paths = await Promise.all(g.boxes.map((b, i) => saveCrop(img, src, b, cropName(src, `r${Math.floor(i / g.cols) + 1}c${(i % g.cols) + 1}`))));
+      const made = putPictures(boardId, c, paths, g.boxes, g.cols, [], [], '', `Split a picture into ${paths.length} cards`);
+      setSelIds(made);
+      flash(`Split into ${g.rows}×${g.cols} cards${g.how === 'even' ? ' (cut evenly)' : ''} - Ctrl+Z to undo`);
+    } catch (e: any) { flash(`not split: ${e?.message ?? e}`); }
+  };
+  // ---- blocks: what of their cards' pictures / clips is on the editor timeline (blocks.ts) ----
+  const blocks = useMemo(() => blockStates(project, boardId, media), [project, boardId, media]);
+  const cardBlock = useMemo(() => { const m = new Map<string, string>(); for (const [id, st] of blocks) for (const c of st.cards.keys()) m.set(c, id); return m; }, [blocks]);
+  const mainOf = (id: string) => {
+    const bid = cardBlock.get(id), st = bid ? blocks.get(bid) : undefined, c = st?.cards.get(id);
+    if (!st?.sec || !c) return undefined;
+    const toggle = (a: Asset) => (c.on.has(a.src) ? unmark(boardId, st.block.id, a) : void makeMain(boardId, st.block.id, a).catch((e) => flash(`not put on the timeline: ${e?.message ?? e}`)));
+    return { assets: c.assets, on: c.on, color: sectionColor(st.sec), toggle };
+  };
+  const blockInfo = (f: BoardItem) => {
+    if (!isBlock(f)) return undefined;
+    const st = blocks.get(f.id), sec = st?.sec;
+    return {
+      name: blockName(project, f), color: sec ? sectionColor(sec) : '#888', span: sec ? { start: sec.start, end: sec.end } : undefined,
+      marked: st?.marked ?? 0, total: st?.total ?? 0,
+      onJump: sec ? () => pl.set({ timeline: true, tlFocus: { id: f.ref!.id, n: Date.now() } }) : undefined,
+    };
   };
   const renderCard = (b: BoardItem, inGroup: boolean) => {
     if (b.kind === 'ref') {
@@ -1484,7 +1583,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       const shown = asShown(b, t.card);
       return (
         <CardLabels.Provider key={b.id} value={labelsOf(boardCards(project, t.board))}>
-        <CardView b={shown} isRef judge={{ board: t.board, id: t.card.id }} media={shown.kind === 'media' ? media.find((x) => x.id === shown.media) : undefined}
+        <CardView b={shown} isRef main={mainOf(b.id)} judge={t.board === TIMELINE ? undefined : { board: t.board, id: t.card.id }} media={shown.kind === 'media' ? media.find((x) => x.id === shown.media) : undefined}
           selected={sel.has(b.id)} dim={false} editing={editing === b.id} allTags={allTags.map(([q]) => q)} inGroup={inGroup}
           onDown={(e) => onCardDown(e, b)} onEdit={(on) => setEditing(on ? b.id : null)}
           onPatch={(fn) => editBoard(t.board, (d) => { const x = d.board.find((q) => q.id === t.card.id); if (x) fn(x as BoardItem); })}
@@ -1515,14 +1614,16 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       onImage={setZoomImg}
       page={b.page && boardExists(project, b.page) ? { count: boardCards(project, b.page).length, open: () => pl.open(b.page!) } : undefined}
       judge={{ board: boardId, id: b.id }}
+      main={mainOf(b.id)}
     />
   );
   const membersOf = (h: BoardItem) => (h.members ?? []).map((id) => byId.get(id)).filter((c): c is BoardItem => !!c && held.get(c.id) === h.id);
   /** frames lie under the groups and loose cards beside them; each holds a level of its own */
   const renderLevel = (items: BoardItem[]): React.ReactNode => [
     ...items.filter((b) => b.kind === 'frame').map((f) => (
-      <FrameView key={f.id} b={f} selected={sel.has(f.id)} editing={editing === f.id} over={dropGroup === f.id}
-        onDown={(e) => onFrameDown(e, f)} onEdit={(on) => setEditing(on ? f.id : null)} onPatch={(fn) => editItem(f.id, fn)}
+      <FrameView key={f.id} b={f} selected={sel.has(f.id)} editing={editing === f.id} over={dropGroup === f.id} block={blockInfo(f)}
+        onDown={(e) => onFrameDown(e, f)} onEdit={(on) => setEditing(on ? f.id : null)}
+        onPatch={(fn) => (isBlock(f) ? editBoard(TIMELINE, (d) => { const x = d.board.find((q) => q.id === f.ref!.id); if (x) fn(x as BoardItem); }) : editItem(f.id, fn))}
         onResize={(e, edge) => onResize(e, f, edge)} onContext={(e, edge) => onFrameMenu(e, f, edge)}
         onAddAt={(e) => add({ kind: 'note', text: '' }, true, toCanvas(e.clientX - 105, e.clientY - 14), f.id)}
         onLayout={() => setTick((n) => n + 1)}>
@@ -1598,11 +1699,20 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       picture.push(
         ...(!isVideoSrc(src) ? [
           { label: 'Copy image', icon: <L.Copy />, title: 'the picture itself, at full size, to paste anywhere', run: () => void copyImage(src).then(() => flash('Copied the image'), (e) => flash(`image not copied: ${e?.message ?? e}`)) },
+          {
+            label: 'Split into cards', icon: <L.Grid2x2 />, title: 'a picture made of several (a reference grid, a contact sheet): one new card per picture in it, next to this card',
+            sub: [
+              { label: 'Find the grid', icon: <L.ScanSearch />, title: 'from the gutters between the pictures', run: () => void splitPicture(id, src) },
+              { input: 'rows × cols, e.g. 2x3', icon: <L.Grid3x3 />, onSubmit: (v: string) => { const m = /(\d+)\s*[x×*,\s]\s*(\d+)/i.exec(v); if (m) void splitPicture(id, src, Number(m[1]), Number(m[2])); else flash('write rows × cols, e.g. 2x3'); } },
+            ],
+          },
           { sep: true } as MenuItem,
         ] : []),
         ...(isVideoSrc(src) ? [
           { label: 'Grab this frame', icon: <L.Camera />, title: 'save the frame shown now (scrub the clip first) as a picture on this card', run: frame(false) },
           { label: 'Frame as new card', icon: <L.ImagePlus />, run: frame(true) },
+          { label: 'Copy first frame', icon: <L.ImageDown />, title: 'the first frame of the clip, at the file\'s full resolution, to paste anywhere', run: () => void copyVideoFrame(src, 'first').then(() => flash('Copied the first frame'), (e) => flash(`frame not copied: ${e?.message ?? e}`)) },
+          { label: 'Copy last frame', icon: <L.ImageDown />, title: 'the last frame of the clip, at the file\'s full resolution, to paste anywhere', run: () => void copyVideoFrame(src, 'last').then(() => flash('Copied the last frame'), (e) => flash(`frame not copied: ${e?.message ?? e}`)) },
           { sep: true } as MenuItem,
         ] : []),
         ...(list.length > 1 ? [
@@ -1655,7 +1765,11 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     if (one && !isBox(one) && one.kind !== 'media') out.push({ label: pictureOnly(one) ? 'Edit title' : 'Edit', icon: <L.Pencil />, hint: 'Enter', run: () => setEditing(one.id) });
     if (one?.kind === 'frame') {
       const mine = membersOf(one).map((c) => c.id);
-      out.push({ label: 'Label…', icon: <L.Pencil />, hint: 'F2', run: () => setEditing(one.id) });
+      if (isBlock(one)) {
+        const sec = blocks.get(one.id)?.sec;
+        out.push({ label: 'Rename the section…', icon: <L.Pencil />, hint: 'F2', disabled: !sec, run: () => setEditing(one.id) });
+        out.push({ label: 'Show on the plan timeline', icon: <L.LocateFixed />, disabled: !sec, run: () => pl.set({ timeline: true, tlFocus: { id: one.ref!.id, n: Date.now() } }) });
+      } else out.push({ label: 'Label…', icon: <L.Pencil />, hint: 'F2', run: () => setEditing(one.id) });
       out.push({ label: 'New card here', icon: <L.Plus />, run: () => add({ kind: 'note', text: '' }, true, ctx.at, one.id) });
       out.push({ label: 'Select what is in it', icon: <L.BoxSelect />, disabled: !mine.length, run: () => setSelIds(mine) });
       out.push({ label: 'Fit around the content', icon: <L.Shrink />, disabled: !mine.length, title: 'move the bounds to just around what is in the frame', run: () => {
@@ -1709,7 +1823,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     } else if (cards.length || frames.some((f) => f.members?.length)) out.push({ label: 'Generate…', icon: <L.Sparkles />, title: 'text, pictures or video from these cards (@card in the prompt)', run: () => setGen(true) });
     if (waiting || made) out.push({ label: 'Generation details…', icon: <L.FileText />, title: 'what was sent, what it cost', run: () => showJob((waiting?.job ?? made)!) });
     if (!waiting && cards.length && !cards.some((c) => c.ask)) out.push(...skillItems(boardId, cards, selIds, skills.list));
-    if (cards.length) out.push({ label: 'Pin to AI', icon: <L.Pin />, title: 'keep these cards in the AI panel\'s conversation: their text goes with every message, their pictures can be edited', run: () => { pin(...cards.map((c) => ({ k: 'card' as const, board: boardId, id: c.id }))); openAI(); } });
+    if (cards.length) out.push({ label: 'Pin to AI', icon: <L.Pin />, title: 'keep these cards in the AI panel\'s conversation: their text goes with every message, their pictures can be edited', run: () => { pin(...pinsFor(boardId, cards.map((c) => c.id))); openAI(); } });
     if (cards.length) out.push({ label: 'Group', icon: <L.SquareDashed />, hint: 'Ctrl+G', title: 'a border around the selected cards, laid out for you', run: makeGroup });
     if (selected.length) out.push({ label: 'Frame selection', icon: <L.Frame />, hint: 'Ctrl+F', title: 'a frame around the selection: the cards stay where they are, and move with the frame', run: frameSelection });
     if (groups.length) out.push({ label: 'Ungroup', icon: <L.Ungroup />, hint: 'Ctrl+Shift+G', title: 'remove the border; the cards stay where they are', run: ungroup });
@@ -1791,7 +1905,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   return (
     <div className={`board ${embedded ? 'embedded' : 'plan-canvas'}`} ref={wrap}>
       {slot ? createPortal(bar, slot) : bar}
-      {gen ? <GenerateBar boardId={boardId} placer={genPlacer} close={() => setGen(false)}><BriefBox /></GenerateBar> : null}
+      {gen ? <GenerateBar boardId={boardId} placer={genPlacer} close={() => setGen(false)} /> : null}
       {ask && selected.length ? <AskPanel count={selected.length} running={running} onAI={(p) => void runAI(p)} close={() => setAsk(false)} /> : null}
       {embedded && allTags.length ? (
         <VResize id="board.tags" def={56} min={26} max={400} scroll className="flat"><div className="tagbar">
@@ -1806,7 +1920,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           {media.map((m) => (
             <div key={m.id} className="thumb" draggable onDragStart={(e) => e.dataTransfer.setData('application/x-mv-media', m.id)} onDoubleClick={() => add({ kind: 'media', media: m.id, text: m.id })} title={`${m.src} — drag onto the board · right-click for options`}
               onContextMenu={(e) => { e.preventDefault(); store.set({ footMenu: { x: e.clientX, y: e.clientY, ref: mediaRef(m) } }); }}>
-              {m.thumb ? <img src={'/' + m.thumb.split('/').map(encodeURIComponent).join('/')} /> : null}
+              {m.thumb ? <img src={m.thumb.split('/').map(encodeURIComponent).join('/')} /> : null}
               <span>{m.id}</span>
             </div>
           ))}
@@ -1888,16 +2002,3 @@ const LinkDot: React.FC<{ at: { x: number; y: number }; on: boolean; hit: boolea
     onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onGo(); }}><title>{`linked to ${title} — click to go there`}</title></circle>
 );
 
-/** the director brief and look: what the video is about — sent along with every Generate / "AI" run on cards */
-const BriefBox: React.FC = () => {
-  const prompt = useStore((s) => s.project.storyboard?.brief.prompt ?? '');
-  const style = useStore((s) => s.project.storyboard?.brief.style ?? '');
-  const set = (k: 'prompt' | 'style') => (e: React.ChangeEvent<HTMLTextAreaElement>) => store.editSB((d) => { d.brief[k] = e.target.value; }, `brief.${k}`);
-  return (
-    <details className="brief-box">
-      <summary title="sent to the AI with every card generation">Director brief{prompt || style ? <span className="dim"> · {(prompt || style).slice(0, 60)}</span> : <span className="dim"> · not written yet</span>}</summary>
-      <textarea rows={3} value={prompt} onChange={set('prompt')} onKeyDown={(e) => e.stopPropagation()} placeholder="What's the video about? Story, characters, places, the feeling it should leave…" />
-      <textarea rows={2} value={style} onChange={set('style')} onKeyDown={(e) => e.stopPropagation()} placeholder="Look & style: golden hour, 16mm grain, teal/orange, slow motion, handheld…" />
-    </details>
-  );
-};

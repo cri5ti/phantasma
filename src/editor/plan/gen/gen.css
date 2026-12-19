@@ -96,6 +96,7 @@
 .gc-stage { font-size: 10.5px; text-align: center; padding: 0 6px; }
 .gc-bar { display: block; width: 80%; height: 3px; background: var(--bg-3); border-radius: 2px; overflow: hidden; }
 .gc-bar b { display: block; height: 100%; background: var(--accent-2); transition: width .5s; }
+.gc-bar.clock b { background: var(--fg-dim); }
 .gc-bar.unknown b { width: 30%; animation: gc-slide 1.2s ease-in-out infinite alternate; }
 @keyframes gc-slide { from { transform: translateX(0); } to { transform: translateX(233%); } }
 .gc-label { font-size: 10px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

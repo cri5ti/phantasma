@@ -2,13 +2,27 @@
 // their own places; moving the frame moves them, resizing it moves only its bounds, and what then lies outside is
 // reached with the frame's scrollbars. A frame is selected by a click on its edge (or label); only then is it dragged
 // and resized. Until then the space inside it is like the board's own.
+import * as L from 'lucide-react';
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { FRAME_H, FRAME_W } from '../../core/plan';
+import { fmt, FRAME_H, FRAME_W } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { Handles, type Edge } from './Card';
 import { scrolls } from './frames';
 
 const PAD = 10;
+
+/** a block: the section it stands for, what of it is on the editor timeline, and the jump to it on the plan timeline */
+export interface BlockInfo {
+  name: string;
+  color: string;
+  /** unset: the section is gone */
+  span?: { start: number; end: number };
+  /** assets on the timeline in the section / assets in the block */
+  marked: number;
+  total: number;
+  /** zoom the plan timeline to the section and loop it (again: back) */
+  onJump?: () => void;
+}
 const SIDES = ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'];
 /** the strips along the edges that select a frame (a selected one has resize handles there) */
 const EDGES = ['n', 's', 'w', 'e'];
@@ -31,7 +45,9 @@ export const FrameView: React.FC<{
   onAddAt: (e: React.MouseEvent) => void;
   /** what is inside moved (scrolled, or the scrollbars came or went) */
   onLayout: () => void;
-}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout }) => {
+  /** it is a block (its label is the section's; renaming it renames the section) */
+  block?: BlockInfo;
+}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block }) => {
   const w = b.w ?? FRAME_W, h = b.h ?? FRAME_H;
   const view = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -84,17 +100,31 @@ export const FrameView: React.FC<{
   return (
     <div
       data-id={b.id}
-      className={`bframe ${selected ? 'sel' : ''} ${over ? 'over' : ''}`}
-      style={{ left: b.x, top: b.y, width: w, height: h }}
+      className={`bframe ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
+      style={{ left: b.x, top: b.y, width: w, height: h, '--blk': block?.color } as React.CSSProperties}
       onMouseDown={(e) => { if (!own(e)) return; if (onScrollbar(e)) { e.stopPropagation(); return; } onDown(e); }}
       onContextMenu={(e) => { const t = e.target as HTMLElement; if (own(e)) onContext(e, false); else if (t.parentElement === e.currentTarget && t.classList.contains('bc-resize')) onContext(e, true); }}
       onDoubleClick={(e) => { if (!own(e)) return; e.stopPropagation(); if (!onScrollbar(e)) onAddAt(e); }}
     >
       {editing ? (
-        <input className="bf-label" autoFocus placeholder="label (optional)" defaultValue={b.title ?? ''}
+        <input className="bf-label" autoFocus placeholder={block ? 'section name' : 'label (optional)'} defaultValue={block ? block.name : b.title ?? ''}
           onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
-          onBlur={(e) => { const v = e.target.value.trim(); if (v !== (b.title ?? '')) onPatch((x) => { x.title = v || undefined; }); onEdit(false); }}
+          onBlur={(e) => { const v = e.target.value.trim(); if (v !== (block ? block.name : b.title ?? '')) onPatch((x) => { x.title = v || undefined; }); onEdit(false); }}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur(); }} />
+      ) : block ? (
+        <div className="bf-label bf-block" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); if (block.span) onEdit(true); }}
+          title={block.span ? `the section “${block.name}” of the plan timeline: what is put in it is planned for this part of the song\n${selected ? 'drag to move the block' : 'click to select the block'} · double-click to rename the section` : 'the section this block stood for is gone from the plan timeline'}>
+          <i className="dot" />
+          <b>{block.name}</b>
+          {block.span ? <span className="t">{fmt(block.span.start)} → {fmt(block.span.end)} · {(block.span.end - block.span.start).toFixed(1)} s</span> : null}
+          {block.total ? <span className={`n ${block.marked ? 'on' : ''}`} title={`${block.marked} of the ${block.total} picture(s) / clip(s) in it ${block.marked === 1 ? 'is' : 'are'} on the editor timeline in this section`}><L.Film />{block.marked}/{block.total}</span> : null}
+          {block.onJump ? (
+            <button className="go" title="zoom the plan timeline to this section and loop it (Space plays) · click again: back to where it was"
+              onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); block.onJump!(); }}>
+              <L.LocateFixed />
+            </button>
+          ) : null}
+        </div>
       ) : b.title ? (
         <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{b.title}</div>
       ) : null}

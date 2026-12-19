@@ -9,11 +9,16 @@ available in [Edit](edit.md) on the left of the player.
 
 ## Library
 
-- Files are added by dragging them in from the desktop or pasting a picture or video (**Ctrl/⌘+V**). They are copied into a
-  media folder and scanned.
+- Files are added by dragging them in from the desktop, with the **+** button ([Import](interface.md#import)) or by pasting
+  a picture or video (**Ctrl/⌘+V**). They are copied into a media folder and scanned.
 - The badge on a thumbnail is the number of timeline clips that use the file.
 - Views: tiles, list, details (size, duration, fps). A folder tree on the side lists the media folders. A button adds
   further folders; they are saved in the project.
+- In the list and details views every video has a **footage use** bar: a mini timeline of the file showing which parts
+  the project uses. Black = never used, blue = once, then green, yellow, orange and red for parts used again and again
+  (a looping clip counts once per round, a comp used twice counts twice). It follows the source second a clip shows
+  (in-point, speed, time remap), not how long it stays on screen, and skips what an opaque clip above covers. Hover for
+  the percentages; in details view click **Footage use** to put the least-used files first.
 - Filters: all, video, image, **hide used**. The filter box matches names.
 - Hovering a thumbnail shows a larger preview. Moving the pointer across it scrubs a clip; holding still plays it. The
   preview panel button (full view) keeps a permanent preview on the right.

@@ -13,7 +13,7 @@ The editor has a top-bar **mode** (`Mode` in `src/editor/store.ts`). Each stage 
 | Mode | Purpose | Main code |
 |---|---|---|
 | `lyrics` | Write and measure lyrics before (or after) the song exists; block out structure; AI chat | `src/editor/lyrics/*`, `src/core/{sheet,lyricMetrics,phonetics}.ts`, `server/sheetApi.ts` |
-| `daw` | The song as stems: tracks cut into blocks at silences, tempo grid, block editing, mixer, per-track effects (Web Audio) | `src/editor/daw/*`, `src/core/daw.ts`, `/api/daw/files` (`vite.config.ts`) |
+| `daw` | The song as stems: tracks cut into blocks at silences, tempo grid, block editing, mixer, per-track effects (Web Audio) | `src/editor/daw/*`, `src/core/daw.ts`, `/api/daw/files` (`server/projectApi.ts`) |
 | `plan` | Idea boards (multiple), image paste into `ideas/`, inline `#tags`, references → shot prompts, blocking timeline | `src/editor/plan/*`, `src/core/plan.ts`, `server/planApi.ts`, `design/plan.md` |
 | `story` | Storyboard: brief, AI shot list, stock footage search, idea board (the Plan stage's default board) | `src/editor/{StoryPanel,Board,StoryOverlay,storyActions}.ts*`, `src/core/storyboard.ts`, `server/{ai,storyApi,stock}.ts` |
 | `edit` | Track timeline + Media panel: clips (footage, generators, compositions), masks, keyframes, audio modulation | `src/editor/{App,Timeline,MediaPanel,Inspector,tracks,dopesheet}.ts*`, `src/core/{timeline,params,tempo}.ts`, `src/comp/*`, `src/gen/*` |
@@ -25,13 +25,18 @@ Data flows one way along the stages: **lyrics sheet → storyboard brief → lay
 ## 2. Process layout
 
 ```
-npm run edit -- <projectDir>          scripts/edit.mjs
-  └─ analyse audio (python/librosa) + build proxies, if missing
-  └─ Vite dev server (vite.config.ts) on :5190
-       ├─ serves the React editor (src/editor)
-       └─ "phantasma-api" middleware (/api/*)
-            ├─ project file read/write, backups, shaders, media, render jobs     (vite.config.ts)
-            └─ server/storyApi.ts  →  /api/story  /api/stock  /api/ai  /api/media
+npm start -- [projectsRoot]           scripts/start.mjs
+  └─ Vite dev server (vite.config.ts) on :5170 — one process for every project under the root
+       ├─ serves the React editor app (src/editor) at /
+       └─ "phantasma" middleware (server/app.ts)
+            ├─ /                      project manager page (server/manager.html)
+            ├─ /api/projects…         list · new · rename · tags            (server/projects.ts)
+            ├─ /p/<name>/             the editor page; on open: analyse audio + build proxies, if missing (as jobs)
+            ├─ /p/<name>/<file>       the project's files (footage, _phantasma/…), ranges, no dotfiles
+            └─ /p/<name>/api/*        one server/projectApi.ts per opened project, run in its scope (server/context.ts)
+                 ├─ project file read/write, backups, shaders, rigs, DAW files, media, render   (projectApi.ts)
+                 ├─ server/jobs.ts      /api/jobs  one registry for the process (shared GPU lane), filtered per project
+                 └─ server/storyApi.ts  →  /api/story  /api/stock  /api/ai  /api/media
                  ├─ server/planApi.ts    /api/plan/*    image upload into <project>/ideas/
                  ├─ server/lyrics.ts     /api/lyrics/*  transcribe · separate · refine (jobs)
                  └─ server/sheetApi.ts   /api/sheet/*   versions (parent-linked graph) · idea-board card generation · chat tool loop · meaning analysis · cmudict
@@ -40,7 +45,12 @@ npm run render -- <projectDir>        scripts/render.mjs  → Remotion (src/remo
 npm run analyze / media               scripts/analyze.mjs, scripts/media.mjs (+ analyze/*.py)
 ```
 
-There is **no separate backend process**: the API is Vite middleware, so editing `server/*.ts` needs the editor
+The editor page lives at `/p/<name>/` and builds every project URL **relative** to it (`api/project`,
+`footage/a.mp4`, `_phantasma/analysis.json` — no leading slash), so the same app serves whichever project the page
+belongs to; only the manager's endpoints (`/api/projects…`) are absolute. Switching projects loads the other project's
+page. Environment keys come from `phantasma/.env` (a project folder's `.env` only fills what is still unset, process-wide).
+
+There is **no separate backend process**: the API is Vite middleware, so editing `server/*.ts` needs phantasma
 restarted; editing `src/**` hot-reloads. Python is used only for audio analysis, forced alignment, optical-flow and
 morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/segworker.py` is a long-running child of the editor). Node
 22, ffmpeg on PATH.
@@ -138,7 +148,7 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
    only when the user has asked for them.
 10. **Tooltips:** write `title="short text (Key) — longer explanation"` (the key part is optional; prose in parentheses stays text), or spread `tip(text, detail, keys)` for anything richer. The app-wide host renders them; don't build per-component tooltip popovers.
 11. **Verify:** `npm run typecheck` must pass. Pure `src/core` logic can be exercised with `tsx` scripts; UI changes
-    should be checked in the browser (`npm run edit -- <project>`) — typecheck does not prove layout.
+    should be checked in the browser (`npm start`, then the project) — typecheck does not prove layout.
 12. **Don't commit** unless asked; the working branch is `master`.
 
 ## 8. Where to start for common tasks
@@ -157,7 +167,7 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 | Preview cache (green bar) | `server/previewCache.ts` (background `renderFrames` → `_phantasma/pcache/f<frame>-<hash>.jpg`), `src/editor/previewCache.ts` (per-frame content hash, fill / prefetch, `MV skip`) |
 | Clip effects | `src/comp/effects/` (registry + pipeline; add a built-in there), `src/core/effects.ts` (data, tolerant reads), `useEffects.ts` (footage canvas), `src/editor/{EffectsPanel,EffectChoices,effectActions}`; keyframe paths `e.<effectId>.<key>` (`dopesheet.ts`) |
 | Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math), `ColorDef` in `MV.tsx` (SVG filter), `comp/effects/grade.ts` (the same on the GPU) |
-| Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` + `/_lib/shaders/` in `vite.config.ts`; a render gets the library as the `shaderLib` prop (`server/shaderLib.ts`, `scripts/lib.mjs`) |
+| Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` (`server/projectApi.ts`) + `/_lib/shaders/` (`server/app.ts`); a render gets the library as the `shaderLib` prop (`server/shaderLib.ts`, `scripts/lib.mjs`) |
 | Transitions | `src/core/transitions.ts` (model, windows), `src/comp/transDefs.ts` (names / params), `MV.tsx` `Stack` + `ShaderTransition`, `src/comp/tap.ts` (clips hand their picture to the shader) |
 | Add dropdowns | `src/editor/PickMenu.tsx` (+ effect, + Generator, transition picker) |
 | DAW mix → video (bounce, analysis, hookup) | `src/editor/daw/mixdown.ts` (watch → chunked offline render → `PUT /api/daw/out` → JS analysis), `src/core/mixAnalysis.ts` (port of `analyze.py`'s features), `songFile` / `analysisDir` / `feedsVideo` in `src/core/daw.ts` (used by `MV.tsx`; mirrored in `scripts/render.mjs`) |

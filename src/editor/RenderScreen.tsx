@@ -27,7 +27,7 @@ const subs = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 async function poll() {
-  try { job = await (await fetch('/api/render')).json(); } catch { /* server restarting */ }
+  try { job = await (await fetch('api/render')).json(); } catch { /* server restarting */ }
   subs.forEach((f) => f());
 }
 function loop() {
@@ -71,13 +71,13 @@ export async function startRender(opts: Record<string, unknown>) {
     }
   }
   await store.save();
-  const r = await fetch('/api/render', { method: 'POST', body: JSON.stringify(opts) });
+  const r = await fetch('api/render', { method: 'POST', body: JSON.stringify(opts) });
   if (!r.ok) alert((await r.json()).error);
   kickJobs();
   await poll();
   loop();
 }
-export const cancelRender = () => fetch('/api/render', { method: 'DELETE' }).then(poll);
+export const cancelRender = () => fetch('api/render', { method: 'DELETE' }).then(poll);
 
 let returnMode: Mode = 'edit';
 export function openRender() {
@@ -150,7 +150,7 @@ export const RenderScreen: React.FC = () => {
     return () => window.removeEventListener('keydown', k);
   }, []);
   const running = j.running;
-  useEffect(() => { fetch('/api/render/files').then((r) => r.json()).then(setFiles).catch(() => {}); }, [running, j.out]);
+  useEffect(() => { fetch('api/render/files').then((r) => r.json()).then(setFiles).catch(() => {}); }, [running, j.out]);
 
   // the range this render will cover
   const dur = project.duration;
@@ -278,7 +278,7 @@ export const RenderScreen: React.FC = () => {
           <div className="rfiles">
             {files.files.map((f) => (
               <div className="rfile" key={f.name}>
-                <a href={`/out/${encodeURIComponent(f.name)}`} target="_blank" rel="noreferrer" title="open in a new tab">{f.name}</a>
+                <a href={`out/${encodeURIComponent(f.name)}`} target="_blank" rel="noreferrer" title="open in a new tab">{f.name}</a>
                 <span className="dim">{(f.size / 1048576).toFixed(1)} MB · {new Date(f.mtime).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                 <button onClick={() => navigator.clipboard?.writeText(f.path)} title="copy full path"><L.Copy /></button>
               </div>

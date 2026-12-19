@@ -6,18 +6,22 @@ import { createPortal } from 'react-dom';
 import { maskCode, mdBlocks, mdInline } from '../../core/cardMarkdown';
 import { generatedFiles, isRejected, noteMarks, unresolvedRefs } from '../../core/gen';
 import { cardLabel } from '../../core/lyricBoard';
-import { boardCards, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, stillOf, wOf } from '../../core/plan';
+import { boardCards, cardFiles, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isAudioSrc, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, stillOf, wOf } from '../../core/plan';
 import { namesOf, type Found, type Handle, type Names, type Place } from '../../core/planNames';
 import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, isBuiltin } from '../../core/skills';
 import type { BoardItem, MediaItem } from '../../core/types';
 import { mediaRef } from '../../core/storyboard';
 import { RefThumb } from '../stock';
+import { pasteDawBlocks } from '../daw/clipboard';
 import { store, useStore } from '../store';
 import { copyCard, isImageFile, uploadImage } from './actions';
+import { CardAudio } from './CardAudio';
 import { pl, usePlan } from './state';
 import { BadRefChip } from './RenameRef';
 import { PendingBody } from './gen/PendingCard';
 import { VerdictBar } from './gen/VerdictBar';
+import { useAccepting } from './gen/verdict';
+import type { Asset } from './blocks';
 import { AskBody, SkillFooter } from './skills/CardParts';
 import { useCompletion, type AtOption } from './skills/complete';
 import { callsSkill, TextModelBar } from './skills/ModelBar';
@@ -116,7 +120,7 @@ const AtRef: React.FC<{ written: string; h: Handle; from?: string; onImage?: (sr
   const { peek, rest, hide } = usePeek(pic);
   return (
     <span className="bc-at" onMouseEnter={rest} onMouseLeave={hide} title={pic || !from ? undefined : `on ${from}`}>
-      {pic ? <Pic className="bc-at-pic" src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} onMouseDown={swallow} onDoubleClick={swallow} onClick={(e) => { e.stopPropagation(); hide(); onImage?.(pic); }} /> : null}
+      {pic ? <Pic className="bc-at-pic" src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} onMouseDown={swallow} onDoubleClick={swallow} onClick={(e) => { e.stopPropagation(); hide(); onImage?.(pic); }} /> : cardFiles(h.card).some(isAudioSrc) ? <L.AudioLines /> : null}
       @{written}
       {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={from} /> : null}
     </span>
@@ -156,7 +160,7 @@ const RefChip: React.FC<{ f: Found; names: Names; onLoad?: () => void }> = ({ f,
     <button className={`bc-refchip ${f.clash ? 'amb' : ''}`} onMouseEnter={rest} onMouseLeave={hide} onMouseDown={swallow} onDoubleClick={swallow}
       title={f.clash ? `${names.why(f)}\nclick to visit them in turn` : `@${f.name}${page ? ` — on ${page}` : ''}\nclick to go to the card`}
       onClick={(e) => { e.stopPropagation(); hide(); goTo(f.clash ? f.clash[turn.current++ % f.clash.length] : h); }}>
-      {f.clash ? <L.TriangleAlert /> : pic ? <Pic src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} /> : <L.AtSign />}
+      {f.clash ? <L.TriangleAlert /> : pic ? <Pic src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} /> : cardFiles(h.card).some(isAudioSrc) ? <L.AudioLines /> : <L.AtSign />}
       <b>{f.name}</b>
       {f.clash ? <i>×{f.clash.length}</i> : page ? <i>{page}</i> : null}
       {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={page} /> : null}
@@ -252,7 +256,7 @@ export const RichText: React.FC<{ text: string; pics?: string[]; onLoad?: () => 
   };
   const runs = (v: string) => segments(v).map((s, i) =>
     s.t === 'text' ? <React.Fragment key={i}>{slashed(s.v)}</React.Fragment>
-      : s.t === 'img' ? (hideImages ? null : <Img key={i} className="bc-img" src={imageUrl(s.src)} alt={s.alt} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => onImage?.(s.src)} />)
+      : s.t === 'img' ? (hideImages ? null : isAudioSrc(s.src) ? <CardAudio key={i} src={s.src} label={s.alt} /> : <Img key={i} className="bc-img" src={imageUrl(s.src)} alt={s.alt} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => onImage?.(s.src)} />)
         : s.t === 'tag' ? <span key={i} className={`bc-tag ${pl.get().tags.includes(s.v.toLowerCase()) ? 'on' : ''}`} onClick={(e) => { e.stopPropagation(); const t = s.v.toLowerCase(); const cur = pl.get().tags; pl.set({ tags: cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t] }); }}>#{s.v}</span>
           : !labels || labels.has(labelKey(s.v)) ? <span key={i} className="bc-ref">{s.v}</span> : <span key={i} className="bc-bad" title={`no card on this board is called “${s.v}”`}>[[{s.v}]]</span>);
   const inline = (v: string): React.ReactNode => mdInline(v).map((p, i) =>
@@ -345,6 +349,18 @@ export function imageHandlers(onBusy?: (b: boolean) => void) {
   };
   return {
     onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const audio = pasteDawBlocks(e.clipboardData);
+      if (audio) {
+        e.preventDefault();
+        e.stopPropagation();
+        const ta = e.currentTarget;
+        onBusy?.(true);
+        void audio.then((md) => {
+          if (ta.isConnected && document.activeElement === ta) insertAtCaret(ta, md);
+          else pl.toast('Audio is ready. Paste again into the card you want to use.');
+        }, (err) => pl.toast(`audio not saved: ${err instanceof Error ? err.message : err}`)).finally(() => onBusy?.(false));
+        return;
+      }
       const own = packFromHtml(e.clipboardData.getData('text/html'));
       if (own) { e.preventDefault(); e.stopPropagation(); insertAtCaret(e.currentTarget, cardsAsText(own.cards)); return; } // a copied picture card: refer to its file, don't upload it again
       const files = [...e.clipboardData.files].filter((f) => isImageFile(f));
@@ -497,7 +513,7 @@ export const TextEditor: React.FC<{
         </div></Float>
       ) : null}
       {slash.popup ? <Float anchor={ref}>{slash.popup}</Float> : null}
-      {busy ? <div className="bc-busy"><span className="spin" /> saving image…</div> : null}
+      {busy ? <div className="bc-busy"><span className="spin" /> saving attachment…</div> : null}
       {hits.length ? <div className="bc-suggest">{hits.map((t) => <span key={t} className="chip" onMouseDown={(e) => { e.preventDefault(); pick(t); }}>#{t}</span>)}<i className="dim">Tab</i></div> : null}
     </div>
   );
@@ -560,15 +576,37 @@ export interface CardProps {
   header?: boolean;
   /** where the shown card lives, to accept / reject what was generated on it (unset: no buttons) */
   judge?: { board: string; id: string };
+  /** in a block: its pictures / clips, which of them are on the editor timeline there, and the switch for one */
+  main?: BlockAssets;
 }
+
+export interface BlockAssets { assets: Asset[]; on: Set<string>; color?: string; toggle: (a: Asset) => void }
+
+/** On a card in a block: put the picture / clip it shows on the editor timeline over the block's section, or take it off */
+const MainButton: React.FC<{ main: BlockAssets; asset?: Asset }> = ({ main, asset }) => {
+  const busy = useAccepting(asset?.at.id ?? '');
+  if (!asset) return null;
+  const on = main.on.has(asset.src);
+  const what = asset.video ? 'clip' : 'picture';
+  return (
+    <button className={`bc-main ${on ? 'on' : ''}`} disabled={busy}
+      title={on ? `on the editor timeline in this block's section — click to take it off (its clips there go)`
+        : `make this ${what} the block's main asset: it goes on the editor timeline for the section's span${main.on.size ? ' (in place of the clip the block put there)' : ''}`}
+      onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); main.toggle(asset); }}>
+      {busy ? <span className="spin" /> : on ? <L.Clapperboard /> : <L.Star />}{on ? 'on timeline' : 'main'}
+    </button>
+  );
+};
 
 /** ask a card to show one of its pictures (after "make main") */
 export const showImage = (id: string, src: string) => window.dispatchEvent(new CustomEvent('mv-card-pick', { detail: { id, src } }));
 
 /** A card is a title (optional), text and pictures: the first picture big, the rest as thumbnails to switch between. A card with nothing but pictures is just the picture. Everything else is in the right-click menu. */
-export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge }) => {
-  const thumb = media?.thumb ? '/' + media.thumb.split('/').map(encodeURIComponent).join('/') : null;
+export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge, main }) => {
+  const thumb = media?.thumb ? media.thumb.split('/').map(encodeURIComponent).join('/') : null;
   const imgs = cardImages(b);
+  const files = cardFiles(b);
+  const audioLabels = new Map(segments(b.text ?? '').flatMap((s) => s.t === 'img' && isAudioSrc(s.src) ? [[s.src, s.alt] as const] : []));
   const [pickSrc, setPickSrc] = useState<string | undefined>();
   useEffect(() => {
     const f = (e: Event) => { const d = (e as CustomEvent<{ id: string; src: string }>).detail; if (d.id === b.id) setPickSrc(d.src); };
@@ -580,7 +618,8 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
   const wasSel = useRef(false);
   const extraTags = b.tags.filter((t) => !inlineTags(b.text).includes(t.toLowerCase()) && !inlineTags(b.title).includes(t.toLowerCase()));
   const words = plainText(b.text);
-  const imageOnly = !editing && !!cur && !words && !extraTags.length && !b.stock && !thumb && !b.title && !page;
+  const audio = files.filter(isAudioSrc);
+  const imageOnly = !editing && !!cur && !audio.length && !words && !extraTags.length && !b.stock && !thumb && !b.title && !page;
   const asking = !b.gen && !!cardAsk(b);
   const waiting = !!b.gen || asking;
   const made = judge ? generatedFiles(b) : [];
@@ -593,22 +632,22 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
     <div
       data-id={b.id}
       data-pic={cur}
-      className={`bcard ${b.kind === 'stock' || b.kind === 'media' ? `k-${b.kind}` : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : ''}`}
-      style={{ left: inGroup ? undefined : b.x, top: inGroup ? undefined : b.y, width: wOf(b), height: fixed ? b.h : undefined, borderTopColor: b.color, '--bc-fs': typeof b.textSize === 'number' ? `${b.textSize}px` : undefined } as React.CSSProperties}
+      className={`bcard ${b.kind === 'stock' || b.kind === 'media' ? `k-${b.kind}` : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : ''} ${main?.on.size ? 'main-on' : ''}`}
+      style={{ left: inGroup ? undefined : b.x, top: inGroup ? undefined : b.y, width: wOf(b), height: fixed ? b.h : undefined, borderTopColor: b.color, '--bc-fs': typeof b.textSize === 'number' ? `${b.textSize}px` : undefined, '--blk': main?.color } as React.CSSProperties}
       onMouseDown={(e) => { wasSel.current = selected; onDown(e); }}
       onContextMenu={onContext}
       onDoubleClick={(e) => { e.stopPropagation(); if (!waiting && !(e.target as HTMLElement).closest('img, button, .bc-tag')) onEdit(true); }}
     >
-      {b.text && b.kind !== 'media' ? <RefList text={b.text} pics={imgs} place={place} onLoad={onLoad} /> : null}
       {cur ? <Img at={b.frames?.[cur]} onAt={(f) => (onPatchOwn ?? onPatch)((x) => { (x.frames ??= {})[cur] = f; })} className="bc-img main" src={imageUrl(cur)} alt={b.title ?? ''} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => { if (wasSel.current) onImage(cur); }} onContextMenu={(e) => onImageMenu(e, cur)} /> : null}
       {imgs.length > 1 ? (
         <div className="bc-thumbs">
-          {imgs.map((src, i) => <Img key={src + i} className={src === cur ? 'on' : ''} src={imageUrl(src)} alt="" loading="lazy" draggable={false} onLoad={onLoad} onClick={() => setPickSrc(src)} onContextMenu={(e) => onImageMenu(e, src)} />)}
+          {imgs.map((src, i) => <Img key={src + i} className={`${src === cur ? 'on' : ''} ${main?.on.has(src) ? 'tl' : ''}`} src={imageUrl(src)} alt="" loading="lazy" draggable={false} onLoad={onLoad} onClick={() => setPickSrc(src)} onContextMenu={(e) => onImageMenu(e, src)} />)}
         </div>
       ) : null}
       {b.stock ? <RefThumb r={b.stock} draggable={false} /> : null}
       {thumb ? <div className="thumb"><img src={thumb} /><span>{media!.id}</span></div> : null}
       {b.title && !editing ? <div className={`bc-title ${handleOf(b.title) ? 'named' : ''}`}>{b.title}</div> : null}
+      {!editing ? audio.map((src, i) => <CardAudio key={`${src}-${i}`} src={src} label={audioLabels.get(src)} />) : null}
       {editing ? (
         // the edit ends when the focus leaves both fields. A picture has no words to edit (its text is only the file), just a title.
         <div className="bc-editing" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onEdit(false); }}>
@@ -617,11 +656,13 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
         </div>
       ) : (
         <>
-          {(words || inlineTags(b.text).length) && b.kind !== 'media' ? <div className="bc-fit" onMouseDown={keepScrollbar} onDoubleClick={(e) => { if (onScrollbar(e)) e.stopPropagation(); }}><RichText text={b.text!} pics={imgs} onLoad={onLoad} onImage={onImage} hideImages /></div> : null}
+          {(words || inlineTags(b.text).length) && b.kind !== 'media' ? <div className="bc-fit" onMouseDown={keepScrollbar} onDoubleClick={(e) => { if (onScrollbar(e)) e.stopPropagation(); }}><RichText text={b.text!} pics={files} onLoad={onLoad} onImage={onImage} hideImages /></div> : null}
           {extraTags.length ? <div className="bc-tags-row">{extraTags.map((t) => <span key={t} className="bc-tag" onClick={(e) => { e.stopPropagation(); const f = pl.get().tags; pl.set({ tags: f.includes(t) ? f.filter((x) => x !== t) : [...f, t] }); }}>#{t}</span>)}</div> : null}
-          {b.gen ? <PendingBody b={b} /> : asking ? (judge ? <AskBody b={b} at={judge} /> : <div className="bc-text dim">waiting for answers…</div>) : !b.text && !b.title && !imgs.length && !b.stock && !thumb && b.kind !== 'media' ? <div className="bc-text dim">double-click to write…</div> : null}
+          {b.gen ? <PendingBody b={b} /> : asking ? (judge ? <AskBody b={b} at={judge} /> : <div className="bc-text dim">waiting for answers…</div>) : !b.text && !b.title && !files.length && !b.stock && !thumb && b.kind !== 'media' ? <div className="bc-text dim">double-click to write…</div> : null}
         </>
       )}
+      {/* the cards the text refers to, at the foot of the card */}
+      {b.text && b.kind !== 'media' ? <RefList text={b.text} pics={files} place={place} onLoad={onLoad} /> : null}
       {made.length && !editing ? <VerdictBar b={b} at={judge!} files={made} /> : null}
       {judge && !editing ? <SkillFooter b={b} at={judge} /> : null}
       {page ? (
@@ -630,6 +671,7 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
         </button>
       ) : null}
       {editing ? null : <CopyCard b={b} at={judge} current={cur} />}
+      {main && !editing ? <MainButton main={main} asset={main.assets.find((a) => a.src === cur) ?? (b.kind === 'media' ? main.assets[0] : undefined)} /> : null}
       {header ? null : <Handles sides={Object.keys(EDGES)} title={textual ? 'drag any edge to resize; taller than the text = automatic height' : 'drag any edge to resize'} onResize={onResize} />}
     </div>
     </NameScope.Provider>

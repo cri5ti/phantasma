@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanParams, fmtCost, genRow, isGenActive, isUnread as isUnreadJob, shapeOf, type Cost, type GatewayId, type GenCardOut, type GenJob, type GenSpec, type GenWhat, type JobOutput, type ModelInfo, type Preview } from '../src/core/gen';
+import { cleanParams, durationWarnings, expectedTime, fmtCost, genRow, isGenActive, isUnread as isUnreadJob, shapeOf, type Cost, type GatewayId, type GenCardOut, type GenJob, type GenSpec, type GenWhat, type JobOutput, type ModelInfo, type Preview } from '../src/core/gen';
 import { parseSkillReply, skillRequest } from '../src/core/skills';
 import type { AiLog } from './aiLog';
 import { anthropicGateway } from './gateways/anthropic';
@@ -37,17 +37,19 @@ const REPLY_SYSTEM = `You write one card for a music-video planning board. Reply
 interface Shared { jobs: GenJob[]; active: Map<string, AbortController>; loaded: boolean; timer?: NodeJS.Timeout }
 const G = globalThis as { __mvGen?: Map<string, Shared> };
 
+/** a project has generations in flight (it can't be renamed meanwhile) */
+export const generating = (project: string) => (G.__mvGen?.get(project)?.active.size ?? 0) > 0;
+
 export function textRequest(spec: GenSpec): TextRequest | undefined {
   if (spec.what !== 'text') return undefined;
   if (spec.skill) return skillRequest(spec.skill, spec.prompt);
   const t = spec.task;
-  const brief = [t?.brief?.prompt.trim() ? `Director brief:\n${t.brief.prompt.trim()}` : '', t?.brief?.style.trim() ? `Look & style:\n${t.brief.style.trim()}` : ''].filter(Boolean).join('\n\n');
   if (t?.mode === 'cards') {
     const r = boardCardsRequest({ types: t.types, instruction: spec.prompt, count: t.perType, cards: t.cards as any, focus: t.focus, sheet: t.sheet as any });
-    return { ...r, user: brief ? `${brief}\n\n${r.user}` : r.user };
+    return r;
   }
   if (!spec.prompt.trim()) throw new Error('nothing to ask: the prompt is empty');
-  return { system: brief ? `${REPLY_SYSTEM}\n\n${brief}` : REPLY_SYSTEM, user: spec.prompt };
+  return { system: REPLY_SYSTEM, user: spec.prompt };
 }
 
 /** the JSON a model was asked for, also when it wraps it in words or a code fence */
@@ -71,7 +73,7 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     anthropicGateway(project),
     createApimart({
       id: 'apimart', label: 'APIMart', project, base: process.env.APIMART_BASE_URL || 'https://api.apimart.ai', key: () => process.env.APIMART_API_KEY, fetch: (...a) => fetch(...a), paid: true,
-      why: 'set APIMART_API_KEY in .env (apimart.ai/keys), then restart the editor', pollMs: (what) => (what === 'video' ? 4000 : 2000),
+      why: 'set APIMART_API_KEY in .env (apimart.ai/keys), then restart phantasma (npm start)', pollMs: (what) => (what === 'video' ? 4000 : 2000),
     }),
     localGateway(project, image),
     fakeGateway(project, opts.fakeSpeed),
@@ -175,12 +177,13 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     try { text = textRequest(s); } catch (e: any) { bad = e.message; text = { system: '', user: s.prompt }; }
     const b = g.build(s, m, text);
     const effective = { ...Object.fromEntries(m.params.filter((p) => p.def !== undefined).map((p) => [p.key, p.def])), ...s.params };
+    const shape = s.what === 'text' ? {} : shapeOf(effective);
     return {
       endpoint: b.endpoint, body: b.body, system: b.system, message: b.message, refs: b.refs,
       params: m.params.filter((p) => s.params[p.key] !== undefined || p.def !== undefined).map((p) => ({ key: p.key, label: p.label, sent: s.params[p.key] !== undefined, value: typeof effective[p.key] === 'object' ? JSON.stringify(effective[p.key]) : String(effective[p.key]) })),
-      shape: s.what === 'text' ? {} : shapeOf(effective),
+      shape,
       cost: await quote(g, s, m),
-      warnings: b.warnings, errors: [...(bad ? [bad] : []), ...b.errors],
+      warnings: [...b.warnings, ...(s.what === 'video' ? durationWarnings(s.prompt, shape.duration) : [])], errors: [...(bad ? [bad] : []), ...b.errors],
     };
   }
 
@@ -209,6 +212,10 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
       // even for a cancelled job: the task exists now, and must stay findable
       remote: (ids) => { job.remote = ids; write(); },
     };
+    if (s.what === 'video' && !job.expect) {
+      const defs = Object.fromEntries(m.params.filter((p) => p.def !== undefined).map((p) => [p.key, p.def]));
+      job.expect = expectedTime([...archived(), ...st.jobs].filter((x) => x !== job), s, defs);
+    }
     if (!resume && g.quote) void quote(g, s, m).then((c) => { job.estimate = c; writeSoon(); });
     void (async () => {
       try {

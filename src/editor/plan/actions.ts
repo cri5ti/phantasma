@@ -1,8 +1,8 @@
 // Plan stage actions: editing a board, managing boards, images (upload to ideas/), moving cards between boards,
-// and pushing the blocking timeline to the storyboard. Everything goes through store.edit (undoable).
+// and the plan timeline's sections. Everything goes through store.edit (undoable).
 import type { Draft } from 'immer';
 import { uid } from '../../core/project';
-import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode } from '../../core/plan';
+import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode, TIMELINE, songEnd, sectionsOf, splitSections, mergeSections, tileSections, boundaryRange, BLOCK_W, BLOCK_H, isBlock } from '../../core/plan';
 import { emptyStoryboard } from '../../core/storyboard';
 import type { BoardItem, PlanBoard, Project } from '../../core/types';
 import { store, type EditOpts } from '../store';
@@ -15,6 +15,7 @@ export type BoardDraft = { board: BoardItem[] };
 /** the card list of a board, for editing (the default board is created if the project has none yet) */
 function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
   if (id === MAIN) { p.storyboard ??= emptyStoryboard(); return p.storyboard as Draft<BoardDraft>; }
+  if (id === TIMELINE) { p.plan ??= { boards: [] }; return (p.plan.timeline ??= { board: [] }) as Draft<BoardDraft>; }
   return p.plan?.boards.find((x) => x.id === id) as Draft<BoardDraft> | undefined;
 }
 
@@ -28,6 +29,50 @@ export function editBoard(id: string, fn: (d: Draft<BoardDraft>) => void, opts?:
 }
 
 export const cardsNow = (id: string) => boardCards(store.state.project, id);
+
+// ---- the plan timeline's sections -------------------------------------------------------------------------------
+
+/** edit the sections; they are tiled over the whole song again afterwards */
+export function editSections(fn: (board: BoardItem[]) => void, merge?: string) {
+  store.edit((p) => {
+    p.plan ??= { boards: [] };
+    const tl = (p.plan.timeline ??= { board: [] });
+    fn(tl.board as BoardItem[]);
+    tileSections(tl.board as BoardItem[], songEnd(p));
+  }, { scope: 'plan', merge });
+}
+
+/** split the section under `t`; returns the new section's id (null: too close to an edge) */
+export function splitSection(t: number): string | null {
+  let id: string | null = null;
+  editSections((b) => { id = splitSections(b, t, songEnd(store.state.project)); });
+  return id;
+}
+
+/** remove sections: their time goes to the section before (the first one's to the next) */
+export function mergeSection(ids: string[]) {
+  const refs = refsTo(ids);
+  editSections((b) => mergeSections(b, ids, songEnd(store.state.project)));
+  if (refs) pl.toast(`${refs} block${refs === 1 ? '' : 's'} on the boards now stand${refs === 1 ? 's' : ''} for nothing — Ctrl+Z to undo`);
+}
+
+export const labelSection = (id: string, title: string) =>
+  editSections((b) => { const c = b.find((x) => x.id === id); if (c) c.title = title.trim() || undefined; });
+
+/** move the boundary at the start of section `i` (i ≥ 1) to `t`, kept between its neighbours */
+export function moveBoundary(i: number, t: number, merge: string) {
+  const secs = sectionsOf(store.state.project);
+  if (i < 1 || i >= secs.length) return;
+  const [lo, hi] = boundaryRange(secs, i);
+  const id = secs[i].card.id;
+  editSections((b) => { const c = b.find((x) => x.id === id); if (c?.slot) c.slot.start = +Math.max(lo, Math.min(hi, t)).toFixed(3); }, merge);
+}
+
+/** how many blocks on all boards stand for these sections of the timeline */
+export function refsTo(ids: string[]): number {
+  const set = new Set(ids);
+  return boardsOf(store.state.project).reduce((n, b) => n + b.board.filter((c) => isBlock(c) && set.has(c.ref!.id)).length, 0);
+}
 export const boardName = (id: string) => boardsOf(store.state.project).find((b) => b.id === id)?.name ?? id;
 
 // ---- boards ---------------------------------------------------------------------------------------------------
@@ -202,6 +247,23 @@ export function nextFree(cards: BoardItem[]): { x: number; y: number } {
   return { x: snapTo(b.x0), y: snapTo(b.y1 + 40) };
 }
 
+/** blocks for these sections, one under the other from `at` (in song order, whatever order the ids are in) */
+export function sectionBlocks(ids: string[], at: { x: number; y: number }): BoardItem[] {
+  let y = at.y + GRID; // a block's label stands above it
+  return sectionsOf(store.state.project).filter((x) => ids.includes(x.card.id)).map((x) => {
+    const r: BoardItem = { id: uid('f'), kind: 'frame', tags: [], x: at.x, y, w: BLOCK_W, h: BLOCK_H, members: [], ref: { board: TIMELINE, id: x.card.id } };
+    y += BLOCK_H + GRID * 2;
+    return r;
+  });
+}
+
+/** put sections on a board as blocks, below what is there; returns their ids */
+export function sectionsToBoard(board: string, ids: string[]): string[] {
+  const blocks = sectionBlocks(ids, nextFree(cardsNow(board)));
+  addCards(board, blocks, `Add ${blocks.length} block${blocks.length === 1 ? '' : 's'}`);
+  return blocks.map((r) => r.id);
+}
+
 export function addCards(id: string, items: BoardItem[], label?: string) {
   if (!items.length) return;
   editBoard(id, (d) => { d.board.push(...items); }, label ? { label } : undefined);
@@ -288,14 +350,15 @@ export function sendCards(ids: string[], from: string, to: string, copy: boolean
 /** pictures and video clips both go on cards */
 export const isImageFile = (f: File | Blob, name = '') => f.type.startsWith('image/') || f.type.startsWith('video/') || IMAGE_EXT.test(name || (f as File).name || '') || VIDEO_EXT.test(name || (f as File).name || '');
 
-/** store an image in <project>/ideas/ and return its project-relative path */
-export async function uploadImage(file: File | Blob, name?: string): Promise<string> {
-  const base = (name ?? (file as File).name ?? '').replace(/\.[a-z0-9]+$/i, '') || (file.type.startsWith('video/') ? 'clip' : 'image');
-  const r = await fetch(`/api/plan/image?${new URLSearchParams({ name: base, type: file.type || '' })}`, { method: 'PUT', body: file });
+/** store a card attachment in <project>/ideas/ and return its project-relative path */
+export async function uploadCardFile(file: File | Blob, name?: string): Promise<string> {
+  const base = (name ?? (file as File).name ?? '').replace(/\.[a-z0-9]+$/i, '') || (file.type.startsWith('audio/') ? 'audio' : file.type.startsWith('video/') ? 'clip' : 'image');
+  const r = await fetch(`api/plan/image?${new URLSearchParams({ name: base, type: file.type || '' })}`, { method: 'PUT', body: file });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? r.statusText);
   return j.path as string;
 }
+export const uploadImage = uploadCardFile;
 
 /** the picture a card amounts to, if it is nothing but one: a picture card (`current`: the picture it is showing) or image footage */
 export function cardPicture(card: BoardItem, current?: string): string | undefined {
@@ -368,7 +431,7 @@ export async function grabFrame(v: HTMLVideoElement, clip: string): Promise<stri
 
 /** natural size of an image, to give a new image card the right proportions */
 export const imageSize = (src: string) => new Promise<{ w: number; h: number }>((res) => {
-  const url = '/' + src.split('/').map(encodeURIComponent).join('/');
+  const url = src.split('/').map(encodeURIComponent).join('/');
   if (isVideoSrc(src)) {
     const v = document.createElement('video');
     v.preload = 'metadata';
@@ -400,20 +463,20 @@ export async function imageCards(files: (File | Blob)[], at: { x: number; y: num
 
 export interface GenSize { id: string; w: number; h: number; label: string }
 export interface GenInfo { ready: boolean; loaded: boolean; sizes: GenSize[] }
-export const genInfo = (): Promise<GenInfo> => fetch('/api/plan/generate/info').then((r) => r.json());
+export const genInfo = (): Promise<GenInfo> => fetch('api/plan/generate/info').then((r) => r.json());
 
 /** make a picture (or, with `ref`, edit that picture by instruction); resolves with its project-relative path.
  *  Same request twice = the same file, at once. */
 export interface GenStatus { state: string; stage?: string; done?: number; total?: number; ahead?: number; secs?: number; error?: string }
 export async function generateFile(prompt: string, size: { w: number; h: number } | null, o: { seed?: number; steps?: number; ref?: string; onStart?: (out: string) => void; onStatus?: (s: GenStatus) => void; onSecs?: (secs: number) => void } = {}): Promise<string> {
-  const r = await fetch('/api/plan/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, width: size?.w, height: size?.h, seed: o.seed, steps: o.steps, ref: o.ref }) });
+  const r = await fetch('api/plan/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, width: size?.w, height: size?.h, seed: o.seed, steps: o.steps, ref: o.ref }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? r.statusText);
   const out = j.out as string;
   o.onStart?.(out);
   for (let i = 0; !j.cached; i++) {
     await new Promise((res) => setTimeout(res, i < 8 ? 250 : 500));
-    const s: GenStatus = await fetch(`/api/plan/generate/status?out=${encodeURIComponent(out)}`).then((x) => x.json());
+    const s: GenStatus = await fetch(`api/plan/generate/status?out=${encodeURIComponent(out)}`).then((x) => x.json());
     if (s.state === 'done') { if (s.secs !== undefined) o.onSecs?.(s.secs); break; }
     if (s.state === 'error') throw new Error(s.error ?? 'generation failed');
     o.onStatus?.(s);
@@ -422,7 +485,7 @@ export async function generateFile(prompt: string, size: { w: number; h: number 
 }
 
 /** stop pictures: queued ones are dropped, the running one stops between two steps */
-export const cancelImages = (outs: string[]) => fetch('/api/plan/generate/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outs }) }).catch(() => { /* gone */ });
+export const cancelImages = (outs: string[]) => fetch('api/plan/generate/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outs }) }).catch(() => { /* gone */ });
 
 /** make a picture from `prompt` and put it on the card (appended to its images). Resolves with the stored path. */
 export async function generateImage(boardId: string, cardId: string, prompt: string, size: { w: number; h: number }, seed?: number): Promise<string> {

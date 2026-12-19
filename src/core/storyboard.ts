@@ -14,7 +14,7 @@ export const refMediaId = (r: Pick<StockRef, 'provider' | 'id'>) => refKey(r).re
 
 /** A local media item as a shot candidate. */
 export function mediaRef(m: MediaItem): StockRef {
-  return { provider: 'local', id: m.id, kind: m.kind, thumb: m.thumb ? '/' + m.thumb.split('/').map(encodeURIComponent).join('/') : '', page: '', width: m.width, height: m.height, duration: m.duration || undefined, media: m.id };
+  return { provider: 'local', id: m.id, kind: m.kind, thumb: m.thumb ? m.thumb.split('/').map(encodeURIComponent).join('/') : '', page: '', width: m.width, height: m.height, duration: m.duration || undefined, media: m.id };
 }
 
 /**

@@ -11,7 +11,7 @@ import { openComp } from './tracks';
 export interface TimelineFile { path: string; name: string }
 
 export async function listTimelines(): Promise<TimelineFile[]> {
-  try { return (await (await fetch('/api/timelines')).json()).timelines ?? []; } catch { return []; }
+  try { return (await (await fetch('api/timelines')).json()).timelines ?? []; } catch { return []; }
 }
 
 async function json<T>(r: Response): Promise<T> {
@@ -27,7 +27,7 @@ async function ensureMedia(files: string[]): Promise<Map<string, MediaItem>> {
   let have = index();
   const missing = files.filter((f) => !have.has(f));
   if (!missing.length) return have;
-  const info = await json<{ folders: string[]; stock: string }>(await fetch('/api/media/folders'));
+  const info = await json<{ folders: string[]; stock: string }>(await fetch('api/media/folders'));
   const covered = (f: string) => [...info.folders, info.stock].some((d) => f === d || f.startsWith(`${d}/`));
   const add = missing.filter((f) => !covered(f));
   if (add.length) {
@@ -51,7 +51,7 @@ export async function importTimeline(path: string) {
   running = true;
   try {
     const done = await task(`Importing ${path.split('/').pop()}`, async () => {
-      const r = await json<{ doc: FcpDoc; files: Record<string, string>; copied: string[] }>(await fetch('/api/timelines/read', { method: 'POST', body: JSON.stringify({ path }) }));
+      const r = await json<{ doc: FcpDoc; files: Record<string, string>; copied: string[] }>(await fetch('api/timelines/read', { method: 'POST', body: JSON.stringify({ path }) }));
       const bySrc = await ensureMedia([...new Set(Object.values(r.files))]);
       const media = new Map(Object.entries(r.files).flatMap(([id, f]) => (bySrc.has(f) ? [[id, bySrc.get(f)!] as const] : [])));
       const out = fcpToComps(r.doc, media, store.state.project);

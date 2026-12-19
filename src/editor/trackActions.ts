@@ -127,7 +127,7 @@ export async function refit(layer: Layer, fx: Effect): Promise<string | null> {
   const [from,to] = usedRange(src.layer,src.item,keys[0].t);
   const body = { version: 1, media: src.item.id, keys, from, to, passes: Number(fx.params.passes) || 3 };
   try {
-    const res = await fetch('/api/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await fetch('api/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) return (await res.json()).error || 'Could not fit the outline.';
     const { key } = await res.json();
     editEffect(layer.id,fx.id,e => { if (e.params.source === src.layer.id) e.params.dataNext = key; });

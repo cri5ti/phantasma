@@ -22,17 +22,12 @@ cp .env.example .env
 ## Running
 
 ```sh
-npm run manage
+npm start
 ```
 
-This starts the [project manager](project-manager.md) at <http://localhost:5170>. The manager starts an editor for each
-project that is opened.
-
-To open a single folder without the manager:
-
-```sh
-npm run edit -- ../my-video     # http://localhost:5190
-```
+This starts phantasma at <http://localhost:5170>: the [project manager](project-manager.md) lists the project folders
+next to the phantasma folder, and each project's editor is at `http://localhost:5170/p/<folder>/`. One process serves
+every project; switch between them from the project name in the editor's top bar.
 
 > [!NOTE]
 > On Windows, use PowerShell. Remotion's compositor can fail to start from Git Bash.
@@ -100,8 +95,7 @@ pip install torchaudio==2.8.0 demucs --index-url https://download.pytorch.org/wh
 All paths are project folders.
 
 ```sh
-npm run manage                                   # project manager, http://localhost:5170 (-- ../videos selects another root, --port 5180 another port)
-npm run edit    -- ../my-video                   # one project, http://localhost:5190
+npm start                                        # phantasma, http://localhost:5170 (-- ../videos selects another root, --port 5180 another port)
 npm run render  -- ../my-video                   # final render: original footage, full resolution
 npm run render  -- ../my-video --draft           # proxies and half-resolution generators
 npm run render  -- ../my-video --from 60 --to 75 # range in seconds

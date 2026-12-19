@@ -2,7 +2,8 @@
 // the "clean up" menu (arrange / remove) and the "add card" menu.
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { isBox, plainText, reading } from '../../core/plan';
+import { isBlock, isBox, plainText, reading, sectionOfRef } from '../../core/plan';
+import { store } from '../store';
 import { refKey } from '../../core/storyboard';
 import type { BoardItem } from '../../core/types';
 import { sb } from '../storyActions';
@@ -88,9 +89,11 @@ export const CleanupMenu: React.FC<{
     [...board].sort(reading).forEach((b) => { const t = cardTags(b)[0] ?? '(untagged)'; if (!m.has(t)) m.set(t, []); m.get(t)!.push(b); });
     return [...m.entries()].sort((a, b) => (a[0] === '(untagged)' ? 1 : b[0] === '(untagged)' ? -1 : b[1].length - a[1].length)).map(([, v]) => v);
   };
+  // references to the plan timeline's sections, by where the section starts in the song
+  const startOf = new Map(board.flatMap((b) => { const x = b.kind === 'ref' || isBlock(b) ? sectionOfRef(store.state.project, b.ref) : undefined; return x ? [[b.id, x.start] as const] : []; }));
   const timeGroups = () => {
-    const placed = board.filter((b) => b.slot).sort((a, b) => a.slot!.start - b.slot!.start);
-    return [placed, board.filter((b) => !b.slot).sort(reading)];
+    const placed = board.filter((b) => startOf.has(b.id)).sort((a, b) => startOf.get(a.id)! - startOf.get(b.id)!);
+    return [placed, board.filter((b) => !startOf.has(b.id)).sort(reading)];
   };
 
   const item = (label: string, n: number, fn: () => void, hint?: string) => (
@@ -102,7 +105,7 @@ export const CleanupMenu: React.FC<{
     <div className="popover cleanup" ref={ref}>
       <div className="cat">Arrange {scoped ? 'selection' : 'board'}</div>
       {item('Group by first tag', board.length, () => arrange(tagGroups(), 'Grouped by tag', scoped), 'one column group per first tag (#tags in the text count)')}
-      {item('In timeline order', board.filter((b) => b.slot).length, () => arrange(timeGroups(), 'Arranged in timeline order', scoped), 'cards blocked on the timeline first, by start time; the rest after')}
+      {item('In timeline order', startOf.size, () => arrange(timeGroups(), 'Arranged in timeline order', scoped), 'the timeline\'s sections first, in song order; the rest after')}
       {item('Tidy in place (grid)', board.length, () => arrange([[...board].sort(reading)], 'Tidied', scoped), 'keeps reading order, removes overlaps')}
       <div className="cat">Remove from {scoped ? 'selection' : 'board'}</div>
       {item('Duplicates', dups.size, () => remove(dups, 'duplicate(s)'), 'same text, image, stock clip or footage - keeps the first')}

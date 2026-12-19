@@ -32,7 +32,7 @@ import { MediaPick, footageOpts } from './MediaPick';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, srcKey, type Src } from './tracks';
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
 function groupBy(defs: ParamDef[]) {
   const g = new Map<string, ParamDef[]>();
@@ -163,13 +163,11 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           </div>
         </Section>
       ) : null}
-      <Section title="Timing & blend">
+      <Section title="Timing">
         {num('start', 'Start')}
         {num('end', 'End')}
         {num('fadeIn', 'Fade in')}
         {num('fadeOut', 'Fade out')}
-        <SelectProp id="l.blend" label="Blend" value={layer.blend} options={BLEND_MODES.map((b) => [b, b])}
-          onChange={(v) => editLayer(layer.id, (l) => { l.blend = v as any; })} />
         <BoolProp id="l.clipBelow" label="Clip to below" hint="only show where the layer directly below has pixels (Photoshop clipping mask)" value={!!layer.clipBelow}
           onChange={(v) => editLayer(layer.id, (l) => { l.clipBelow = v; })} />
         <BoolProp id="l.enabled" label="Enabled" hint="clip on / off (the track's eye hides the whole track)" value={layer.enabled}
@@ -186,6 +184,10 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
               {d.key === 'flow' && layer.kind === 'video' ? <FlowBox layer={layer} /> : null}
             </React.Fragment>
           ))}
+          {g === 'Layer' ? (
+            <SelectProp id="l.blend" label="Blend" value={layer.blend} options={BLEND_MODES.map((b) => [b, b])}
+              onChange={(v) => editLayer(layer.id, (l) => { l.blend = v as any; })} />
+          ) : null}
         </Section>
       ))}
       <MasksPanel layer={layer} />

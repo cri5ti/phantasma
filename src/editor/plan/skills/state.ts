@@ -31,7 +31,7 @@ const keep = (j: { skills: FileSkill[]; dirs: SkillsState['dirs'] }) => {
 
 let pending: Promise<FileSkill[]> | null = null;
 export function refreshSkills(): Promise<FileSkill[]> {
-  pending ??= fetch('/api/skills').then(answer).then((j) => { keep(j); return st.list; }, (e) => { set({ loaded: true, error: String(e?.message ?? e) }); return st.list; }).finally(() => { pending = null; });
+  pending ??= fetch('api/skills').then(answer).then((j) => { keep(j); return st.list; }, (e) => { set({ loaded: true, error: String(e?.message ?? e) }); return st.list; }).finally(() => { pending = null; });
   return pending;
 }
 
@@ -49,6 +49,6 @@ export const closeSkills = () => set({ dialog: null });
 export const previewSkill = (board: string, card: string, sel: string[] = []) => set({ preview: { board, card, sel } });
 export const closePreview = () => set({ preview: null });
 
-export const skillFile = (scope: FileScope, name: string, file: string) => fetch(`/api/skills/file?${new URLSearchParams({ scope, name, file })}`).then(answer).then((j) => String(j.text));
+export const skillFile = (scope: FileScope, name: string, file: string) => fetch(`api/skills/file?${new URLSearchParams({ scope, name, file })}`).then(answer).then((j) => String(j.text));
 export const skillAction = (action: 'save' | 'create' | 'move' | 'delete', body: Record<string, unknown>) =>
-  fetch(`/api/skills/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(answer).then(keep);
+  fetch(`api/skills/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(answer).then(keep);

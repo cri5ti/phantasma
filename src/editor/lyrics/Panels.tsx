@@ -219,7 +219,7 @@ export const SongMenuButton: React.FC = () => {
       ...files,
     ] : [
       { head: 'No song yet' },
-      { label: 'Drop the produced song (wav/mp3) into the project folder and restart the editor — then align the sheet to it here.', disabled: true },
+      { label: 'Drop the produced song (wav/mp3) into the project folder and reload the page (the song is analysed on opening) — then align the sheet to it here.', disabled: true },
       '-',
       ...files,
     ]);

@@ -61,7 +61,7 @@ const NewShader: React.FC<{ kind: ShaderKind; disabled?: boolean; pick: (id: str
   const [err, setErr] = useState('');
   const create = async () => {
     setErr('');
-    const r = await fetch('/api/shaders', { method: 'POST', body: JSON.stringify({ name, kind }) });
+    const r = await fetch('api/shaders', { method: 'POST', body: JSON.stringify({ name, kind }) });
     const j = await r.json();
     if (!r.ok) return setErr(j.error ?? 'failed');
     setName('');

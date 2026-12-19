@@ -133,10 +133,10 @@ git clone https://github.com/cri5ti/phantasma.git
 cd phantasma
 npm install
 cp .env.example .env
-npm run manage
+npm start
 ```
 
-Open <http://localhost:5170>, select **New project**, add a song or stems, and select **Open**. **?** opens the keyboard
+Open <http://localhost:5170>, select **New project**, and add a song or stems to the new folder. **?** opens the keyboard
 shortcuts of the current stage. On Windows, use PowerShell instead of Git Bash.
 
 The editor works without accounts. API keys (Anthropic or OpenAI for the AI features, OpenAI for transcription, APIMart for

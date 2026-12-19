@@ -29,7 +29,7 @@ async function list<T>(path: string): Promise<T[] | null> {
 async function poll() {
   clearTimeout(timer);
   const mine = ++look;
-  const [jobs, gens] = await Promise.all([list<JobView>('/api/jobs'), list<GenRow>('/api/generate/inbox')]);
+  const [jobs, gens] = await Promise.all([list<JobView>('api/jobs'), list<GenRow>('api/generate/inbox')]);
   if (mine !== look) return;
   if (jobs) {
     const before = store.state.jobs;
@@ -60,11 +60,11 @@ export function startJobsWatch() {
 const post = (path: string, body: unknown) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => { /* server restarting */ });
 
 export async function cancelJob(id: number) {
-  await post('/api/jobs/cancel', { id });
+  await post('api/jobs/cancel', { id });
   kickJobs();
 }
 export async function dismissJob(id?: number) {
-  await post('/api/jobs/dismiss', { id });
+  await post('api/jobs/dismiss', { id });
   kickJobs();
 }
 
@@ -79,15 +79,15 @@ function changeGens(gens: GenRow[], path: string, body: unknown) {
 
 /** take ended generations out of the panel (without ids: all of them); the history keeps them */
 export function dismissGen(ids?: string[]) {
-  changeGens(store.state.gens.filter((g) => isGenActive(g) || (!!ids && !ids.includes(g.id))), '/api/generate/dismiss', { ids });
+  changeGens(store.state.gens.filter((g) => isGenActive(g) || (!!ids && !ids.includes(g.id))), 'api/generate/dismiss', { ids });
 }
 /** no longer news */
 export function seenGen(ids: string[]) {
   if (!store.state.gens.some((g) => ids.includes(g.id) && isUnread(g))) return;
-  changeGens(store.state.gens.map((g) => (ids.includes(g.id) && isUnread(g) ? { ...g, notice: 'seen' as const } : g)), '/api/generate/seen', { ids });
+  changeGens(store.state.gens.map((g) => (ids.includes(g.id) && isUnread(g) ? { ...g, notice: 'seen' as const } : g)), 'api/generate/seen', { ids });
 }
 /** a result file was opened (the viewer showed the picture, or played the clip): its generation leaves the panel */
 export function viewedResult(path: string) {
   // asked of the server: the list here can be a moment behind
-  if (store.state.gens.length) void post('/api/generate/viewed', { path }).finally(kickJobs);
+  if (store.state.gens.length) void post('api/generate/viewed', { path }).finally(kickJobs);
 }

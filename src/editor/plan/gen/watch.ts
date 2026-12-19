@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Draft } from 'immer';
 import { cardLabel } from '../../../core/lyricBoard';
-import { cardImages, estH, GRID, setFrame, snapTo } from '../../../core/plan';
+import { cardFiles, estH, fitBlock, GRID, setFrame, snapTo } from '../../../core/plan';
 import { cardSkill } from '../../../core/skills';
 import type { GenJob, GenSpec } from '../../../core/gen';
 import { ratioOf, shapeOf } from '../../../core/gen';
@@ -15,6 +15,7 @@ import { store } from '../../store';
 import { editBoard } from '../actions';
 import type { Placer } from './GenerateBar';
 import { pl } from '../state';
+import { autoMain } from '../blocks';
 import { cancelJob, fetchJobs, recheckJob, retryJob, submitSpec } from './api';
 
 // ---- the jobs as last seen --------------------------------------------------------------------------------------
@@ -100,7 +101,7 @@ function apply(job: GenJob) {
       made.forEach((m, i) => {
         m.skill = { ...run };
         // files the words can only call by number (`@Image1`) have to be on the card that says so
-        const carry = (run.carry ?? []).filter((src) => !cardImages(m).includes(src));
+        const carry = (run.carry ?? []).filter((src) => !cardFiles(m).includes(src));
         if (carry.length && (!i || /@(image|video|audio)_?[1-9]/i.test(m.text ?? ''))) m.text = [m.text, ...carry.map((src) => `![](${src})`)].join('\n');
       });
       const recipe = board.find((b) => b.id === run.recipe);
@@ -119,6 +120,8 @@ function apply(job: GenJob) {
     }
   });
   pl.toast(job.spec.what === 'text' ? `${skill ? `/${skill.name} · ` : ''}written · ${job.cards?.length ?? 1} card(s)` : `${job.spec.what} ready`);
+  // a clip made in a block with nothing on the timeline yet goes there (blocks.ts)
+  if (job.spec.what === 'video') { const at = cardsOfJob(store.state.project, job.id); if (at) autoMain(at.board, at.card); }
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -175,7 +178,7 @@ export async function generate(spec: GenSpec, count: number, label: string, boar
     const g: CardGen = { job: j.id, what: spec.what, label: `${label} · ${spec.model}`, at: new Date(j.at).toISOString(), ...(aspect ? { aspect: +aspect.toFixed(4) } : {}) };
     return { id: uid('b'), kind: 'note', tags: [], ...spots[i], w: GEN_W, gen: g };
   });
-  editBoard(boardId, (d) => { d.board.push(...cards); if (at.frame) setFrame(d.board, cards.map((c) => c.id), at.frame); }, { label: `Generate ${spec.what}` });
+  editBoard(boardId, (d) => { d.board.push(...cards); if (at.frame) { setFrame(d.board, cards.map((c) => c.id), at.frame); fitBlock(d.board, at.frame); } }, { label: `Generate ${spec.what}` });
   at.shown(cards.map((c) => c.id));
   pokeGenWatch();
   return cards.map((c) => c.id);
@@ -194,7 +197,7 @@ export function checkAgain(id: string) {
 export function runAgain(id: string) {
   void retryJob(id).then((j) => {
     remember([j]);
-    onWaiting(id, (c) => { c.gen!.job = j.id; delete c.gen!.error; });
+    onWaiting(id, (c) => { c.gen!.job = j.id; c.gen!.at = new Date(j.at).toISOString(); delete c.gen!.error; }); // (the elapsed timer starts over)
     pokeGenWatch();
   }, failed('not sent'));
 }

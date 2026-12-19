@@ -1,4 +1,4 @@
-// /api/plan/* — the Plan stage's files: images and video clips pasted or dropped onto a board are kept raw in <project>/ideas/
+// /api/plan/* — pictures, video clips and audio attachments are kept in <project>/ideas/
 // (user content: outside _phantasma/, commit-worthy). Named <slug>-<hash>.<ext>, so pasting the same image twice
 // stores it once. The editor serves them as static files (the project folder is the dev server's public dir).
 import crypto from 'node:crypto';
@@ -18,6 +18,7 @@ function sniff(b: Buffer): string | null {
   if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8) return 'jpg';
   if (b.length > 6 && b.toString('latin1', 0, 3) === 'GIF') return 'gif';
   if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  if (b.length >= 44 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE') return 'wav';
   if (b.length > 12 && b.toString('latin1', 4, 8) === 'ftyp') {
     const brand = b.toString('latin1', 8, 12);
     if (/avif|avis/.test(brand)) return 'avif';
@@ -36,8 +37,9 @@ export function planApi(project: string) {
     if (p === '/api/plan/image' && req.method === 'PUT') {
       // streamed to a temp file (clips can be big), hashed on the way, then named <slug>-<hash>.<ext>
       fs.mkdirSync(dir, { recursive: true });
-      const tmp = path.join(dir, `.upload-${process.pid}-${Date.now()}.tmp`);
-      const out = fs.createWriteStream(tmp);
+      // unique per upload: several can arrive in the same millisecond (a split saves its crops together)
+      const tmp = path.join(dir, `.upload-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.tmp`);
+      const out = fs.createWriteStream(tmp, { flags: 'wx' });
       const h = crypto.createHash('sha1');
       let head = Buffer.alloc(0), n = 0, tooBig = false;
       const claimed = String(url.searchParams.get('type') ?? '').toLowerCase();
@@ -50,9 +52,9 @@ export function planApi(project: string) {
           if (!out.write(c)) await new Promise<void>((r) => { out.once('drain', () => r()); });
         }
       } finally { await new Promise<void>((r) => { out.end(() => r()); }); }
-      if (tooBig) { fs.rmSync(tmp, { force: true }); send(res, 413, { error: 'file too large (60 MB for images, 2 GB for video)' }); return true; }
+      if (tooBig) { fs.rmSync(tmp, { force: true }); send(res, 413, { error: 'file too large (60 MB for images and audio, 2 GB for video)' }); return true; }
       const ext = sniff(head) ?? EXT[claimed];
-      if (!ext) { fs.rmSync(tmp, { force: true }); send(res, 400, { error: 'not a supported image or video (png, jpg, webp, gif, avif, mp4, mov, webm, mkv)' }); return true; }
+      if (!ext) { fs.rmSync(tmp, { force: true }); send(res, 400, { error: 'unsupported file type (png, jpg, webp, gif, avif, mp4, mov, webm, mkv, wav)' }); return true; }
       const name = `${slug(url.searchParams.get('name') ?? 'image')}-${h.digest('hex').slice(0, 8)}.${ext}`;
       const file = path.join(dir, name);
       const existed = fs.existsSync(file);

@@ -136,8 +136,9 @@ export function imageApi(root: string, project: string) {
 
   /** where a picture stands */
   function statusOf(out: string): { state: string; error?: string; stage?: string; done?: number; total?: number; ahead?: number; secs?: number } {
+    // the picture worker is shared by every project: what is ahead of this one counts them all
     const all = jobs.all().filter((x) => x.kind === 'image');
-    const j = all.filter((x) => x.meta.key === out).pop();
+    const j = all.filter((x) => x.meta.key === out && x.project === project).pop();
     const secs = SECS.get(out);
     if (fs.existsSync(path.join(project, out)) && (!j || j.state === 'done')) return { state: 'done', secs };
     if (!j) return { state: 'error', error: 'not running' };

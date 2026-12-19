@@ -218,7 +218,7 @@ export function rigOf(D: RigDoc): Rig {
 export function markChanged(D: RigDoc) { D.ver++; bump(); }
 
 export async function saveRig(D: RigDoc) {
-  const r = await fetch('/api/morph/rig', { method: 'PUT', body: JSON.stringify({ id: D.id, rig: D.rig }) });
+  const r = await fetch('api/morph/rig', { method: 'PUT', body: JSON.stringify({ id: D.id, rig: D.rig }) });
   if (!r.ok) throw new Error(await r.text());
 }
 

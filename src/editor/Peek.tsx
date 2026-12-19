@@ -46,7 +46,7 @@ export const HoverPeek: React.FC = () => {
 export const PeekOverlay: React.FC<{ r: StockRef }> = ({ r }) => {
   const local = useStore((s) => s.media.find((m) => m.id === (r.media ?? refMediaId(r))));
   const src = local
-    ? '/' + (local.proxy ?? local.src).split('/').map(encodeURIComponent).join('/')
+    ? (local.proxy ?? local.src).split('/').map(encodeURIComponent).join('/')
     : r.kind === 'video' ? r.previewHd ?? r.preview : undefined;
   return (
     <div className="peek" onClick={(e) => e.target === e.currentTarget && store.set({ peek: null })}>

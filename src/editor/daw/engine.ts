@@ -9,7 +9,7 @@ import { peaksOf } from './background';
 import { createFx, dbToGain, fxShape, type FxInst } from './effects';
 import type { Peaks } from './peaks';
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
 interface Voice { src: AudioBufferSourceNode; g: GainNode }
 

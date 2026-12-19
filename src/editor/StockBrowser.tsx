@@ -73,7 +73,7 @@ export const StockBrowser: React.FC = () => {
     <div className="stockscreen" style={{ '--tile': `${tile}px` } as React.CSSProperties}>
       <div className="find-bar">
         <StockSelect value={provider} onChange={setProvider} />
-        {noKey ? <span className="warn" title="add a key to phantasma/.env or the song folder's .env and restart the editor">no stock API key set (PIXABAY_API_KEY / PEXELS_API_KEY)</span> : <StockUsage provider={provider} />}
+        {noKey ? <span className="warn" title="add a key to phantasma/.env or the song folder's .env and restart phantasma (npm start)">no stock API key set (PIXABAY_API_KEY / PEXELS_API_KEY)</span> : <StockUsage provider={provider} />}
         <select value={kind} onChange={(e) => setKind(e.target.value as any)}>
           <option value="video">video</option>
           <option value="image">photo</option>
