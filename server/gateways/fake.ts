@@ -56,6 +56,7 @@ const MODELS: Record<string, any[]> = {
       first_frame_image: { type: 'string' },
       last_frame_image: { type: 'string' },
       video_urls: refs(1),
+      audio_urls: refs(1),
       simulate,
     }),
     media('fake-video-frames', 'video', ['Image to Video'], {
@@ -134,7 +135,7 @@ export function fakeTransport(project: string, speed = 1): typeof fetch {
       const last: string | undefined = b.last_frame_image ?? roles.find((r) => r.role === 'last_frame')?.url;
       const others: string[] = [...(b.image_urls ?? []), ...(b.video_urls ?? []), ...(b.mask_url ? [b.mask_url] : [])];
       const files: string[] = [];
-      const labels = [`${b.model}  ${W}x${H}${t.kind === 'video' ? `  ${dur}s` : ''}`, `refs ${others.length}${first ? ' + first frame' : ''}${last ? ' + last frame' : ''}`, '', ...wrap(String(b.prompt ?? '(no prompt)'), Math.max(24, Math.round((W / (H / 28)) * 1.5)), 12)];
+      const labels = [`${b.model}  ${W}x${H}${t.kind === 'video' ? `  ${dur}s` : ''}`, `refs ${others.length}${first ? ' + first frame' : ''}${last ? ' + last frame' : ''}${b.audio_urls?.length ? ` + ${b.audio_urls.length} audio` : ''}`, '', ...wrap(String(b.prompt ?? '(no prompt)'), Math.max(24, Math.round((W / (H / 28)) * 1.5)), 12)];
       for (let k = 0; k < (t.kind === 'image' ? Number(b.n) || 1 : 1); k++) {
         const inputs: string[] = [];
         let n = 0;

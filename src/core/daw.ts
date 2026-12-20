@@ -61,8 +61,9 @@ export function newSession(bpm = 120, offset = 0, beatsPerBar = 4, toVideo = fal
   return { bpm, offset, beatsPerBar, songTempo: true, master: 0, tracks: [], toVideo };
 }
 
-export function newTrack(id: string, src: string, i: number): DawTrack {
-  const name = stemName(src);
+/** `src` '' = an empty track (no stem of its own): blocks pasted or moved onto it carry their own source */
+export function newTrack(id: string, src: string, i: number, label?: string): DawTrack {
+  const name = label ?? stemName(src);
   return { id, name, color: stemColor(name, i), src, volume: 0, pan: 0, fx: [], blocks: [] };
 }
 
@@ -214,6 +215,24 @@ const r6 = (x: number) => Math.round(x * 1e6) / 1e6;
 export function splitBlock(b: DawBlock, t: number, newId: string): [DawBlock, DawBlock] | null {
   if (t <= b.start + MIN_BLOCK || t >= blockEnd(b) - MIN_BLOCK) return null;
   return [trimTo(b, b.start, t)!, trimTo(b, t, blockEnd(b), newId)!];
+}
+
+/**
+ * Join blocks of one track into a single block spanning from the first start to the last end (the opposite of a
+ * split): the pauses between them stay, now as part of the block. That only keeps the sound when every piece comes
+ * from the same stretch of one source (same timeline-to-source mapping) with the same gain / mute, so otherwise this
+ * returns why not. Fade-in comes from the first block, fade-out from the last.
+ */
+export function joinBlocks(blocks: DawBlock[], id?: string): { block: DawBlock } | { error: string } {
+  const bs = [...blocks].sort((x, y) => x.start - y.start);
+  if (bs.length < 2) return { error: 'select two or more blocks' };
+  const a = bs[0], z = bs[bs.length - 1];
+  for (const b of bs) {
+    if (b.src !== a.src) return { error: 'the blocks come from different files' };
+    if (Math.abs(b.start - b.offset - (a.start - a.offset)) > 0.005) return { error: 'the blocks were moved apart from their source — the pauses would play different audio' };
+    if (Math.abs((b.gain ?? 0) - (a.gain ?? 0)) > 0.01 || !!b.mute !== !!a.mute) return { error: 'the blocks differ in gain or mute' };
+  }
+  return { block: clampFades({ ...a, id: id ?? a.id, dur: r6(blockEnd(z) - a.start), fadeIn: a.fadeIn, fadeOut: z.fadeOut }) };
 }
 
 /** Remove [a, b) from a track's blocks (blocks across it are trimmed or split in two). */

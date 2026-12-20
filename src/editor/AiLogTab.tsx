@@ -13,7 +13,7 @@ interface Run extends RunSummary {
   usage?: Record<string, unknown>; events: { t: number; msg: string }[];
 }
 
-export const fetchRuns = async (): Promise<RunSummary[]> => (await (await fetch('/api/ai/runs')).json()).runs ?? [];
+export const fetchRuns = async (): Promise<RunSummary[]> => (await (await fetch('api/ai/runs')).json()).runs ?? [];
 
 /** Poll fn every `ms` while mounted (and immediately). */
 function usePoll(fn: () => void, ms: number, deps: unknown[]) {
@@ -49,7 +49,7 @@ export const AiLogTab: React.FC = () => {
   const live = run?.id === id && run?.status === 'running';
   usePoll(() => {
     if (!id) return setRun(null);
-    fetch(`/api/ai/runs/${id}`).then((r) => (r.ok ? r.json() : null)).then((r) => r && setRun(r)).catch(() => {});
+    fetch(`api/ai/runs/${id}`).then((r) => (r.ok ? r.json() : null)).then((r) => r && setRun(r)).catch(() => {});
   }, live || !run || run.id !== id ? 1000 : 60_000, [id, live]);
 
   return (

@@ -23,7 +23,7 @@ float fbm(vec2 p){ float v=0., a=.5; for(int i=0;i<6;i++){ v+=a*noise(p); p=p*2.
 export type Wrap = 'clamp' | 'repeat' | 'mirror';
 
 /** an offscreen picture a pass can render into and later passes sample */
-export interface Target { tex: WebGLTexture; fb: WebGLFramebuffer; w: number; h: number }
+export interface Target { tex: WebGLTexture; fb: WebGLFramebuffer; w: number; h: number; /** 16-bit float channels (flow fields) */ float?: boolean }
 
 export class GL {
   canvas: HTMLCanvasElement;
@@ -133,20 +133,26 @@ export class GL {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     } else gl.bindTexture(gl.TEXTURE_2D, tex);
   }
-  /** the offscreen target of `name` at w × h */
-  target(name: string, w: number, h: number): Target {
+  /** can passes render into 16-bit float pictures here (signed values: flow fields)? */
+  canFloat(): boolean {
+    const gl = this.gl;
+    return !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+  }
+  /** the offscreen target of `name` at w × h (float: 16-bit float channels, see canFloat) */
+  target(name: string, w: number, h: number, float = false): Target {
     const gl = this.gl;
     let t = this.targets.get(name);
-    if (t && t.w === w && t.h === h) return t;
+    if (t && t.w === w && t.h === h && !!t.float === float) return t;
     if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
     gl.activeTexture(gl.TEXTURE0);
     const tex = this.newTexture();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     const fb = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    t = { tex, fb, w, h };
+    t = { tex, fb, w, h, float };
     this.targets.set(name, t);
     return t;
   }

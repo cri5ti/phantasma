@@ -1,10 +1,15 @@
 // /api/plan/ai/* — the Plan stage's AI side panel, "ideas" tab: a plain streaming chat on the LLM the editor is set to
-// (Claude or OpenAI, resolveLLM falls back to whichever has a key). No tools: it brainstorms, the person decides what
-// becomes a card. The client sends the whole thread each turn (so switching provider mid-conversation just works),
-// plus what is pinned (cards as text, pictures as vision input) and optionally a digest of the board.
+// (Claude or OpenAI, resolveLLM falls back to whichever has a key). It brainstorms; with `tools` (the Plan's, sent by the
+// page with a snapshot of the screen as `context`) it can also act — block out the song, manage boards and cards — the
+// tools run in the page (server/agent.ts). The client sends the whole thread each turn (so switching provider
+// mid-conversation just works), plus what is pinned (cards as text, pictures as vision input) and optionally a digest of
+// the board.
 //   POST /api/plan/ai/chat   {messages:[{role,text}], pinned:{cards:[{title?,text}], images:[path]}, board?:[…], provider?, model?,
 //                             attach?:[{src,from}] (files the words refer to), skill?:{name,output,instructions,mayAsk}}
 //                            → NDJSON {t:'text'|'thinking',d} … {t:'done'} | {t:'error',msg} | {t:'stopped'}
+//                             tools?:[{name,description,input_schema}], context?: string (the screen, as text)
+//                            → also {t:'tool_call',id,name,input}: the page runs it and answers with
+//   POST /api/plan/ai/tool   {id, content, error?}
 //   POST /api/plan/ai/stop
 //   GET|PUT /api/plan/ai/thread   the panel's two conversations (ideas / images) + pins, in <project>/_phantasma/plan-ai.json
 import fs from 'node:fs';
@@ -12,6 +17,7 @@ import path from 'node:path';
 import type OpenAI from 'openai';
 import { chatSkillSystem, withManifest, type SkillSpec } from '../src/core/skills';
 import { getAnthropic, getOpenAI, resolveLLM } from './ai';
+import { agentTurn, toolResult } from './agent';
 import type { AiLog } from './aiLog';
 
 type Send = (res: any, code: number, body: unknown) => void;
@@ -26,12 +32,35 @@ interface ChatIn {
   skill?: Pick<SkillSpec, 'name' | 'output' | 'instructions' | 'mayAsk'>;
   provider?: string;
   model?: string;
+  /** the page's tools: the model may act on the screen */
+  tools?: unknown[];
+  /** what the screen shows, as text (with tools) */
+  context?: string;
 }
 
 const SYSTEM = `You are a creative partner inside a music-video planning board. The person is developing ideas for a music video: characters, places, looks, shots, themes, lyrics imagery.
 Be concrete and visual. Prefer short, specific options over long essays: when you offer several ideas, give them as a short bulleted list, one idea per bullet, each self-contained so it can be dropped on the board as a card by itself.
 Cards the person pinned for this conversation are given as context; build on them and stay consistent with them. Pictures they pinned are attached: look at them and use what you see.
 Do not use headings or preamble. Do not repeat the question.`;
+
+/** with tools: a planning assistant that can also act on the Plan stage */
+const ACT_SYSTEM = `You are the planning assistant inside a music-video editor, on its Plan stage. You brainstorm with the person AND you can change their plan directly with tools.
+
+What is on the Plan stage:
+- The plan timeline: the whole song blocked out into SECTIONS that tile it with no gaps (the first starts at 0, each runs to the next one's start, the last to the song's end). Each section is a card with a title (Intro, Verse 1, Chorus, Bridge, Drop…). Before any blocking there are none: the song is one unsplit block.
+- CUES: precise named sync points on the song's clock, shared with the edit timeline.
+- BOARDS: free canvases of cards (title, text with #tags, pictures). Frames are labelled rectangles holding cards. A section can be put on a board as a REFERENCE card: it shows the section's time in / out / length, and text typed into it goes to the section.
+
+How to work:
+- Act when asked to change something ("block it out", "split at 0:32", "make a board for the chorus", "add three shot ideas per section"); when the person is only exploring, answer in words and offer to apply it.
+- Blocking out: use the song data in the screen snapshot — bar times, the analysis' sections and energy, the lyric lines with their times and section names, cues. Put boundaries on bar starts (snap: "bar") unless the person gave exact times, which you keep (snap: "none"). Prefer set_sections for a full block-out (it keeps existing sections and their references where boundaries stay close). Name every section.
+- Times are seconds on the song's clock (a "m:ss.s" string works too).
+- Read before you change what you can't see: get_board shows a board's cards with their ids.
+- "This", "it", "these" mean the SELECTED cards (listed in the screen snapshot); their pictures come attached to the person's message. With nothing selected, it is what you were just talking about.
+- Pictures: you can look at them (attached ones, or view_images for any card) and cut them, but not make new ones. A picture made of several (a reference grid, contact sheet, storyboard page, sheet of variations) is split with split_image into one card per picture: count its rows and columns and pass them. Then title and describe each new card with update_cards (you get the crops back to look at). crop_image cuts out single regions. When the person wants pictures on cards, never stand in text-only cards for them.
+- Keep the person's work: don't delete or rewrite their cards unless asked. Everything you do can be undone (Ctrl+Z, one step per action).
+- After acting, say briefly what you did (one or two short lines, or a short list). Don't repeat the full content of what you created.
+- When brainstorming without acting, be concrete and visual; give options as a short bulleted list, one self-contained idea per bullet (each can become a card). No headings or preamble.`;
 
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 const MAX_IMG = 5 * 1024 * 1024;
@@ -69,14 +98,18 @@ export function ideasChatApi(project: string, ai: AiLog) {
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new Error('nothing to answer');
     const { provider, model } = resolveLLM(input.provider, input.model);
     const ctx = context(input);
-    const base = input.skill?.instructions ? chatSkillSystem(input.skill) : SYSTEM;
-    const system = ctx ? `${base}\n\n${ctx}` : base;
+    const acting = !input.skill && Array.isArray(input.tools) && input.tools.length > 0;
+    const base = input.skill?.instructions ? chatSkillSystem(input.skill) : acting ? ACT_SYSTEM : SYSTEM;
+    const screen = acting && typeof input.context === 'string' && input.context.trim() ? `<screen>\n${input.context.trim()}\n</screen>` : '';
+    const system = [base, ctx, screen].filter(Boolean).join('\n\n');
     const { all: imgs, named } = loadImages(input.attach, input.pinned?.images);
     const lastOne = msgs[msgs.length - 1];
     msgs[msgs.length - 1] = { ...lastOne, text: withManifest(lastOne.text, named) };
-    const run = ai.start(input.skill ? `skill-${input.skill.name}` : 'plan-ideas', provider, model, system, msgs[msgs.length - 1].text);
+    const run = ai.start(input.skill ? `skill-${input.skill.name}` : acting ? 'plan-assistant' : 'plan-ideas', provider, model, system, msgs[msgs.length - 1].text);
     try {
-      if (provider === 'openai') {
+      if (acting) {
+        await agentTurn({ provider, model, system, messages: msgs, images: imgs, tools: input.tools, emit, signal, run, ai, loadImage });
+      } else if (provider === 'openai') {
         const openai = getOpenAI();
         const last = msgs.length - 1;
         const items: OpenAI.Responses.ResponseInput = msgs.map((m, k) => (m.role === 'user' && k === last && imgs.length
@@ -131,6 +164,11 @@ export function ideasChatApi(project: string, ai: AiLog) {
       fs.writeFileSync(file + '.tmp', JSON.stringify(b));
       fs.renameSync(file + '.tmp', file);
       send(res, 200, { ok: true });
+      return true;
+    }
+    if (p === '/api/plan/ai/tool' && req.method === 'POST') {
+      const b = await body();
+      send(res, toolResult(String(b?.id ?? ''), { content: String(b?.content ?? ''), error: !!b?.error, images: b?.images }) ? 200 : 410, { ok: true });
       return true;
     }
     if (p === '/api/plan/ai/stop' && req.method === 'POST') { turnAbort?.abort(); send(res, 200, { ok: true }); return true; }

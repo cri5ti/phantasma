@@ -13,7 +13,7 @@
 - `shaders/`, `rigs/`: GLSL files ([Shaders](shaders.md)) and character rigs ([Camera, 3D and character layers](camera-and-3d.md#skeleton-layers)).
 - `history/`, `lyrics/versions/`: named snapshots ([History](history.md)).
 - `stock/credits.json`: attribution for stock downloads.
-- `_phantasma/`: generated data: analysis, proxies, thumbnails, the DAW mix, optical flow, the preview cache, job history,
+- `_phantasma/`: generated data: analysis, proxies, thumbnails, the DAW mix, optical flow, the frame cache, job history,
   backups.
 - `out/`: renders ([Render](render.md)).
 - `.env`: API keys for this project. Keys are also read from the phantasma folder ([Getting started](getting-started.md#api-keys)).
@@ -38,8 +38,9 @@ More detail: [design/](../design/).
 - `src/core/`: schema, keyframes and modulation, audio data, tempo grid, project factories.
 - `src/gen/`: generators (visualizers, shapes, text, fills, particles) and the shader loader.
 - `shaders/`: library shaders (`generators/`, `effects/`, `transitions/`).
-- `src/comp/`: the Remotion composition: layers, blending, masks, effects.
-- `src/remotion/`: Remotion entry.
+- `src/render/`: the renderer the preview and exports share: WebGL compositor, decoding / encoding workers, the player,
+  the frame cache, export.
+- `src/comp/`: what clips are made of: transform and look params, masks, generator drawing, effects.
 - `src/editor/`: the React editor (Vite): player, timeline, inspector, Plan, Lyrics, DAW.
 - `server/`: the editor's API: AI gateways, stock providers, jobs, skills, media scanning.
 - `scripts/`: `manage`, `edit`, `render`, `media`, `analyze` command line tools.

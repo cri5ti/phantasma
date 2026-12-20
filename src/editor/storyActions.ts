@@ -25,7 +25,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 
 /** append a client-side step to an AI run's event log */
 const note = (runId: string | undefined, msg: string) =>
-  runId ? fetch(`/api/ai/runs/${runId}/note`, { method: 'POST', body: JSON.stringify({ msg }) }).catch(() => {}) : undefined;
+  runId ? fetch(`api/ai/runs/${runId}/note`, { method: 'POST', body: JSON.stringify({ msg }) }).catch(() => {}) : undefined;
 
 /** Run a labelled long action; surfaces errors in the busy bar instead of throwing. */
 export async function task<T>(label: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -44,7 +44,7 @@ export async function task<T>(label: string, fn: () => Promise<T>): Promise<T | 
 let statusP: Promise<ServiceStatus> | null = null;
 /** cached; pass refresh to re-read keys after editing .env (server restart) */
 export const status = (refresh = false): Promise<ServiceStatus> => {
-  if (!statusP || refresh) statusP = fetch('/api/story/status').then((r) => r.json()).catch((e) => { statusP = null; throw e; });
+  if (!statusP || refresh) statusP = fetch('api/story/status').then((r) => r.json()).catch((e) => { statusP = null; throw e; });
   return statusP;
 };
 
@@ -54,7 +54,7 @@ export const STOCK_ORDER: StockProvider[] = ['pexels', 'pixabay', 'mixkit'];
 export async function stockProviders(preferred?: StockProvider): Promise<StockProvider[]> {
   const st = await status();
   const ok = STOCK_ORDER.filter((p) => st.stock[p]?.available);
-  if (!ok.length) throw new Error('no stock provider configured - set PIXABAY_API_KEY (or PEXELS_API_KEY) in phantasma/.env and restart the editor');
+  if (!ok.length) throw new Error('no stock provider configured - set PIXABAY_API_KEY (or PEXELS_API_KEY) in phantasma/.env and restart phantasma (npm start)');
   return preferred && ok.includes(preferred) ? [preferred, ...ok.filter((p) => p !== preferred)] : ok;
 }
 
@@ -128,7 +128,7 @@ export async function aiCards(llm: LLMChoice, cards: BoardItem[], prompt: string
         : b.kind === 'media' ? `project footage ${b.media}` : b.text ?? '',
       tags: b.tags,
     }));
-    const r = await post<{ data: { ideas: { text: string; tags: string[] }[] }; model: string; runId: string }>('/api/story/cards', { ...llm, context: ctx, cards: payload, task: prompt, mode });
+    const r = await post<{ data: { ideas: { text: string; tags: string[] }[] }; model: string; runId: string }>('api/story/cards', { ...llm, context: ctx, cards: payload, task: prompt, mode });
     store.set({ aiRun: r.runId });
     note(r.runId, `editor: ${cards.length} card(s) in → ${r.data.ideas.length} card(s) out`);
     return { ...r.data, model: r.model, at: new Date().toISOString() };
@@ -137,7 +137,7 @@ export async function aiCards(llm: LLMChoice, cards: BoardItem[], prompt: string
 
 export async function searchStock(provider: StockProvider, q: string, kind: 'video' | 'image' = 'video', page = 1, perPage = 15) {
   const qs = new URLSearchParams({ provider, q, kind, page: String(page), perPage: String(perPage), orientation: store.state.project.width >= store.state.project.height ? 'landscape' : 'portrait' });
-  const r = await fetch(`/api/stock/search?${qs}`);
+  const r = await fetch(`api/stock/search?${qs}`);
   const j = await r.json();
   if (!r.ok) throw Object.assign(new Error(j.error), { rateLimited: !!j.rateLimited });
   return j as { items: StockRef[]; total: number; cached?: boolean };
@@ -157,7 +157,7 @@ export function linkDownloaded(media: MediaItem[]) {
 }
 
 export async function reloadMedia() {
-  const media: MediaItem[] = (await (await fetch('/api/media')).json()).media;
+  const media: MediaItem[] = (await (await fetch('api/media')).json()).media;
   store.set({ media });
   linkDownloaded(media);
   return media;
@@ -172,7 +172,7 @@ export async function watchScan() {
     let seen = false;
     for (let misses = 0; misses < 6;) {
       let st: any = null;
-      try { st = await (await fetch('/api/media/scan/status')).json(); } catch { /* server restarting */ }
+      try { st = await (await fetch('api/media/scan/status')).json(); } catch { /* server restarting */ }
       if (st?.running) {
         seen = true;
         store.set({ scan: { phase: st.phase, done: st.done, total: st.total, file: st.file } });
@@ -190,7 +190,7 @@ export async function watchScan() {
 export async function scanFootage() {
   const before = store.state.media.length;
   await task('Scanning media folders (new clips get proxies)…', async () => {
-    const req = post('/api/media/scan', {});
+    const req = post('api/media/scan', {});
     watchScan();
     await req;
     await reloadMedia();
@@ -205,7 +205,7 @@ export async function checkNewFootage() {
   if (checking || store.state.busy) return;
   checking = true;
   try {
-    const j = await (await fetch('/api/media/stale')).json();
+    const j = await (await fetch('api/media/stale')).json();
     if (j.fresh > 0) await scanFootage();
   } catch { /* server restarting */ } finally { checking = false; }
 }
@@ -228,10 +228,10 @@ export async function downloadPicks(refs: StockRef[]) {
   const uniq = [...new Map(list.map((r) => [refKey(r), r])).values()];
   if (!uniq.length) { await reloadMedia(); return; }
   return task(`Downloading ${uniq.length} clip(s)`, async () => {
-    await post('/api/stock/download', { refs: uniq });
+    await post('api/stock/download', { refs: uniq });
     for (;;) {
       await new Promise((r) => setTimeout(r, 1000));
-      const st = await (await fetch('/api/stock/jobs')).json();
+      const st = await (await fetch('api/stock/jobs')).json();
       const mine = st.jobs.filter((j: any) => uniq.some((u) => refKey(u) === j.key));
       const done = mine.filter((j: any) => j.state === 'done').length;
       const err = mine.filter((j: any) => j.state === 'error');

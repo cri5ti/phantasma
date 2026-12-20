@@ -7,7 +7,7 @@ import { assetsVersion, onAssets } from '../gen/assets';
 import { morphKeys } from '../gen/keyedPicture';
 import { morphPair, rigIdOf } from '../gen/morph';
 import { containerOf } from '../core/timeline';
-import { isShaderTrans, knownTrans, nextClip, prevClip, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
+import { isShaderTrans, knownTrans, nextClip, prevClip, readsPictures, transParams, TRANSITION_TYPES, TRANSITIONS, transWindows } from '../core/transitions';
 import { transDef, transName } from '../comp/transDefs';
 import { ShaderStatus } from './EffectsPanel';
 import { anchorOf, PickMenu, Popover } from './PickMenu';
@@ -37,7 +37,7 @@ function pictures(a: Layer, b: Layer, media: MediaItem[]): [string, string] | nu
   return ma && mb ? [ma.src, mb.src] : null;
 }
 const NO_MORPH = 'Morph needs two picture clips; these two cross fade.';
-const NO_SHADER = 'A transition shader needs the pictures of both clips; a composition has none of its own, so these cross fade.';
+const NO_SHADER = 'This transition needs the pictures of both clips; a composition has none of its own, so these cross fade.';
 
 /** every kind of transition: the built-ins and the transition shaders */
 const TypeMenu: React.FC<{ current?: string; pick: (t: TransitionType) => void }> = ({ current, pick }) => {
@@ -183,7 +183,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
           <TypeRow current={tr.type} pick={(t) => setTransType(id, t)} />
           <div className="hint">{def.hint}.</div>
           {shader ? <ShaderStatus id={tr.type} /> : null}
-          {shader && [from, to].some((l) => l.kind === 'comp') ? <div className="hint warn">{NO_SHADER}</div> : null}
+          {readsPictures(tr.type) && [from, to].some((l) => l.kind === 'comp') ? <div className="hint warn">{NO_SHADER}</div> : null}
           {tr.type === 'morph' && !pics ? <div className="hint warn">{NO_MORPH}</div> : null}
           {tr.type === 'morph' && pics ? (
             <div className="tp-types">

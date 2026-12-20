@@ -48,10 +48,13 @@
 - **Boards**
   - Drag cards onto a board: move them there (**Alt**: copy)
   - Hold dragged cards over a page card or a board: it opens while dragging (**Esc** puts them back)
-- **Blocking timeline**
-  - Delete: take the blocks off the timeline
-  - Alt + drag: place freely
-  - Double-click: new card at that time
+- **Timeline**
+  - Double-click a section / S: split it (S: at the pointer, else at the playhead)
+  - Drag a boundary: move it (Alt: free) · double-click a boundary: remove it
+  - Enter / double-click the label: name the section
+  - Delete: merge the selected sections into the one before
+  - Drag sections onto the board: add them as references
+  - Space: play / pause · L: loop the selected section (again: stop) · Home: to the start
 - **Tab**: to Edit
 
 ## Lyrics
@@ -107,7 +110,8 @@
   - Click lane: playhead
   - Drag lane: select a range across tracks
   - Click, Shift-click: select
-  - Drag a block: move (also to another track; a drop overwrites)
+  - Drag a block: move (also to another track; a drop overwrites). Hold Shift while dragging to keep the timing and only change track
+  - Right-click a block: Join the selected blocks of a track into one (keeps the pauses; bakes a new file when they were moved apart), Split here, Delete
   - Drag block edges: trim
   - Drag top corners: fade in / out
   - Double-click: split there
@@ -168,6 +172,14 @@
   - ⌘/Ctrl + ← →: its previous / next keyframe
   - Enter / Esc: into its field / let it go
   - A: auto-key on / off
+- **Path mask on the player**
+  - Click: a corner point while drawing (click and drag: a curve); otherwise select a shape or add a point on an edge
+  - Enter / double-click / the first point: close the polygon
+  - Drag a point / inside a shape: move it / the whole shape
+  - Double-click a point: corner ↔ smooth
+  - Alt+click or right-click a point: delete the point; Alt+drag a handle: move it alone
+  - Delete: delete the selected shape
+  - Esc: stop drawing, deselect, leave
 - **View**
   - Ctrl + wheel: zoom (timeline, or the player)
   - Shift + wheel: scroll the timeline

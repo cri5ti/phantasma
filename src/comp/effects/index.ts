@@ -2,10 +2,10 @@
 // filter on the clip (any clip, compositions included); as soon as a pixel effect (key, edge blur, project shader) is in
 // the list, everything up to the last of those runs on the GPU, in list order, and later colour effects go back to the
 // filter. Used the same way by the editor and the final render.
-import { cancelRender, getRemotionEnvironment } from 'remotion';
+import { reportProblem } from '../../render/problems';
 import { effectsOf } from '../../core/effects';
 import { evalParams, type EvalCtx, type ParamDef, type Values } from '../../core/params';
-import type { Layer } from '../../core/types';
+import type { Layer, Resample } from '../../core/types';
 import type { FrameCtx } from '../../gen/types';
 import { applyShader, isShaderId, shaderFile, shaderInfo, shaderLast } from '../../gen/userShaders';
 import { drawKeyed, KEY_PARAMS, keySpec, type KeyView } from '../chromaKey';
@@ -13,10 +13,14 @@ import { GRADE_PARAMS, gradeSpec, tintMatrix, type GradeSpec } from '../common';
 import { scratch } from '../draw';
 import { applyEdgeBlur, EDGE_PARAMS, edgePad, type Sides } from './edgeBlur';
 import { applyGrade } from './grade';
+import { MOTION_PARAMS } from './motion';
+import { applySharpen, SHARPEN_PARAMS, sharpenSpec } from './sharpen';
+import { TRACK_PARAMS } from './track';
 
 export { NO_SIDES, type Sides } from './edgeBlur';
 
-export type EffectKind = 'color' | 'key' | 'edge' | 'shader';
+/** track: moves the clip (its transform), no pixels of its own to run · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
+export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'motion' | 'sharpen';
 
 export interface EffectDef {
   type: string;
@@ -33,6 +37,9 @@ export const EFFECTS: EffectDef[] = [
   { type: 'tones', name: 'Tones', kind: 'color', params: grade('Color · Tones'), hint: 'blacks to whites, split toning' },
   { type: 'channels', name: 'Channels', kind: 'color', params: grade('Color · Channels'), hint: 'gain, lift and gamma per channel' },
   { type: 'key', name: 'Green screen', kind: 'key', params: KEY_PARAMS, hint: 'key out a screen colour' },
+  { type: 'track', name: 'Motion track', kind: 'track', params: TRACK_PARAMS, hint: 'follow a shape tracked on another clip: position, scale, rotation' },
+  { type: 'motionblur', name: 'Motion blur', kind: 'motion', params: MOTION_PARAMS, hint: 'a camera shutter: blurs what the clip\'s keyframes, track and the project camera move' },
+  { type: 'sharpen', name: 'Sharpen', kind: 'sharpen', params: SHARPEN_PARAMS, hint: 'unsharp mask at the size the clip is shown at (enlarges it first), in its place in the stack: for footage enlarged to a bigger canvas' },
   { type: 'edgeblur', name: 'Edge blur', kind: 'edge', params: EDGE_PARAMS, hint: 'the edges of the picture bleed out into a large blur' },
 ];
 
@@ -60,7 +67,7 @@ export function effectSteps(layer: Layer, ec: EvalCtx, list = effectsOf(layer)):
   for (const e of list) {
     if (!e.enabled) continue;
     const def = effectDef(e.type);
-    if (!def) continue;
+    if (!def || def.kind === 'track' || def.kind === 'motion') continue;
     const v = evalParams(e.params, def.params, ec);
     if (def.kind !== 'color') out.push({ id: e.id, def, v });
     else {
@@ -143,6 +150,10 @@ export interface Picture {
   need: Sides;
   /** pixels per stage px worth keeping when the picture grows */
   res: number;
+  /** output pixels per stage px it is shown at (what Sharpen enlarges it to); unset: not enlarged */
+  shown?: number;
+  /** how enlarging is done (the composition's Scaling) */
+  resample?: Resample;
 }
 
 const MAX_SIDE = 8192, MAX_AREA = 16e6;
@@ -177,6 +188,22 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
         pad: { l: p.pad.l + add.l, t: p.pad.t + add.t, r: p.pad.r + add.r, b: p.pad.b + add.b },
       };
     }
+    case 'sharpen': {
+      const sp = sharpenSpec(s.v);
+      if (!sp) return p;
+      // enlarged to the size it is shown at (never shrunk, within what the GPU takes comfortably), then sharpened there
+      const want = p.shown ? p.shown / ((p.sx + p.sy) / 2) : 1;
+      const k = want > 1.02 ? Math.min(want, MAX_SIDE / Math.max(p.w, p.h), Math.sqrt(MAX_AREA / (p.w * p.h))) : 1;
+      const outW = Math.max(p.w, Math.round(p.w * k)), outH = Math.max(p.h, Math.round(p.h * k));
+      const kx = outW / p.w, ky = outH / p.h;
+      const sx = p.sx * kx, sy = p.sy * ky;
+      const out = scratch(key, outW, outH);
+      applySharpen(sp, p.img as TexImageSource, p.w, p.h, outW, outH, sp.radius * (sx + sy) / 2, p.resample ?? 'bicubic', out);
+      return { ...p, img: out.canvas, w: outW, h: outH, sx, sy, unit: p.unit * (kx + ky) / 2 };
+    }
+    case 'track':
+    case 'motion':
+      return p;
     case 'shader': {
       const sh = shaderInfo(s.def.type);
       if (!sh) return p;
@@ -188,7 +215,7 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
 
 /**
  * Run the pixel steps over a picture. `id` names the canvases (one clip's). Returns the input itself when nothing
- * applied. A failing effect is skipped in the editor; a final render stops instead of coming out without it.
+ * applied. A failing effect is skipped in the editor; an export stops instead of coming out without it (render/problems.ts).
  */
 export function runEffects(id: string, input: Picture, steps: Step[], f: FrameCtx, matte = false): Picture {
   let p = input;
@@ -196,8 +223,7 @@ export function runEffects(id: string, input: Picture, steps: Step[], f: FrameCt
     try {
       p = runStep(`${id}:fx${i}`, p, s, f, matte && i === steps.length - 1);
     } catch (e) {
-      if (getRemotionEnvironment().isRendering) cancelRender(e as Error);
-      else console.error(`[phantasma] effect ${s.def.type} failed`, e);
+      reportProblem(`effect ${s.def.type} failed`, e);
     }
   });
   return p;

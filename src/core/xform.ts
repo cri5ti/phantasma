@@ -53,6 +53,16 @@ export function project3(m: Mat3, [x, y]: XY): XY {
   return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w];
 }
 
+/** a·b: b first, then a */
+export function mul3(a: Mat3, b: Mat3): Mat3 {
+  const o = new Array(9) as number[];
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+  return o as Mat3;
+}
+
+/** a 2D affine matrix (DOMMatrix a b c d e f) as a homography */
+export const affine3 = (m: { a: number; b: number; c: number; d: number; e: number; f: number }): Mat3 => [m.a, m.c, m.e, m.b, m.d, m.f, 0, 0, 1];
+
 /** null when the layer shows as a line or a point (scale 0, turned edge-on) */
 export function invert3(m: Mat3): Mat3 | null {
   const [a, b, c, d, e, f, g, h, i] = m;

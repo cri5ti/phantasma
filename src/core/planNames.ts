@@ -40,6 +40,8 @@ export interface Names {
   from: (at: Place) => Found[];
   /** the names of `from`: what an `@` in words written at `at` can be taken for */
   visible: (at: Place) => string[];
+  /** where a card's words are read when pulled into a request from another scope */
+  context: (at: Place, caller?: Place) => Place;
   /** why `@name` stands for nothing where it was looked for */
   missing: (name: string) => string;
   pageName: (board: string) => string;
@@ -65,27 +67,48 @@ export function namesOf(p: P): Names {
   const pageName = (id: string) => boards.find((b) => b.id === id)?.name ?? id;
   const global = new Set(boards.filter((b) => b.global).map((b) => b.id));
 
-  /** the steps of the search from a place, each a test of whether a named card is in reach at that step */
-  const cache = new Map<string, ((h: Handle) => boolean)[]>();
   const keyOf = (at: Place) => `${at.board}\n${at.card ?? ''}\n${at.frame ?? ''}`;
-  const steps = (at: Place) => {
+  const scopesCache = new Map<string, Place[]>();
+  const scopes = (at: Place): Place[] => {
     const key = keyOf(at);
-    let out = cache.get(key);
-    if (out) return out;
-    out = [];
+    const cached = scopesCache.get(key);
+    if (cached) return cached;
+    const out: Place[] = [];
     let board = at.board;
     const cards = boardCards(p, board);
     let frames = at.card ? framesAround(at.card, cards) : at.frame ? [at.frame, ...framesAround(at.frame, cards)] : [];
     const seen = new Set<string>();
     while (!seen.has(board)) {
       seen.add(board);
-      const b = board;
-      for (const f of frames) out.push((h) => h.board === b && h.frames[0] === f, (h) => h.board === b && h.frames.includes(f));
-      out.push((h) => h.board === b && !h.frames.length, (h) => h.board === b);
+      for (const frame of frames) out.push({ board, frame });
+      out.push({ board });
       const o = owners.get(board);
       if (!o) break;
       frames = framesAround(o.card.id, boardCards(p, o.board));
       board = o.board;
+    }
+    scopesCache.set(key, out);
+    return out;
+  };
+
+  const context = (at: Place, caller?: Place): Place => {
+    const own = scopes(at)[0];
+    if (!caller) return own;
+    const around = scopes(caller);
+    // Shared instructions in a surrounding frame or page use the more specific scope that brought them in.
+    return around.some((s) => s.board === own.board && s.frame === own.frame) ? around[0] : own;
+  };
+
+  /** each scope tries its direct cards first, then the cards in its nested frames */
+  const cache = new Map<string, ((h: Handle) => boolean)[]>();
+  const steps = (at: Place) => {
+    const key = keyOf(at);
+    let out = cache.get(key);
+    if (out) return out;
+    out = [];
+    for (const { board, frame } of scopes(at)) {
+      out.push((h) => h.board === board && h.frames[0] === frame,
+        (h) => h.board === board && (!frame || h.frames.includes(frame)));
     }
     out.push((h) => global.has(h.board));
     cache.set(key, out);
@@ -118,6 +141,7 @@ export function namesOf(p: P): Names {
     find,
     from,
     visible: (at) => from(at).map((f) => f.name),
+    context,
     missing: (name) => {
       const list = byName.get(name.toLowerCase());
       if (!list) return `no card is named @${name}`;

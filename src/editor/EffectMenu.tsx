@@ -30,7 +30,7 @@ const EffectMenu: React.FC<{ clips: Layer[] }> = ({ clips }) => {
   const add = (type: string) => { addEffect(ids, type); close(); };
   const builtIn = (...types: string[]): PickItem[] => types.map((type) => {
     const d = EFFECTS.find((x) => x.type === type)!;
-    return { key: type, label: d.name, disabled: off(d.kind), hint: off(d.kind) ? 'needs the clip\'s pixels: not on compositions' : d.hint, run: () => add(type) };
+    return { key: type, label: d.name, disabled: off(d.kind), hint: off(d.kind) ? 'needs the clip\'s pixels: tick Precompose on the composition first' : d.hint, run: () => add(type) };
   });
   const [library, own] = useShaderGroups('effect', 'Stylize', add, { disabled: off('shader') });
   return (
@@ -38,6 +38,8 @@ const EffectMenu: React.FC<{ clips: Layer[] }> = ({ clips }) => {
       [
         { title: 'Colour', items: builtIn('color', 'tones', 'channels') },
         { title: 'Key & blur', items: builtIn('key', 'edgeblur') },
+        { title: 'Detail', items: builtIn('sharpen') },
+        { title: 'Motion', items: builtIn('track', 'motionblur') },
       ],
       [{ title: 'Looks', hint: 'a starting grade: sets up the Color and Tones effects', items: Object.keys(GRADE_PRESETS).map((k) => ({ key: k, label: k, run: () => { applyLook(ids, k); close(); } })) }],
       [library],

@@ -354,7 +354,7 @@ async function fetchText(file: string): Promise<string> {
       if (provided[path] === undefined) throw new Error(`no shaders/${path} in the library`);
       return provided[path];
     }
-    url = `/_lib/shaders/${encodePath(path)}`;
+    url = `_lib/shaders/${encodePath(path)}`;
   } else url = assetUrl(file);
   const r = await fetch(url, { cache: 'no-store' });
   if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
@@ -447,7 +447,7 @@ export interface ShaderFiles {
 
 /** editor: what shader files there are */
 export async function listShaderFiles(): Promise<ShaderFiles> {
-  const j = await (await fetch('/api/shaders')).json();
+  const j = await (await fetch('api/shaders')).json();
   return { files: j.files ?? [], library: (j.library ?? []).map((f: string) => LIB + f) };
 }
 

@@ -1,8 +1,8 @@
 # Plan stage
 
 The place to shape ideas before (and while) they become shots: free-form **boards** of cards, images pasted straight
-into text, tags written inline, references and prompts prepared per shot, and a **blocking timeline** to lay the
-cards out against the song. It grew out of the storyboard's idea board and overlaps it on purpose: the storyboard tab
+into text, tags written inline, references and prompts prepared per shot, and a **timeline** that blocks the song out
+into sections to plan around. It grew out of the storyboard's idea board and overlaps it on purpose: the storyboard tab
 and the lyrics drawer still show the default board; over time the Plan stage replaces them.
 
 Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (images). Mode `plan` in the top bar.
@@ -33,8 +33,9 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   side panel, the board's right-click menu or the inspector; not inherited by the pages under them). A name that is only
   elsewhere is not seen: it is red like any unknown name, and says where it is. The first step with a match decides;
   **two or more cards in that step are ambiguous**: highlighted (hover: where they are), left as written in prompts and reported with the
-  references that point nowhere. A prompt box reads from the frame of the selection (`promptPlace`); a name inside a
-  used card is read from that card. Typing `@` lists the current page's names first, then the others that can be seen,
+  references that point nowhere. A prompt box reads from the frame of the selection (`promptPlace`). A used card's names
+  read from its own scope unless it was pulled into generation from a frame, timeline block, or page inside that scope.
+  In that case they read from the inner scope. Typing `@` lists the current page's names first, then the others that can be seen,
   with their page.
   In the card's text a name is highlighted with a tiny picture of the named card (click: full size).
 - **Reference list**: a card whose words name other cards lists them once each at its top (picture, name, page when it
@@ -46,8 +47,8 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   open it with the cards still in hand; drop them on the canvas or a board, Esc / elsewhere leaves them where they were.
   `moveCards` keeps ids, slots and pages, and references follow.
 - `BoardItem` (`core/types.ts`) gained kinds `image | character | location | shot` and fields `w` (card width),
-  `image` (path inside `ideas/`), `camera`, `prompt` (shot prompt override) and `slot { start, dur, lane }` (the
-  card's block on the timeline; seconds on the song clock).
+  `image` (path inside `ideas/`), `camera`, `prompt` (shot prompt override) and `slot { start, dur, lane }` (on a
+  section card: where it starts on the song clock; `dur` follows from the next section).
 - Images live raw in `<project>/ideas/<name>-<sha1/8>.<ext>` — user content, outside `_phantasma/`, commit-worthy.
   `PUT /api/plan/image?name=…&type=…` (raw body) stores one (same bytes → same file); `GET /api/plan/images` lists them.
   No thumbnails are generated: the editor serves the originals (local), `loading="lazy"`.
@@ -72,7 +73,7 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   Resizing one of several selected cards scales the others and the spacing between them.
 - **Text size** (`textSize`, px): + / −, or the slider in the right-click menu. On a picture-only card + / − scales
   the card. A reference has its own height and text size.
-- **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `stock` / `media` / `group` are carriers, not kinds). Anything can be linked, blocked on the timeline or turned into a storyboard shot; a card's prompt is its text + camera + the cards it links to.
+- **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `stock` / `media` / `group` are carriers, not kinds). Anything can be linked or turned into a storyboard shot; a card's prompt is its text + camera + the cards it links to.
 - Double-click the canvas for a card there. A card holding only pictures is just the picture. Right-click a picture: make main, move left / right, delete.
 - **Markdown** in card text (`core/cardMarkdown.ts`, deliberately small): `**bold**`, `- ` / `1. ` lists (indent to
   nest), `` `code` `` and ``` fenced blocks, which have a copy button. Code is literal: no tags, images or mentions
@@ -124,19 +125,42 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
 - Inspector (`Inspector.tsx`): the selected card in full. For **shots**: camera, timing, and the **prompt** composed by
   `composePrompt()` from the shot text + camera + the Character / Location / Style (…) cards it links to, with the
   reference images gathered from the shot and those cards. Editing the prompt keeps your wording (`prompt`);
-  *recompose* drops it. *Prompt pack* copies every shot's prompt, timing and references as markdown.
-- Blocking timeline (`Timeline.tsx`): select cards on the canvas — a **+** button appears in the timeline bar and
-  hovering the lanes shows a snapped ghost of where they would go; click to place (the button appends after the last
-  block). Move/resize blocks; snap to bars,
-  beats, seconds (Alt = free); sections of the tempo map shown as bands. **→ Storyboard** replaces the storyboard's
-  shots in the blocked range with the blocked shot cards (`slotsToShots`; footage is still picked there).
+  *recompose* drops it.
+- Timeline (`Timeline.tsx`): the song blocked out into **sections** that tile it with no gaps (first at 0, last to the
+  song's end). Sections are cards in `plan.timeline.board`, addressed as the pseudo-board `TIMELINE` (`boardCards`,
+  `refTarget` and `editBoard` know it; it is not a board you can open). `slot.start` is the truth; `tileSections` keeps
+  order, the first start at 0 and every `dur` in step after each edit (`editSections` in `actions.ts`). Split
+  (double-click / S), boundary drag (snaps to the grid and to cues; Alt = free), name (Enter), merge (Delete; the time
+  goes to the section before). Cues are `project.cues`, shared with the Edit timeline. Sections dragged onto a board
+  (`SECTIONS_MIME`) become `ref` cards shown as cards (`sectionRefs`, stacked vertically); the card shows the section's
+  in / out / length, read-only (`CardView` `span`). The selection is the timeline's own (`secSel`), and `pl.goTo`
+  shows a section reference's section there. The Edit timeline draws the sections as its **P** layer (`PlanLane`).
+  The old per-card blocking (lanes of cards with `slot`s on each board) is gone; old `slot`s on board cards are ignored.
 
-History: edits are filed under the `plan` scope (labels from `cardsVerb` in `history/scopes.ts`).
+- AI that acts (`tools.ts`, `server/agent.ts`): with **act** on (and no skill running), the Ideas chat sends the Plan's
+  tool definitions and a text snapshot of the screen (`planContext`: song grid, analysis sections, timed lyrics,
+  sections, cues, boards) with each message. `server/agent.ts` runs a generic tool loop (Claude adaptive thinking, or the
+  OpenAI Responses API); each tool call goes to the page on the turn's NDJSON stream (`tool_call`), runs there
+  (`runAgentTool`, `editor/agentTools.ts`) as one labelled store edit ("AI · …"), and the result comes back via
+  `POST /api/plan/ai/tool`. The thread stays client-held text; earlier actions are summarised into it as
+  `[actions taken: …]`. Other screens can offer their own tools the same way. A tool result can carry pictures
+  (`images`: project paths) — the server attaches them to the tool result (Claude image blocks / OpenAI input_image),
+  which is how `view_images`, `split_image` and `crop_image` let the model see what it cuts. The cutting is in the
+  page (`imageOps.ts`, at up to 1600 px: a gutter line is ≥90% the gutters' colour; rows are found first, then columns
+  only within them so a header band does not break the vertical gutters; forced rows × cols snap each cut to the
+  nearest gutter; border trim; canvas crops saved to `ideas/`). In act mode the selected cards' pictures are attached
+  to the message ("this"), and `update_cards` keeps a card's pictures when it replaces its text.
+  Files attached to a message (`Msg.files`: pictures as ideas/ paths, text files inline) are part of the thread:
+  text files go into the model's copy of the message as `<file name=…>` blocks; pictures go as images (this message's
+  and the latest earlier ones, up to 6). Chips and the text reader are `editor/ChatFiles.tsx`, kept generic for the
+  other chats.
+
+History: edits are filed under the `plan` scope (labels from `cardsVerb` / `sectionsVerb` in `history/scopes.ts`).
 
 ## Open / next
 
 - Migrate the default board into `plan.boards` and drop the storyboard's tab once the Storyboard stage is retired.
 - Image library panel (`GET /api/plan/images`: unused images, reuse), image URL import (needs an explicit fetch).
-- Playhead + audio waveform in the blocking timeline; send blocks to the *edit* timeline directly (gen layers).
+- Send sections to the *edit* timeline directly (gen layers); a prompt pack per section from what is planned around it.
 - Per-model prompt templates (Veo / Runway / Kling / Sora length and syntax), negative prompts, seed/reference slots.
 - Consistency checker: shots that mention a character by name without linking its card.

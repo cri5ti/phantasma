@@ -42,7 +42,7 @@ export function layerTracks(l: Layer): KeyTrack[] {
   const out: KeyTrack[] = [];
   const defs = layerDefs(l);
   const seen = new Set<string>();
-  const add = (map: ParamMap, prefix: string, ds: ParamDef[], group?: string) => {
+  const add = (map: ParamMap, prefix: string, ds: ParamDef[], group?: string, name?: (key: string) => string | undefined) => {
     const keys = [...ds.map((d) => d.key), ...Object.keys(map)]; // params without a def (renamed in a scene) still show
     for (const k of keys) {
       const path = prefix + k;
@@ -51,11 +51,11 @@ export function layerTracks(l: Layer): KeyTrack[] {
       const v = map[k];
       if (!isAnimated(v) || !v.$k?.length) continue;
       const d = ds.find((x) => x.key === k);
-      out.push({ path, label: paramLabel(d ?? { key: k }), group: group ?? d?.group ?? 'Params', keys: [...v.$k].sort((a, b) => a.t - b.t) });
+      out.push({ path, label: name?.(k) ?? paramLabel(d ?? { key: k }), group: group ?? d?.group ?? 'Params', keys: [...v.$k].sort((a, b) => a.t - b.t) });
     }
   };
   add(l.params, 'p.', defs);
-  l.masks.forEach((m, i) => add(m.params, `m.${m.id}.`, getGen(m.gen)?.params ?? [], `Mask ${i + 1}`));
+  l.masks.forEach((m, i) => add(m.params, `m.${m.id}.`, getGen(m.gen)?.params ?? [], `Mask ${i + 1}`, (k) => (k.startsWith('path_') ? `Shape ${(m.shapes ?? []).findIndex((x) => `path_${x.id}` === k) + 1} path` : undefined)));
   for (const e of effectsOf(l)) {
     const def = effectDef(e.type);
     add(e.params, `e.${e.id}.`, def?.params ?? [], def?.name ?? e.type);

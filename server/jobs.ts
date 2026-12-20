@@ -8,12 +8,15 @@
 //   jobs.spawn({...})  the registry runs the commands itself (one after the other), queues by lane (one GPU job at a
 //                      time), parses "@progress <what> <done> <total> [detail]" lines, kills the process tree on cancel
 //   jobs.track({...})  something that runs elsewhere (the render, the media scan) reports into the registry
+// One registry for the whole process, shared by every project (so the GPU lane is shared too): each job remembers the
+// project it was started for (server/context.ts) and the endpoints show only the jobs of the project that asks.
 // The preview cache is deliberately not here (it restarts on every scrub and has its own bar on the ruler).
 // Nor are generations (Plan → Generate): they have their own list and history (generateApi.ts).
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PastJob } from '../src/core/jobs';
+import { currentProject } from './context';
 
 export type JobState = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
@@ -40,6 +43,8 @@ export interface JobView {
   meta: Record<string, unknown>;
   cancellable: boolean;
   lane: string;
+  /** the project folder it runs for (absent: started outside any project) */
+  project?: string;
 }
 
 export interface Step { cmd: string; args: string[]; cwd?: string; label?: string }
@@ -81,36 +86,36 @@ interface Job extends JobView {
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 
+/** where a project remembers its ended jobs */
+const historyFile = (project: string) => path.join(project, '_phantasma', 'jobs-history.jsonl');
+
 class Jobs {
   private list: Job[] = [];
   private seq = 0;
-  private file?: string;
-
-  /** the file ended jobs are remembered in */
-  keep(file: string) { this.file = file; }
 
   private record(j: Job) {
     // a picture made for a generation is in the generations' history
-    if (!this.file || j.kept || j.meta.gen) return;
+    if (!j.project || j.kept || j.meta.gen) return;
     j.kept = true;
     const past: PastJob = { kind: j.kind, title: j.title, state: j.state, queuedAt: j.queuedAt, startedAt: j.startedAt, finishedAt: j.finishedAt, error: j.error };
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.appendFileSync(this.file, `${JSON.stringify(past)}\n`);
+      const file = historyFile(j.project);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, `${JSON.stringify(past)}\n`);
     } catch (e) { console.error('[jobs] history', e); }
   }
 
-  history(limit = 1000): PastJob[] {
-    if (!this.file) return [];
+  /** the ended jobs of a project, newest first */
+  history(project: string, limit = 1000): PastJob[] {
     let lines: string[];
-    try { lines = fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean).slice(-limit); } catch { return []; }
+    try { lines = fs.readFileSync(historyFile(project), 'utf8').split('\n').filter(Boolean).slice(-limit); } catch { return []; }
     return lines.reverse().flatMap((l) => { try { return [JSON.parse(l) as PastJob]; } catch { return []; } });
   }
 
   private mk(kind: string, title: string, lane: string, meta: Record<string, unknown>, cancellable: boolean): Job {
     const j: Job = {
       id: ++this.seq, kind, title, state: 'queued', done: 0, total: 0, detail: '', step: '', queuedAt: Date.now(), startedAt: null, finishedAt: null,
-      etaMs: null, log: [], meta, cancellable, lane, steps: [], stepNo: 0, stepCount: 1, proc: null, p0: null,
+      etaMs: null, log: [], meta, cancellable, lane, steps: [], stepNo: 0, stepCount: 1, proc: null, p0: null, project: currentProject()?.dir,
     };
     this.list.push(j);
     return j;
@@ -126,11 +131,17 @@ class Jobs {
     return { ...v, etaMs: eta, log: j.log.slice(-60) };
   }
 
-  /** everything the panel shows: unfinished jobs, errors until dismissed, a finished one for a minute */
-  all(): JobView[] {
+  /** everything the panel shows: unfinished jobs, errors until dismissed, a finished one for a minute — of one
+   *  project when given */
+  all(project?: string): JobView[] {
     const now = Date.now();
     this.list = this.list.filter((j) => j.state === 'queued' || j.state === 'running' || j.state === 'error' || now - (j.finishedAt ?? now) < KEEP_DONE_MS);
-    return this.list.map((j) => this.view(j));
+    return this.list.filter((j) => !project || j.project === project).map((j) => this.view(j));
+  }
+
+  /** a project has jobs queued or running (it can't be renamed meanwhile) */
+  busy(project: string): boolean {
+    return this.list.some((j) => j.project === project && (j.state === 'queued' || j.state === 'running'));
   }
 
   private progress(j: Job, done: number, total: number, detail?: string) {
@@ -272,13 +283,17 @@ class Jobs {
     return true;
   }
 
-  dismiss(id?: number) {
-    this.list = this.list.filter((j) => (id === undefined ? !(j.state === 'done' || j.state === 'error' || j.state === 'cancelled') : j.id !== id || j.state === 'queued' || j.state === 'running'));
+  /** forget a finished job, or (no id) every finished job of the project */
+  dismiss(id: number | undefined, project?: string) {
+    const ended = (j: Job) => j.state === 'done' || j.state === 'error' || j.state === 'cancelled';
+    this.list = this.list.filter((j) => (id === undefined ? !(ended(j) && (!project || j.project === project)) : j.id !== id || !ended(j)));
   }
 
-  /** a job of this kind and meta key already queued / running? (so a repeated click does not queue it twice) */
+  /** a job of this kind and meta key already queued / running in this project? (so a repeated click does not queue
+   *  it twice) */
   active(kind: string, key: string): boolean {
-    return this.list.some((j) => j.kind === kind && j.meta.key === key && (j.state === 'queued' || j.state === 'running'));
+    const project = currentProject()?.dir;
+    return this.list.some((j) => j.kind === kind && j.meta.key === key && j.project === project && (j.state === 'queued' || j.state === 'running'));
   }
 }
 
@@ -299,12 +314,12 @@ export const jobs: Jobs = (G.__mvJobs ??= new Jobs());
 Object.setPrototypeOf(jobs, Jobs.prototype); // one kept from before a reload gets the methods as they are now
 
 type Send = (res: any, code: number, body: unknown) => void;
-/** /api/jobs* endpoints (mounted by vite.config.ts) */
-export async function jobsApi(req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> {
+/** /api/jobs* endpoints of a project (mounted by server/projectApi.ts) */
+export async function jobsApi(project: string, req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> {
   const p = url.pathname;
-  if (p === '/api/jobs' && req.method === 'GET') { send(res, 200, { jobs: jobs.all() }); return true; }
-  if (p === '/api/jobs/history' && req.method === 'GET') { send(res, 200, { jobs: jobs.history() }); return true; }
+  if (p === '/api/jobs' && req.method === 'GET') { send(res, 200, { jobs: jobs.all(project) }); return true; }
+  if (p === '/api/jobs/history' && req.method === 'GET') { send(res, 200, { jobs: jobs.history(project) }); return true; }
   if (p === '/api/jobs/cancel' && req.method === 'POST') { send(res, 200, { ok: jobs.cancel(Number((await body()).id)) }); return true; }
-  if (p === '/api/jobs/dismiss' && req.method === 'POST') { const { id } = await body(); jobs.dismiss(id === undefined ? undefined : Number(id)); send(res, 200, { ok: true }); return true; }
+  if (p === '/api/jobs/dismiss' && req.method === 'POST') { const { id } = await body(); jobs.dismiss(id === undefined ? undefined : Number(id), project); send(res, 200, { ok: true }); return true; }
   return false;
 }

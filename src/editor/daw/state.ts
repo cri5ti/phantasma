@@ -3,12 +3,13 @@
 import { useRef, useSyncExternalStore } from 'react';
 import type { Draft } from 'immer';
 import {
-  blockEnd, carve, isDawTempo, DETECT_DEFAULTS, detectRegions, dawSections, estimateTempo, GRID_STEPS, naturalSort, newEffect, newSession, newTrack,
+  blockEnd, carve, isDawTempo, joinBlocks, DETECT_DEFAULTS, detectRegions, dawSections, estimateTempo, GRID_STEPS, naturalSort, newEffect, newSession, newTrack,
   shiftTime, sliceRange, snapTime, spans, splitBlock, type DetectOpts,
 } from '../../core/daw';
 import { Tempo } from '../../core/tempo';
 import type { DawBlock, DawFxType, DawSession, DawTrack, Project } from '../../core/types';
 import { store, type EditOpts } from '../store';
+import { bakeBlocks } from './mixdown';
 import { engine } from './engine';
 
 export interface Range { a: number; b: number; tracks: string[] }
@@ -149,7 +150,7 @@ let filesCache: DawFiles | null = null;
 export async function listFiles(force = false): Promise<DawFiles> {
   if (filesCache && !force) return filesCache;
   try {
-    const r = await fetch('/api/daw/files');
+    const r = await fetch('api/daw/files');
     if (!r.ok) throw new Error(String(r.status));
     filesCache = await r.json();
   } catch {
@@ -177,6 +178,19 @@ export function addTracks(files: string[]) {
   added.forEach((t) => toDetect.add(t.id));
   if (!dw.get().track && added[0]) dw.set({ track: added[0].id });
   for (const t of added) void engine.load(t.src).then(() => detectPending());
+}
+
+/** a new track with no audio of its own, after `after` (default: the focused track, else at the end) */
+export function addEmptyTrack(after?: string) {
+  const s = session();
+  const names = new Set(s.tracks.map((t) => t.name));
+  let n = s.tracks.length + 1;
+  while (names.has(`Track ${n}`)) n++;
+  const t = newTrack(uid('t'), '', s.tracks.length, `Track ${n}`);
+  const at = s.tracks.findIndex((x) => x.id === (after ?? ui.track));
+  editDaw((d) => { d.tracks.splice(at < 0 ? d.tracks.length : at + 1, 0, t); }, { label: `Add ‘${t.name}’` });
+  dw.set({ track: t.id });
+  return t;
 }
 
 let wantTempo = false;
@@ -217,7 +231,7 @@ export function redetect(trackId: string, merge?: string, opts: DetectOpts = ui.
 
 /** decode every stem the session uses */
 export function loadAll() {
-  const srcs = new Set(session().tracks.flatMap((t) => [t.src, ...t.blocks.map((b) => b.src)]));
+  const srcs = new Set(session().tracks.flatMap((t) => [t.src, ...t.blocks.map((b) => b.src)]).filter(Boolean));
   for (const s of srcs) void engine.load(s).then(() => detectPending());
 }
 
@@ -256,6 +270,55 @@ export function splitSmart() {
   if (r) return splitAt([r.a, r.b]);
   const t = engine.position();
   splitAt([t], ui.sel.length ? new Set(ui.sel) : undefined);
+}
+
+/** the selected blocks of each track (≥ 2) to join; `exact`: one block can replay the source as it is, else they must be baked */
+export function joinPlan(ids: Iterable<string>): { groups: { track: DawTrack; blocks: DawBlock[]; exact: boolean }[]; error?: string } {
+  const set = new Set(ids), groups: { track: DawTrack; blocks: DawBlock[]; exact: boolean }[] = [];
+  for (const t of session().tracks) {
+    const blocks = t.blocks.filter((b) => set.has(b.id)) as DawBlock[];
+    if (blocks.length >= 2) groups.push({ track: t, blocks, exact: !('error' in joinBlocks(blocks)) });
+  }
+  return { groups, error: groups.length ? undefined : 'select two or more blocks on one track' };
+}
+
+/**
+ * Join the selected blocks of each track into one block, keeping the pauses between them. Blocks still lined up with
+ * their source become one longer block of the same file; anything else (moved apart, mixed gain) is baked into a new
+ * WAV in the project, pauses as silence.
+ */
+export async function joinSelection(ids: Iterable<string> = ui.sel) {
+  const { groups } = joinPlan(ids);
+  if (!groups.length) return;
+  const baked = new Map<string, { src: string; start: number; dur: number }>();
+  const todo = groups.filter((g) => !g.exact);
+  if (todo.length) {
+    store.set({ busy: `Baking ${todo.length > 1 ? `${todo.length} tracks` : 'the blocks'} into one audio file…` });
+    try {
+      for (const g of todo) baked.set(g.blocks[0].id, await bakeBlocks(g.blocks, `${g.track.name} joined`));
+      store.set({ busy: null });
+    } catch (e: any) {
+      store.set({ busy: `⚠ Join failed: ${e?.message ?? e}` });
+      return;
+    }
+  }
+  const gone = new Set(groups.flatMap((g) => g.blocks.map((b) => b.id))), first = new Map(groups.map((g) => [g.blocks[0].id, g]));
+  const newId = new Map([...first.keys()].map((id) => [id, baked.has(id) ? uid('b') : id]));
+  editDaw((d) => {
+    for (const t of d.tracks) {
+      t.blocks = t.blocks.flatMap((b) => {
+        const g = first.get(b.id);
+        if (g) {
+          const bk = baked.get(b.id);
+          if (bk) return [{ id: newId.get(b.id)!, src: bk.src, start: bk.start, offset: 0, dur: bk.dur }];
+          return [(joinBlocks(g.blocks) as { block: DawBlock }).block];
+        }
+        return gone.has(b.id) ? [] : [b];
+      });
+    }
+  }, { label: `Join ${gone.size} blocks` });
+  dw.set({ sel: [...newId.values()], range: null });
+  if (baked.size) loadAll();
 }
 
 /** delete the range (cut out of its tracks) or the selected blocks */
@@ -300,6 +363,7 @@ export function copySelection(cut = false) {
   const t0 = r ? r.a : Math.min(...items.map((x) => x.b.start)), ti0 = Math.min(...items.map((x) => x.ti));
   clip = items.map(({ ti, b }) => ({ ti: ti - ti0, b: { ...b, start: b.start - t0 } }));
   if (cut) deleteSelection();
+  return clip.map(({ b }) => b);
 }
 
 /** paste at t, the clipboard's first track onto `base` (default: the focused track) */
@@ -374,6 +438,19 @@ export function moveTrack(id: string, dir: -1 | 1) {
     if (i < 0 || j < 0 || j >= d.tracks.length) return;
     [d.tracks[i], d.tracks[j]] = [d.tracks[j], d.tracks[i]];
   });
+}
+
+/** drag-reorder: put `id` before / after the track `target` */
+export function reorderTrack(id: string, target: string, after: boolean) {
+  if (id === target) return;
+  editDaw((d) => {
+    const i = d.tracks.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    const [t] = d.tracks.splice(i, 1);
+    const j = d.tracks.findIndex((x) => x.id === target);
+    if (j < 0) { d.tracks.splice(i, 0, t); return; }
+    d.tracks.splice(after ? j + 1 : j, 0, t);
+  }, { label: 'Reorder tracks' });
 }
 
 export function addFx(trackId: string, type: DawFxType) {

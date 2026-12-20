@@ -6,15 +6,16 @@ import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { mdBlocks } from '../../core/cardMarkdown';
 import { promptPlace } from '../../core/gen';
-import { boardCards, isBox, imageUrl } from '../../core/plan';
+import { imageUrl, SECTIONS_MIME, TIMELINE } from '../../core/plan';
 import { findSkill, invocationOf, openInputs } from '../../core/skills';
 import type { SkillAnswer, SkillQuestion } from '../../core/types';
 import { useLLM } from '../usePersist';
 import { store, useStore } from '../store';
 import { genInfo, imageSize, pinImageCard, pinTextCards, uploadImage, isImageFile, type GenInfo } from './actions';
-import { STEP_CHOICES, aiNow, clearPins, dropSkill, pinFirst, randomSeed, setOpts, deleteMsg, redoIdeas, redoImages, stopImages, userBefore, stopSlot, loadAI, newThread, pin, pinnedPictures, pinSelection, resolvePins, sendIdeas, sendImages, setBoardCtx, setTab, stopIdeas, togglePin, unpin, useAI, type Msg, type Tab } from './ai';
+import { STEP_CHOICES, attachFiles, detachFile, setFiles, isTextFile, type ChatFile, setAct, aiNow, clearPins, dropSkill, pinFirst, randomSeed, setOpts, deleteMsg, redoIdeas, redoImages, stopImages, userBefore, stopSlot, loadAI, newThread, pin, pinnedPictures, pinSelection, resolvePins, selectionPins, pinsFor, isPinned, sendIdeas, sendImages, setBoardCtx, setTab, stopIdeas, togglePin, unpin, useAI, type Msg, type Tab } from './ai';
 import { useAtOptions } from './Card';
 import { Lightbox } from './Lightbox';
+import { FileChips, TextPreview } from '../ChatFiles';
 import { AskForm } from './skills/AskForm';
 import { useCompletion } from './skills/complete';
 import { callsSkill, ModelBar } from './skills/ModelBar';
@@ -37,9 +38,21 @@ export const AIPanel: React.FC = () => {
   const pins = useAI((s) => s.pins);
   const skill = useAI((s) => s.skill);
   const boardCtx = useAI((s) => s.board);
+  const act = useAI((s) => s.act);
+  const files = useAI((s) => s.files);
+  const fileIn = useRef<HTMLInputElement>(null);
+  /** a text file being read (an attached one, or one in a sent message) */
+  const [reading, setReading] = useState<{ name: string; text: string; cut?: boolean } | null>(null);
+  /** open an attached file: a picture in the viewer (stepping through the pictures it came with), a text file in the reader */
+  const openFile = (f: ChatFile, among: ChatFile[]) => {
+    if (f.k === 'text') { setReading(f); return; }
+    const srcs = among.flatMap((x) => (x.k === 'image' ? [x.src] : []));
+    setZoom({ src: f.src, list: srcs });
+  };
   const opts = useAI((s) => s.opts);
   const [menu, setMenu] = useState(false);
   const sel = usePlan((s) => s.sel);
+  usePlan((s) => s.secSel); // re-render as sections are selected on the plan timeline (counted in selCount)
   const board = usePlan((s) => s.board);
   const project = useStore((s) => s.project);
   const [llm, setLLM] = useLLM();
@@ -65,7 +78,7 @@ export const AIPanel: React.FC = () => {
   const allPics = list.flatMap((m) => m.images ?? []);
   const isBusy = list.some((m) => m.pending);
 
-  useEffect(() => { void loadAI(); fetch('/api/story/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => { /* no status */ }); void genInfo().then(setInfo).catch(() => { /* none */ }); }, []);
+  useEffect(() => { void loadAI(); fetch('api/story/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => { /* no status */ }); void genInfo().then(setInfo).catch(() => { /* none */ }); }, []);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [list, tab]);
   useEffect(() => {
     const f = (e: Event) => { const d = (e as CustomEvent<{ tab: Tab; text?: string }>).detail; if (d.tab) setTab(d.tab); if (d.text !== undefined) setText(d.text); setTimeout(() => inRef.current?.focus(), 30); };
@@ -80,7 +93,8 @@ export const AIPanel: React.FC = () => {
   const ref0 = pics[0];
   useEffect(() => { setRefDims(null); if (ref0) void imageSize(ref0).then(setRefDims); }, [ref0]);
   const sz = info?.sizes.find((s) => s.id === size) ?? info?.sizes.find((q) => q.id === '16:9') ?? { w: 1024, h: 576, id: '16:9', label: '' };
-  const selCount = boardCards(project, board).filter((c) => sel.includes(c.id) && !isBox(c) && c.kind !== 'ref').length;
+  // what is selected and not pinned yet: cards on the canvas, sections on the plan timeline
+  const selCount = selectionPins().filter((p) => !isPinned(p)).length;
   const imagesOff = tab === 'images' && info && !info.ready;
 
   const llmChoice = { provider, model: llm.model && svc?.[provider]?.models?.includes(llm.model) ? llm.model : undefined };
@@ -92,7 +106,7 @@ export const AIPanel: React.FC = () => {
   };
   const go = async () => {
     const t = text;
-    if (!t.trim()) return;
+    if (!t.trim() && !(tab === 'ideas' && files.length)) return;
     if (tab === 'images') {
       setText(''); setEditing(null);
       void sendImages(t, pics.length && edSize === 'match' ? null : pics.length ? (info?.sizes.find((q) => q.id === edSize) ?? sz) : sz, count);
@@ -110,7 +124,7 @@ export const AIPanel: React.FC = () => {
   };
   const onEdit = (m: Msg) => {
     setText(m.text);
-    if (tab === 'ideas') setEditing(m.id);
+    if (tab === 'ideas') { setEditing(m.id); setFiles(m.files ?? []); }
     else if (m.req) {
       // bring back what the message was made with: the picture it edited, and its size
       if (m.req.ref) pinFirst({ k: 'image', src: m.req.ref });
@@ -123,23 +137,34 @@ export const AIPanel: React.FC = () => {
   };
   const onRedo = (id: string) => { if (tab === 'ideas') redoIdeas(id, llmChoice); else redoImages(id); };
 
-  // drops on the panel: cards dragged from the canvas, or picture files, are pinned
+  // drops on the panel: cards dragged from the canvas, sections from the plan timeline, or picture files, are pinned
   const onDrop = (e: React.DragEvent) => {
     setOver(false);
     const raw = e.dataTransfer.getData('application/x-mv-plan-cards');
+    const secs = e.dataTransfer.getData(SECTIONS_MIME);
     const files = [...e.dataTransfer.files].filter((f) => isImageFile(f));
-    if (raw) {
+    if (secs) {
+      e.preventDefault();
+      const j = JSON.parse(secs) as { ids: string[] };
+      const ps = pinsFor(TIMELINE, j.ids);
+      pin(...ps);
+      pl.toast(`pinned ${ps.length} section(s) to the conversation`);
+    } else if (raw) {
       e.preventDefault();
       const j = JSON.parse(raw) as { board: string; ids: string[] };
-      const cards = boardCards(store.state.project, j.board).filter((c) => j.ids.includes(c.id) && !isBox(c) && c.kind !== 'ref');
-      pin(...cards.map((c) => ({ k: 'card' as const, board: j.board, id: c.id })));
-      pl.toast(`pinned ${cards.length} card(s) to the conversation`);
+      const ps = pinsFor(j.board, j.ids);
+      pin(...ps);
+      pl.toast(`pinned ${ps.length} to the conversation`);
+    } else if (tab === 'ideas' && [...e.dataTransfer.files].length) {
+      // files dropped while writing to the AI go with the next message (pictures and text files)
+      e.preventDefault();
+      void attachFiles([...e.dataTransfer.files]);
     } else if (files.length) {
       e.preventDefault();
       void Promise.all(files.map((f) => uploadImage(f))).then((paths) => { pin(...paths.map((src) => ({ k: 'image' as const, src }))); pl.toast(`pinned ${paths.length} picture(s)`); }, (err) => pl.toast(`picture not saved: ${err?.message ?? err}`));
     }
   };
-  const canDrop = (e: React.DragEvent) => e.dataTransfer.types.includes('application/x-mv-plan-cards') || e.dataTransfer.types.includes('Files');
+  const canDrop = (e: React.DragEvent) => e.dataTransfer.types.includes('application/x-mv-plan-cards') || e.dataTransfer.types.includes(SECTIONS_MIME) || e.dataTransfer.types.includes('Files');
 
   return (
     <div className={`ai-panel ${over ? 'drop' : ''}`}
@@ -164,22 +189,23 @@ export const AIPanel: React.FC = () => {
             </select>
           ) : null}
           <label className="ai-chk" title="send the text of this board's cards along, so ideas fit what is already there"><input type="checkbox" checked={boardCtx} onChange={(e) => setBoardCtx(e.target.checked)} /> board</label>
+          <label className="ai-chk" title="let the AI change the plan when you ask: block out the song, name sections, cues, boards and cards. It sees the song (bars, analysis, lyrics), the timeline and the boards. Every change is one undo step (Ctrl+Z)."><input type="checkbox" checked={act} onChange={(e) => setAct(e.target.checked)} /> act</label>
         </div>
       ) : (
         <div className="ai-sub dim">local · DreamLite Mobile{info?.loaded ? ' · model warm' : ''}</div>
       )}
-      {tab === 'ideas' && !llmOk ? <div className="ai-note err">No AI provider is configured — {svc?.[provider]?.why}, then restart the editor.</div> : null}
+      {tab === 'ideas' && !llmOk ? <div className="ai-note err">No AI provider is configured — {svc?.[provider]?.why}, then restart phantasma (npm start).</div> : null}
       {imagesOff ? <div className="ai-note err">The local image model is not set up — see the top of analyze/imgworker.py (the .venv-mflux env).</div> : null}
 
       <div className="ai-msgs">
         {!list.length ? (
           <div className="ai-hint dim">
             {tab === 'ideas'
-              ? <>Brainstorm with the AI. Pin cards (drag them here, or right-click → Pin to AI) and it builds on them. Drag an idea, or any selected text, onto the canvas to make a card.</>
+              ? <>Brainstorm with the AI. Pin cards (drag them here, or right-click → Pin to AI) and it builds on them. Drag an idea, or any selected text, onto the canvas to make a card. Attach pictures or text files with <L.Paperclip size={11} /> (or paste / drop them).</>
               : <>Describe a picture and it is made on this machine. Pin a picture (or a card with one) and your next message becomes an <b>edit</b> of it. Drag results onto the canvas, or onto a card to add them to it.</>}
           </div>
         ) : null}
-        {list.map((m) => <Message key={m.id} m={m} tab={tab} locked={tab === 'ideas' && isBusy} onEdit={onEdit} onRedo={onRedo} onZoom={(src) => setZoom({ src, list: allPics })} />)}
+        {list.map((m) => <Message key={m.id} m={m} tab={tab} locked={tab === 'ideas' && isBusy} onEdit={onEdit} onRedo={onRedo} onZoom={(src) => setZoom({ src, list: allPics })} onFile={openFile} />)}
         <div ref={endRef} />
       </div>
 
@@ -189,6 +215,7 @@ export const AIPanel: React.FC = () => {
             <span key={r.pin.k === 'card' ? `${r.pin.board}/${r.pin.id}` : r.pin.src} className={`ai-pin ${tab === 'images' && r.src && r.src === pics[0] ? 'ref' : ''}`} title={r.pin.k === 'image' ? 'a pinned picture — click to view it' : r.src ? 'a pinned card — click the picture to view it, the name to find the card' : 'a pinned card: its text goes with every message (click to find it)'}
               onClick={() => {
                 if (r.pin.k === 'image' && r.src) { setZoom({ src: r.src, list: pics.length ? pics : [r.src] }); return; }
+                if (r.pin.k === 'card' && r.pin.board === TIMELINE) { pl.goTo({ board: TIMELINE, id: r.pin.id }); return; }
                 if (r.pin.k === 'card') { if (r.pin.board !== pl.get().board) pl.open(r.pin.board); pl.set({ sel: [r.pin.id], focus: { id: r.pin.id, n: Date.now() } }); }
               }}>
               {r.src ? <img src={imageUrl(r.src)} alt="" title="click to view full screen" onClick={(e) => { e.stopPropagation(); setZoom({ src: r.src!, list: pics.includes(r.src!) ? pics : [r.src!] }); }} /> : <L.StickyNote />}
@@ -196,7 +223,7 @@ export const AIPanel: React.FC = () => {
               <L.X onClick={(e) => { e.stopPropagation(); unpin(r.pin); }} />
             </span>
           ))}
-          {selCount ? <button className="ai-pinsel" onClick={() => pl.toast(`pinned ${pinSelection()} card(s)`)} title="keep the selected cards in the conversation"><L.Pin /> pin {selCount} selected</button> : null}
+          {selCount ? <button className="ai-pinsel" onClick={() => pl.toast(`pinned ${pinSelection()} selected`)} title="keep the selected cards and timeline sections in the conversation"><L.Pin /> pin {selCount} selected</button> : null}
           {resolved.length > 1 ? <button className="ai-pinsel" onClick={clearPins} title="unpin everything">clear</button> : null}
         </div>
         {tab === 'images' ? (
@@ -237,17 +264,23 @@ export const AIPanel: React.FC = () => {
             <button className="x" onClick={dropSkill} title="stop following it: back to ordinary brainstorming"><L.X /></button>
           </div>
         ) : null}
-        {editing ? <div className="ai-editing"><L.Pencil /> reworking an earlier message — it is sent as a new one, the old one stays <button onClick={() => { setEditing(null); setText(''); }} title="cancel the edit"><L.X /></button></div> : null}
+        {editing ? <div className="ai-editing"><L.Pencil /> reworking an earlier message — it is sent as a new one, the old one stays <button onClick={() => { setEditing(null); setText(''); setFiles([]); }} title="cancel the edit"><L.X /></button></div> : null}
+        {tab === 'ideas' ? <FileChips files={files} onOpen={(f) => openFile(f as ChatFile, files)} onRemove={detachFile} /> : null}
         <div className="sk-in">
         {tab === 'ideas' ? complete.popup : null}
         <textarea ref={inRef} value={text} rows={3} disabled={!!imagesOff}
-          placeholder={tab === 'ideas' ? (skill ? `Reply to /${skill}… (Enter sends)` : 'Ask for ideas… (Enter sends · /ai or a skill, @ for cards · paste a picture)') : pics.length ? 'What should change in the pinned picture? (Enter sends)' : 'Describe a picture… (Enter sends · paste a picture to edit it)'}
+          placeholder={tab === 'ideas' ? (skill ? `Reply to /${skill}… (Enter sends)` : 'Ask for ideas… (Enter sends · /ai or a skill, @ for cards · paste or attach pictures and text files)') : pics.length ? 'What should change in the pinned picture? (Enter sends)' : 'Describe a picture… (Enter sends · paste a picture to edit it)'}
           onChange={(e) => { setText(e.target.value); if (tab === 'ideas') complete.sync(); }}
           onClick={() => { if (tab === 'ideas') complete.sync(); }}
           onKeyUp={(e) => { if (tab === 'ideas' && !['Tab', 'Escape', 'Enter'].includes(e.key)) complete.sync(); }}
           onBlur={complete.close}
           // a pasted picture is pinned in front: in the images tab the next message edits it, in the ideas tab the AI sees it
           onPaste={(e) => {
+            if (tab === 'ideas') {
+              const got = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || isTextFile(f));
+              if (got.length) { e.preventDefault(); void attachFiles(got); }
+              return;
+            }
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
             if (!files.length) return;
             e.preventDefault();
@@ -256,9 +289,20 @@ export const AIPanel: React.FC = () => {
           onKeyDown={(e) => { e.stopPropagation(); if (tab === 'ideas' && complete.onKeyDown(e)) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void go(); } if (e.key === 'Escape') { if (isBusy && tab === 'ideas') stopIdeas(); else (e.target as HTMLElement).blur(); } }} />
         {modelBar ? <ModelBar model={`${provider === 'claude' ? 'Claude' : 'OpenAI'} · ${llmChoice.model ?? svc?.[provider]?.model ?? '…'}`} note={llmOk ? undefined : 'no key'} test={!llmOk} title="the model this command will use: the AI panel’s own, chosen at the top of the panel" /> : null}
         </div>
-        {isBusy && tab === 'ideas' ? <button className="accent stop" onClick={stopIdeas}><L.Square size={12} /> Stop</button>
-          : <button className="accent" disabled={!text.trim() || (tab === 'ideas' && isBusy) || (tab === 'ideas' ? !llmOk : !!imagesOff)} onClick={() => void go()}>{tab === 'images' && pics.length ? 'Edit' : tab === 'images' ? 'Generate' : 'Send'}</button>}
+        <div className="ai-send">
+          {tab === 'ideas' ? (
+            <>
+              <button className="ai-clip" onClick={() => fileIn.current?.click()} title="attach files to this message: pictures (the AI sees them) or text files (their words go along). You can also paste or drop them here."><L.Paperclip /></button>
+              <input ref={fileIn} type="file" multiple hidden accept="image/*,text/*,.txt,.md,.markdown,.json,.csv,.tsv,.srt,.vtt,.lrc,.ass,.yaml,.yml,.xml,.html,.fountain,.rtf,.log"
+                onChange={(e) => { const l = [...(e.target.files ?? [])]; e.target.value = ''; if (l.length) void attachFiles(l).then(() => inRef.current?.focus()); }} />
+            </>
+          ) : null}
+          <span className="grow" />
+          {isBusy && tab === 'ideas' ? <button className="accent stop" onClick={stopIdeas}><L.Square size={12} /> Stop</button>
+            : <button className="accent" disabled={(!text.trim() && !(tab === 'ideas' && files.length)) || (tab === 'ideas' && isBusy) || (tab === 'ideas' ? !llmOk : !!imagesOff)} onClick={() => void go()}>{tab === 'images' && pics.length ? 'Edit' : tab === 'images' ? 'Generate' : 'Send'}</button>}
+        </div>
       </div>
+      {reading ? <TextPreview file={reading} onClose={() => setReading(null)} /> : null}
       {zoom ? <Lightbox src={zoom.src} onClose={() => setZoom(null)} list={zoom.list} onNav={(src) => setZoom({ ...zoom, src })} /> : null}
     </div>
   );
@@ -295,11 +339,13 @@ const OptionsMenu: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   );
 };
 
-const Message: React.FC<{ m: Msg; tab: Tab; locked: boolean; onEdit: (m: Msg) => void; onRedo: (id: string) => void; onZoom: (src: string) => void }> = ({ m, tab, locked, onEdit, onRedo, onZoom }) => {
+const Message: React.FC<{ m: Msg; tab: Tab; locked: boolean; onEdit: (m: Msg) => void; onRedo: (id: string) => void; onZoom: (src: string) => void; onFile: (f: ChatFile, among: ChatFile[]) => void }> = ({ m, tab, locked, onEdit, onRedo, onZoom, onFile }) => {
   const pins = useAI((s) => s.pins);
   if (m.role === 'user') return (
     <div className="ai-msg user">
-      <div className="txt">{m.text}</div>{m.ctx?.length ? <div className="ctx">{m.ctx.map((c, i) => <span key={i}>{c}</span>)}</div> : null}
+      {m.text ? <div className="txt">{m.text}</div> : null}
+      {m.files?.length ? <FileChips files={m.files} onOpen={(f) => onFile(f as ChatFile, m.files!)} /> : null}
+      {m.ctx?.length ? <div className="ctx">{m.ctx.map((c, i) => <span key={i}>{c}</span>)}</div> : null}
       <div className="hov">
         <button disabled={locked} onClick={() => onEdit(m)} title="load this back into the box to reword it — it is sent as a new message, this one stays"><L.Pencil /></button>
         <button disabled={locked || (tab === 'images' && !m.req)} onClick={() => onRedo(m.id)} title={tab === 'ideas' ? 'another answer — added under the old one' : 'make it again with new seeds'}><L.RotateCw /></button>
@@ -353,7 +399,12 @@ const Message: React.FC<{ m: Msg; tab: Tab; locked: boolean; onEdit: (m: Msg) =>
           </div>
         </>
       ) : null}
-      {m.pending && !m.text && tab === 'ideas' ? <div className="dim">…</div> : null}
+      {m.acts?.length ? (
+        <div className="ai-did">
+          {m.acts.map((a, i) => <div key={i} className={a.ok ? '' : 'bad'} title={a.name}>{a.ok ? <L.Check /> : <L.TriangleAlert />} {a.summary}</div>)}
+        </div>
+      ) : null}
+      {m.pending && !m.text && !m.acts?.length && tab === 'ideas' ? <div className="dim">…</div> : null}
       {m.stopped ? <div className="dim"><L.Square size={11} /> stopped</div> : null}
       {tab === 'images' && m.pending && (m.slots ?? []).filter((x) => !x.done).length > 1 ? <div className="ai-acts"><button onClick={() => stopImages(m.id)} title="stop the ones still queued or being made"><L.Square /> stop all</button></div> : null}
       {m.error ? <div className="err"><L.TriangleAlert /> {m.error}</div> : null}

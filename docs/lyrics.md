@@ -28,7 +28,10 @@ Design notes: [design/lyrics.md](../design/lyrics.md).
 - With **meter** on, each line shows its syllable count and a rhyme letter. Lines that are too dense for the tempo are
   flagged.
 - Word tags: dragging across words offers **keep** (the AI may not change the word), **replace** and **note**.
-- **Raw** accepts pasted lyrics. `[Verse 1]` headers split the text into blocks.
+- **Raw** accepts pasted lyrics. `[Verse 1]` headers split the text into blocks. **Timing** puts an SRT-like
+  `00:11.85 --> 00:14.59` stamp in front of every sung line, taken from the timed lyrics. Editing a stamp moves that
+  line in the song, and a stamp typed on a line with no timing yet gives it timed words. This works on the main lyrics
+  only.
 
 ## Timeline
 

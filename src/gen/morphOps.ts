@@ -500,11 +500,11 @@ export async function inpaintHidden(P: MorphPair, L: RigLayer, s: Side): Promise
   for (let i = 0; i < m.length; i++) { md.data[i * 4] = md.data[i * 4 + 1] = md.data[i * 4 + 2] = m[i]; md.data[i * 4 + 3] = 255; }
   mc.getContext('2d')!.putImageData(md, 0, 0);
   for (const [f, c] of [[`${name}.img.png`, cv], [`${name}.mask.png`, mc]] as const) {
-    const r = await fetch(`/api/morph/tmp?file=${encodeURIComponent(f)}`, { method: 'PUT', body: await png(c) });
+    const r = await fetch(`api/morph/tmp?file=${encodeURIComponent(f)}`, { method: 'PUT', body: await png(c) });
     if (!r.ok) throw new Error(await r.text());
   }
   const res = await segRequest({ op: 'inpaint', name });
-  const img = await createImageBitmap(await (await fetch(`/${res.path}?t=${Date.now()}`)).blob());
+  const img = await createImageBitmap(await (await fetch(`${res.path.replace(/^\/+/, '')}?t=${Date.now()}`)).blob());
   // only the filled part goes in (feathered), opaque there; the rest of the layer's pixels (and their alpha) stay
   const fc = document.createElement('canvas');
   fc.width = w; fc.height = h;

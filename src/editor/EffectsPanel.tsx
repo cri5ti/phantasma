@@ -15,6 +15,8 @@ import { insp, pickNext, useFiltering, useInsp } from './insp';
 import { ParamField } from './ParamField';
 import { PlainProp, Section } from './Props';
 import { store, useStore } from './store';
+import { toast } from './toast';
+import { TrackControls } from './TrackControls';
 
 export const EffectsPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   const multi = useStore((s) => s.sel.layerIds?.filter((id) => id !== layer.id) ?? []);
@@ -34,6 +36,7 @@ export const EffectsPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   return (
     <Section id="Effects" title={list.length ? `Effects (${list.length})` : 'Effects'}
       right={<span className="addmask"><button ref={button} className={adding ? 'on' : ''} onClick={toggle} title="add an effect to the clip">+ effect <L.ChevronDown /></button></span>}>
+      <MatchPick layer={layer} ids={clips.map((l) => l.id)} />
       {list.length ? null : <div className="hint">Colour, green screen, edge blur and shader effects. They apply to the clip's picture from the top down.</div>}
       {list.map((e, i) => <EffectCard key={e.id} layer={layer} fx={e} rowId={rowIds[i]} first={i === 0} last={i === list.length - 1} />)}
       {list.length && multi.length ? <div className="btns"><button onClick={() => copyEffects(layer, multi)} title="replace the effects of the other selected clips with these (settings and keyframes)">Copy effects to {multi.length} selected</button></div> : null}
@@ -74,9 +77,12 @@ const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boo
       {open ? (
         <div className="mask-b">
           {!def ? <div className="hint">Unknown effect “{fx.type}” — it does nothing here.</div> : null}
-          {def && !worksOn(layer, def) ? <div className="hint err">Needs the clip's pixels: it does nothing on a composition.</div> : null}
+          {def && !worksOn(layer, def) ? <div className="hint err">Needs the clip's pixels: tick Precompose on the composition clip, or it does nothing.</div> : null}
           {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
           {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
+          {def?.kind === 'track' ? <TrackControls layer={layer} fx={fx} /> : null}
+          {def?.kind === 'motion' && worksOn(layer, def) ? <div className="hint">Blurs the clip's movement — keyframes, its track and the project camera. A clip that holds still shows no blur.</div> : null}
+          {def?.kind === 'sharpen' ? <div className="hint">Enlarges the clip to the size it is shown at and sharpens it there, at its place in the stack: effects above it work on the footage's own pixels, effects below it (film grain, glow) on the sharpened frame-size picture. Raise Radius for footage that is enlarged a lot.</div> : null}
           {fx.type === 'color' || fx.type === 'tones' ? <LookPick layer={layer} /> : null}
           {defs.map((d, i) => (
             <React.Fragment key={d.key}>
@@ -86,6 +92,32 @@ const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boo
           ))}
         </div>
       ) : null}
+    </div>
+  );
+};
+
+/** match these clips' colours to another clip: press, then click that clip on the timeline. `At the cut` looks only at the frames where the two meet. */
+const MatchPick: React.FC<{ layer: Layer; ids: string[] }> = ({ layer, ids }) => {
+  const armed = useStore((s) => (s.matchPick?.ids.includes(layer.id) ? (s.matchPick.cut ? 'cut' : 'shot') : null));
+  // leaving the clip, or closing the panel, ends the wait
+  useEffect(() => () => { if (store.state.matchPick?.ids.includes(layer.id)) store.set({ matchPick: null }); }, [layer.id]);
+  if (layer.kind !== 'video' && layer.kind !== 'image') return null;
+  const press = (cut: boolean) => () => {
+    if (armed === (cut ? 'cut' : 'shot')) return store.set({ matchPick: null });
+    store.set({ matchPick: { ids, cut } });
+    toast(`Click the clip on the timeline to match to${cut ? ' (the one it touches)' : ''} · Esc cancels`);
+  };
+  const n = ids.length > 1 ? ` (${ids.length} clips)` : '';
+  return (
+    <div className="gradebox">
+      <button className={armed === 'shot' ? 'on' : ''} onClick={press(false)} style={{ flex: 1 }}
+        title="grade this clip to look like another: press, then click that clip on the timeline. Its Channels and Color effects are set from a few frames of each (a Tones effect stays as it is)">
+        <L.Pipette /> {armed === 'shot' ? 'Click the clip…' : `Match shot${n}`}
+      </button>
+      <button className={armed === 'cut' ? 'on' : ''} onClick={press(true)} style={{ flex: 1 }}
+        title="the same, judged only by the frames where this clip meets the one you click (the end of one, the start of the other), so the picture carries on across the cut. The clips must touch">
+        <L.Pipette /> {armed === 'cut' ? 'Click the clip…' : `Match at cut${n}`}
+      </button>
     </div>
   );
 };

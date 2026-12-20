@@ -14,7 +14,7 @@ import type { LyricSheet, SheetBlock, SheetLine, WordTag } from '../../core/type
 import { store, useStore } from '../store';
 import { editSheet, lx, sheet, toast, useLx, useSheet, ZOOM_MAX, ZOOM_MIN, type WordSel } from './state';
 import { askText, blockMenu } from './menus';
-import { attachCard, detachCard, seedFromSong } from './actions';
+import { applyRaw, attachCard, detachCard, seedFromSong, sungLineTimes } from './actions';
 import { cardLabel, KIND_COLORS } from '../../core/lyricBoard';
 
 export const LINE_H = 24;
@@ -582,18 +582,34 @@ const BlockEditor: React.FC<{ block: SheetBlock; caret: number; y: number; onHei
 
 const RawView: React.FC = () => {
   const s = useSheet();
-  const [text, setText] = useState(() => sheetToText(s));
-  const dirty = text !== sheetToText(s);
-  const apply = () => { if (dirty) editSheet((d) => applyRawText(d as LyricSheet, text)); };
+  const timing = useLx((x) => x.rawTiming);
+  const timed = useStore((x) => x.project.lyrics);
+  const render = () => {
+    if (!timing) return sheetToText(s);
+    const at = sungLineTimes();
+    return sheetToText(s, (b, l) => at.get(`${b}/${l}`));
+  };
+  const current = useMemo(render, [s, timing, timed]);
+  const [text, setText] = useState(current);
+  // the timing switch re-renders the text (a pending edit was applied on the way: the textarea's blur)
+  const shown = useRef(timing);
+  useEffect(() => { if (shown.current !== timing) { shown.current = timing; setText(current); } }, [timing, current]);
+  const dirty = text !== current;
+  const apply = () => { if (dirty) applyRaw(text); };
+  const linked = !!timed?.lines.some((l) => l.sheet && s.blocks.some((b) => b.id === l.sheet!.block));
   return (
     <div className="lx-raw">
       <div className="lx-raw-bar">
-        <span className="dim">Whole song as text. Blocks are matched by name, so ids, tags and layers survive. Blank line or <code>[Header]</code> = new block.</span>
+        <span className="dim">Whole song as text. Blocks are matched by name, so ids, tags and layers survive. Blank line or <code>[Header]</code> = new block.{timing ? <> Edit a <code>start --&gt; end</code> stamp to move that line in the song.</> : null}</span>
         <span className="grow" />
-        <button disabled={!dirty} onClick={() => setText(sheetToText(s))}>Revert</button>
+        <button className={timing ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onClick={() => { apply(); lx.set({ rawTiming: !timing }); }}
+          title={linked ? 'SRT-like "start --> end" times on every sung line, from the timed lyrics; edit them to move lines' : 'SRT-like "start --> end" times on sung lines: none yet (align the sheet to the song first), but typed ones are applied'}>
+          <Ico.Clock size={12} /> Timing
+        </button>
+        <button disabled={!dirty} onClick={() => setText(current)}>Revert</button>
         <button className="accent" disabled={!dirty} onClick={() => { apply(); lx.set({ raw: false }); }}>Apply</button>
       </div>
-      <textarea className="lx-raw-ta" value={text} onChange={(e) => setText(e.target.value)} onBlur={apply} spellCheck autoFocus />
+      <textarea className="lx-raw-ta" value={text} onChange={(e) => setText(e.target.value)} onBlur={apply} spellCheck={!timing} autoFocus />
     </div>
   );
 };

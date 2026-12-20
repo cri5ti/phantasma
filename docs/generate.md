@@ -38,7 +38,6 @@ Details:
   object) reach parameters the schema does not list.
 - The price under the form is the quote from the gateway where one exists. OpenAI and Anthropic publish no quote; the bar
   shows "billed by tokens" and, for OpenAI image models, the cost is computed after the request from the reported usage.
-- **Director brief**: a short description of look and tone, sent with text generation and saved with the project.
 - Text generation writes either one reply or several idea cards of the kinds that are ticked.
 - **Preview** shows the expanded message, the prompt as written, each reference with the request field it fills, the
   parameters (sent or left at default) and the request body.
@@ -50,8 +49,9 @@ Details:
 - `@card`: the selected cards, including cards that a group contains.
 - `@name`: the nearest card titled `@name` (see [Plan](plan.md#cards)).
 - `[[Title]]`: a card of the same board.
-- Pictures and clips on the referenced cards become references. Each is assigned a use offered by the model (reference,
-  first frame, last frame, mask, video input) or marked not sent. Pictures pasted into the prompt are references as well.
+- Images, video clips, and audio on the referenced cards become references. Each is assigned a use offered by the model
+  (reference, first frame, last frame, mask, video input, or audio input) or marked not sent. Attachments pasted into the
+  prompt are references as well.
 - **Reindex references** (on by default) replaces `@name` with the tag of its picture in the request (`@Image1`,
   `@Video1`, `@Audio1`; some models use `<<<image_1>>>`) and appends `@Image1: <text of the card>` below the prompt.
   Pictures used as frames are called "the first frame" and "the last frame". When the option is off, names and tags are

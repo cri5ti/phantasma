@@ -24,7 +24,7 @@ The **Green screen** effect (Effects → + effect → Key & blur) makes a screen
 - **Fill holes**: closes small holes inside the subject.
 
 All settings except the colour can be keyframed and audio-modulated. The key runs on the GPU and is identical in the editor,
-the preview cache and the final render. Colour effects should be placed after the key.
+the frame cache and the final render. Colour effects should be placed after the key.
 
 ![Keyed lantern over a workshop, and drifting over a harbour](screenshots/frames-greenscreen.webp)
 

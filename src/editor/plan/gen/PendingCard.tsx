@@ -2,7 +2,7 @@
 // and, if it ended badly, why, with what can be done about it.
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import { fmtCost } from '../../../core/gen';
+import { clockProgress, fmtCost } from '../../../core/gen';
 import type { BoardItem } from '../../../core/types';
 import { editBoard } from '../actions';
 import { showJob } from './Dialogs';
@@ -23,6 +23,7 @@ export const PendingBody: React.FC<{ b: BoardItem }> = ({ b }) => {
   const Icon = ICON[g.what] ?? L.Sparkles;
   const act = (e: React.SyntheticEvent) => e.stopPropagation();
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(g.at)) / 1000));
+  const clock = job?.expect ? clockProgress(job.expect, Date.now() - (job.at ?? Date.parse(g.at))) : null;
   const price = job?.estimate && (job.estimate.usd !== undefined || job.estimate.credits !== undefined) ? fmtCost(job.estimate) : '';
   if (g.error) {
     return (
@@ -45,10 +46,11 @@ export const PendingBody: React.FC<{ b: BoardItem }> = ({ b }) => {
         <L.Loader className="spin" />
         <span className="gc-stage">{job?.stage ?? 'waiting'}{job?.progressDetail && <><br />{job.progressDetail}</>}</span>
         <i className={`gc-bar ${job?.progress === undefined ? 'unknown' : ''}`}><b style={{ width: job?.progress === undefined ? undefined : `${Math.round(job.progress * 100)}%` }} /></i>
+        {clock ? <i className="gc-bar clock" title={`by the clock: ${job!.expect!.n} earlier video${job!.expect!.n === 1 ? '' : 's'} like this took about ${Math.round(job!.expect!.ms / 1000)} s`}><b style={{ width: `${Math.round(clock.fraction * 100)}%` }} /></i> : null}
       </div>
       <div className="gc-label">{g.label}</div>
       <div className="gc-acts" onMouseDown={act} onDoubleClick={act}>
-        <span className="dim">{secs} s{price ? ` · ${price}` : ''}</span>
+        <span className="dim">{secs} s{clock ? (clock.leftMs === null ? ' · longer than usual' : ` · ~${Math.max(1, Math.round(clock.leftMs / 1000))} s left`) : ''}{price ? ` · ${price}` : ''}</span>
         <span className="grow" />
         <button onClick={() => showJob(g.job)} title="what was sent"><L.FileText /></button>
         <button onClick={() => stopJob(g.job)} title="stop waiting for it"><L.Square /></button>

@@ -9,6 +9,8 @@ song generators can be used as is). On the first visit:
 - each track is cut into blocks wherever the stem is silent;
 - the grid tempo and bar 1 are detected from the drums, or taken from the song's tempo map.
 
+Stems and zips of stems can also be dropped anywhere in the editor or added with the **+** button ([Import](interface.md#import)).
+
 The session is saved in `mv.project.json` and is undoable. Audio is processed locally with Web Audio.
 
 ![DAW with six tracks, the drum track selected, EQ and compressor in the inspector and the whole song as a strip below](screenshots/daw.webp)
@@ -20,13 +22,13 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 - **Grid**: auto (follows zoom) or fixed 1/1 … 1/32. Snap toggle (**G**).
 - Tools: select (**V**), split (**C**), sweep (**B**).
 - Zoom, fit (**Shift+Z**), track height, waveform scale (**×1.0**).
-- **mix → video**, **+ Track**, history.
+- **mix → video**, **+ Track** (an audio file from `stems/` or the project folder, or an **Empty track**), history.
 
 ## Arranging
 
 - Clicking a lane moves the playhead. Dragging across lanes selects a range (snapped to the grid). Click and Shift-click
   select blocks.
-- Dragging a block moves it, also onto another track. A drop overwrites what it covers. Dragging the edges trims. Dragging
+- Dragging a block moves it, also onto another track; hold Shift while dragging to keep its timing and only change track. Right-click a block (or a selection of blocks on one track) and choose Join to merge them back into a single block, the opposite of a split. The pauses between them stay. If the blocks still sit where they were in the source, the result is one longer block of the same file. If they were moved apart or differ in gain or mute, Join bakes them into a new WAV in `_phantasma/daw/baked/`, with the pauses as silence, fades and gain included, and the block then points at that file. A drop overwrites what it covers. Dragging the edges trims. Dragging
   the top corners sets fades. Double-clicking splits at that point. **S** splits the selection at the playhead.
 - **Delete** removes selected blocks or cuts the selected range from every track. **⌘C**, **⌘X**, **⌘V**, **⌘D** copy, cut,
   paste at the playhead and duplicate.
@@ -42,7 +44,9 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 
 - Per track: mute (**M**), solo (**S**; Alt-click solos only that track), volume, pan, colour, level meter.
 - Master fader at the bottom left.
-- Right-click a track head: rename, recolour, reorder, delete, re-detect blocks. The inspector has **threshold** (dB) and
+- Drag a track head by its grip (the dotted handle left of the name) to reorder the tracks; a line shows where it will land.
+- An empty track has no audio of its own. Move or paste blocks onto it from other tracks, or add one below a track from its right-click menu.
+- Right-click a track head: rename, recolour, add an empty track below, move up / down, delete, re-detect blocks. The inspector has **threshold** (dB) and
   **min gap** (s) for block detection, with **Re-detect** and **All tracks**.
 - Effects per track, applied in list order, each with a bypass:
   - parametric **EQ**: six bands (HP, Low, Bell, Bell, High, LP), draggable points, wheel sets Q, the track's live spectrum
@@ -54,7 +58,7 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 
 ## Mix to video
 
-- **mix → video** makes the Edit stage, audio-reactive layers, the preview cache and the render use the DAW mix instead of
+- **mix → video** makes the Edit stage, audio-reactive layers, the frame cache and the render use the DAW mix instead of
   the song file. It is on by default when a project has no song file.
 - About a second after leaving the stage, the editor renders the mix offline to `_phantasma/daw/mix.wav` and analyses it.
   A project without a song file takes its duration and tempo map from the mix.

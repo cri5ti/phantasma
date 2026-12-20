@@ -1,18 +1,20 @@
-// Top bar: project name · the stages (centred) · view menu | undo, redo, history | AI log | jobs | shortcuts | properties.
+// Top bar: project switcher · import (+) and the stages (centred) · view menu | undo, redo, history | AI log | jobs | shortcuts | properties | full screen.
 import * as L from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { closeAiLog, toggleAiLog, useAiLogOpen } from './AiLog';
 import { toggleHistory } from './history/HistoryPanel';
+import { ImportButton } from './ImportPanel';
 import { JobsButton } from './JobsPanel';
 import { LoadBar } from './LoadBar';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { lx } from './lyrics/state';
 import { pl, usePlan } from './plan/state';
-import { CACHE_AB, setCacheEnabled, setCacheSecs } from './previewCache';
+import { CACHE_AB, cacheStats, cacheVersion, clearCache, frameBytes, setCacheEnabled, setCacheSecs, setCacheSize, setPlayMode, subscribeCache } from './previewCache';
 import { RenderStatus, openRender } from './RenderScreen';
 import { toggleShortcuts } from './Shortcuts';
 import { store, useStore, type Mode } from './store';
 import { useDismiss } from './useDismiss';
-import { useZoomTargets } from './viewZoom';
+import { useZoomTargets, type ZoomTarget } from './viewZoom';
 
 /** the history of the open stage: lyrics → the sheet's library, DAW → the session, Plan → boards, the rest → the timeline */
 export function openStageHistory() {
@@ -41,6 +43,7 @@ const Stages: React.FC = () => {
   const mode = useStore((s) => s.mode);
   return (
     <nav className="stages">
+      <ImportButton />
       {STAGES.map((s) => (
         <button key={s.mode} className={`stage-tab s-${s.mode} ${mode === s.mode ? 'on' : ''}`} onClick={() => (s.mode === 'render' ? openRender() : store.set({ mode: s.mode }))} title={s.tip}>
           {s.icon}<span>{s.label}</span>
@@ -62,6 +65,13 @@ const ViewMenu: React.FC = () => {
   );
 };
 
+/** a duration for the view panel's estimates */
+const span = (sec: number) => (sec < 90 ? `${Math.round(sec)} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : `${(sec / 3600).toFixed(1)} h`);
+const gb = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.round(b / 1024 ** 2)} MB`);
+
+const MEM_GB = [0.5, 1, 2, 4, 8, 16];
+const DISK_GB = [1, 2, 4, 10, 20, 50];
+
 const ViewPanel: React.FC<{ close: () => void }> = ({ close }) => {
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, close);
@@ -70,7 +80,16 @@ const ViewPanel: React.FC<{ close: () => void }> = ({ close }) => {
   const pcache = useStore((s) => s.pcache);
   const pcacheSecs = useStore((s) => s.pcacheSecs);
   const pst = useStore((s) => s.pcacheStatus);
+  const memGB = useStore((s) => s.pcacheMemGB);
+  const diskGB = useStore((s) => s.pcacheDiskGB);
+  const playMode = useStore((s) => s.playMode);
+  const bufferSecs = useStore((s) => s.bufferSecs);
+  const fps = useStore((s) => s.project.fps);
+  const fb = useStore((s) => frameBytes(s));
+  useSyncExternalStore(subscribeCache, cacheVersion);
+  const cs = cacheStats();
   const zoom = useZoomTargets();
+  const holds = (bytes: number, per: number) => span(bytes / per / fps);
   return (
     <div className="view-panel" ref={ref} onMouseDown={(e) => e.stopPropagation()}>
       <div className="cat">Preview</div>
@@ -78,30 +97,70 @@ const ViewPanel: React.FC<{ close: () => void }> = ({ close }) => {
       <div className="vp-row">
         <span>resolution</span>
         <span className="vp-seg">
-          {([[0.25, '¼'], [0.5, '½'], [1, 'full']] as const).map(([v, label]) => <button key={v} className={previewScale === v ? 'on' : ''} onClick={() => store.set({ previewScale: v })} title="generator resolution in preview">{label}</button>)}
+          {([[0.25, '¼'], [0.5, '½'], [1, 'full']] as const).map(([v, label]) => <button key={v} className={previewScale === v ? 'on' : ''} onClick={() => store.set({ previewScale: v })} title="preview resolution: the whole picture is drawn at this size (exports draw at full size)">{label}</button>)}
         </span>
       </div>
       <div className="vp-row">
-        <label className="chk" title="preview cache: while paused, the next seconds from the playhead render in the background (draft quality) and then play at full speed — the green bar on the ruler. For heavy timelines."><input type="checkbox" checked={pcache} onChange={(e) => setCacheEnabled(e.target.checked)} /> cache</label>
+        <span>playback</span>
+        <span className="vp-seg">
+          <button className={playMode === 'drop' ? 'on' : ''} onClick={() => setPlayMode('drop')} title="the sound never waits: a frame that can't be drawn in time is skipped">drop frames</button>
+          <button className={playMode === 'buffer' ? 'on' : ''} onClick={() => setPlayMode('buffer')} title="every frame is shown: when drawing falls behind, playback stops while the next seconds are drawn, then plays on">cache ahead</button>
+        </span>
+      </div>
+      {playMode === 'buffer' ? (
+        <div className="vp-row">
+          <span>cache ahead</span>
+          <select value={bufferSecs} onChange={(e) => setPlayMode('buffer', Number(e.target.value))} title="seconds drawn ahead before playing on (at most what fits in half the memory below)">
+            {[1, 2, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} s</option>)}
+          </select>
+        </div>
+      ) : null}
+
+      <div className="cat">Frame cache</div>
+      <div className="vp-row">
+        <label className="chk" title="background fill: while the editor is idle, the next seconds from the playhead are drawn ahead into the frame cache so they play at full speed. Every frame the preview shows is cached anyway (the green bar on the ruler) until something it shows changes."><input type="checkbox" checked={pcache} onChange={(e) => setCacheEnabled(e.target.checked)} /> fill cache</label>
         <select disabled={!pcache} value={pcacheSecs} onChange={(e) => setCacheSecs(Number(e.target.value))} title="what to keep cached: seconds from the playhead, or the whole A/B range (10 s while none is set). With A/B set, nothing outside it is cached.">
           <option value={CACHE_AB}>A/B</option>
-          {[5, 10, 20, 30, 60].map((n) => <option key={n} value={n}>{n}s</option>)}
+          {[5, 10, 20, 30, 60, 120, 300].map((n) => <option key={n} value={n}>{n < 120 ? `${n}s` : `${n / 60} min`}</option>)}
         </select>
       </div>
-      {pcache && pst?.phase === 'bundling' ? <div className="pc-st dim">bundling…</div>
-        : pcache && pst?.phase === 'rendering' ? <div className="pc-st dim">caching{pst.total ? ` ${Math.min(pst.done, pst.total)}/${pst.total}` : '…'}</div>
-          : pcache && pst?.phase === 'error' ? <div className="pc-st warn" title={pst.error}>cache error</div> : null}
-      {zoom.map((z) => (
-        <React.Fragment key={z.label}>
-          <div className="cat">Zoom · {z.label}</div>
-          <div className="vp-row zoom">
-            <button onClick={z.zoomOut} title="zoom out"><L.ZoomOut /> Out</button>
-            <button onClick={z.zoomIn} title="zoom in"><L.ZoomIn /> In</button>
-            <button onClick={z.fit} title="fit"><L.Maximize2 /> Fit</button>
-          </div>
-        </React.Fragment>
-      ))}
+      {pcache && pst?.phase === 'rendering' ? <div className="pc-st dim">caching{pst.total ? ` ${Math.min(pst.done, pst.total)}/${pst.total}` : '…'}</div> : null}
+      <div className="vp-row" title="frames kept in this tab's memory (uncompressed, so they play at once); the least recently seen go first. More memory, more of the song plays without drawing or reading from disk — the tab uses that much more RAM.">
+        <span>memory</span>
+        <span className="vp-est dim">≈ {holds(memGB * 1024 ** 3, fb.mem)}</span>
+        <select value={memGB} onChange={(e) => setCacheSize({ memGB: Number(e.target.value) })}>
+          {MEM_GB.map((n) => <option key={n} value={n}>{n < 1 ? `${n * 1024} MB` : `${n} GB`}</option>)}
+        </select>
+      </div>
+      <div className="vp-row" title="frames kept as JPEG files in each project's _phantasma/fcache (they survive a reload); the oldest go first">
+        <span>disk</span>
+        <span className="vp-est dim">≈ {holds(diskGB * 1024 ** 3, fb.disk)}</span>
+        <select value={diskGB} onChange={(e) => setCacheSize({ diskGB: Number(e.target.value) })}>
+          {DISK_GB.map((n) => <option key={n} value={n}>{n} GB</option>)}
+        </select>
+      </div>
+      <div className="vp-row pc-st dim">
+        <span title="frames in memory · frames on disk (still to write)">{gb(cs.memBytes)} · {cs.diskFrames} on disk{cs.writing ? ` (+${cs.writing})` : ''}</span>
+        <button className="link" onClick={() => void clearCache()} title="forget every cached frame (memory and the files in _phantasma/fcache)">clear</button>
+      </div>
+      {zoom.map((z) => <ZoomRow key={z.label} z={z} />)}
     </div>
+  );
+};
+
+/** a viewport's zoom: a slider (log scale), fit, and 1:1 where the picture has pixels */
+const ZoomRow: React.FC<{ z: ZoomTarget }> = ({ z }) => {
+  const lo = Math.log(z.min), hi = Math.log(z.max);
+  const pos = Math.round(((Math.log(Math.max(z.min, Math.min(z.max, z.value))) - lo) / (hi - lo)) * 1000);
+  return (
+    <>
+      <div className="cat">Zoom · {z.label}</div>
+      <div className="vp-row zoom">
+        <input type="range" min={0} max={1000} value={pos} onChange={(e) => z.set(Math.exp(lo + (Number(e.target.value) / 1000) * (hi - lo)))} title={`${Math.round(z.value * 100)}%`} />
+        <button onClick={z.fit} title="fit"><L.Maximize2 /> Fit</button>
+        {z.actual ? <button onClick={() => z.set(z.actual!())} title="one picture pixel per screen pixel (pick the full resolution above to see every pixel)">1:1</button> : null}
+      </div>
+    </>
   );
 };
 
@@ -129,8 +188,27 @@ const PropsToggle: React.FC = () => {
   );
 };
 
+/** the whole app in full screen (the browser's own, so Esc also leaves it) */
+const FullscreenToggle: React.FC = () => {
+  const [full, setFull] = useState(() => document.fullscreenElement === document.documentElement);
+  useEffect(() => {
+    const h = () => setFull(document.fullscreenElement === document.documentElement);
+    document.addEventListener('fullscreenchange', h);
+    return () => document.removeEventListener('fullscreenchange', h);
+  }, []);
+  const toggle = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => { /* refused by the browser */ });
+  };
+  const label = full ? 'exit full screen' : 'full screen';
+  return (
+    <button className={`tb-ico ${full ? 'on' : ''}`} onClick={toggle} title={label} aria-label={label}>
+      {full ? <L.Minimize /> : <L.Maximize />}
+    </button>
+  );
+};
+
 export const TopBar: React.FC = () => {
-  const name = useStore((s) => s.project.name);
   const saveState = useStore((s) => s.saveState);
   const canUndo = useStore((s) => s.canUndo);
   const canRedo = useStore((s) => s.canRedo);
@@ -138,8 +216,8 @@ export const TopBar: React.FC = () => {
   return (
     <div className="topbar">
       <div className="tb-left">
-        <img className="logo" src="./phantasma-logo.svg#svgView(viewBox(16,20,492,180))" width={93} height={34} alt="phantasma" />
-        <span className="pname" onClick={() => store.set({ sel: {}, mode: 'edit' })} title="project settings">{name}</span>
+        <img className="logo" src="/phantasma-logo.svg#svgView(viewBox(16,20,492,180))" width={93} height={34} alt="phantasma" />
+        <ProjectSwitcher />
         <span className={`save ${saveState}`}>{saveState}</span>
         <LoadBar />
       </div>
@@ -158,6 +236,7 @@ export const TopBar: React.FC = () => {
         <span className="tb-sep" />
         <button className="tb-ico" onClick={toggleShortcuts} title="keyboard shortcuts of this page (?)" aria-label="keyboard shortcuts"><L.Keyboard /></button>
         <PropsToggle />
+        <FullscreenToggle />
       </div>
     </div>
   );

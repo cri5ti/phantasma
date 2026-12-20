@@ -1,10 +1,10 @@
 // Images used by generators (shader textures, the image generator), shared by the editor and the render.
 // The composition configures the resolver every frame; loads are async and announced through `onAssets`.
-// Remotion renders preload everything a project references (see preloadGenAssets) so `draw` never waits.
+// The renderer preloads everything a project references (render/engine.ts) so `draw` never waits.
 import { loadStarted } from '../core/loading';
 import type { MediaItem } from '../core/types';
 
-let assetFn: (p: string) => string = (p) => '/' + p;
+let assetFn: (p: string) => string = (p) => p; // relative to the project's page until the composition sets it
 let mediaMap = new Map<string, MediaItem>();
 
 export function configureAssets(asset: (p: string) => string, media: Map<string, MediaItem>) {

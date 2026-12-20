@@ -1,10 +1,8 @@
 import { removeTransition } from './transitionActions';
 import { keyBeside } from './Props';
-import { frameAt } from '../core/frames';
+import { cueTimes } from '../core/cues';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Player, type PlayerRef } from '@remotion/player';
-import { MV, type MVProps } from '../comp/MV';
 import { cloneLayer } from '../core/project';
 import { isRemapped } from '../core/remap';
 import { containerOf } from '../core/timeline';
@@ -12,11 +10,11 @@ import { Inspector } from './Inspector';
 import { tagDigit, tagSelectedClips } from './tagActions';
 import { Splitter, startDrag, usePersistedSize } from './Resizer';
 import { PlanScreen } from './plan/PlanScreen';
-import { withStreamed } from '../core/storyboard';
 import { AiLogHost, BusyToast } from './AiLog';
 import { checkNewFootage } from './storyActions';
 import { startJobsWatch } from './jobs';
-import { cachedBitmap, skipLive, startPreviewCache } from './previewCache';
+import { getPlayer, startPreviewCache } from './previewCache';
+import type { Player } from '../render/player';
 import { RenderScreen, closeRender } from './RenderScreen';
 import { FootageMenu } from './FootageMenu';
 import { MediaPanel, type MediaMode } from './MediaPanel';
@@ -25,18 +23,21 @@ import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, selectedLayerIds, ungroup } from './groups';
 import { clipboardKind, copyClips, hasClips, pasteClips } from './clipClipboard';
 import { copyFromPanel, deletePickedEffects, pastePanelClip, readPanelClip } from './propClipboard';
-import { Toast } from './toast';
+import { Toast, toast } from './toast';
 import { isTyping } from './feViews';
 import { addFilesToTimeline, clipboardMedia, pasteMediaFiles } from './pasteMedia';
-import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
+import { copyKeys, deleteKeys, hasClipKeys, layerTracks, pasteKeys } from './dopesheet';
 import { MeshOverlay } from './MeshOverlay';
+import { MaskOverlay } from './MaskOverlay';
+import { setMaskEdit } from './maskEdit';
 import { KeyOverlay } from './KeyOverlay';
+import { TrackOverlay } from './TrackOverlay';
 import { toggleTransform, TransformOverlay } from './TransformOverlay';
 import { EffectMenuHost } from './EffectMenu';
-import { fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
+import { Frozen, fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
 import { cur, deleteClips, editCur, exitComp, exitIsolation, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
 import { Timeline, visibleClipIds } from './Timeline';
-import { useZoomPan } from './useZoomPan';
+import { useZoomPan, ZOOM_MAX } from './useZoomPan';
 import { LyricsScreen } from './lyrics/LyricsScreen';
 import { DawScreen } from './daw/DawScreen';
 import { SkillDialogs } from './plan/skills/Dialog';
@@ -46,98 +47,52 @@ import { HistoryHost } from './history/HistoryPanel';
 import { ShortcutsHost, openShortcuts } from './Shortcuts';
 import { TopBar, openStageHistory, setSideOff } from './TopBar';
 import { useZoomTarget } from './viewZoom';
-import { startMixWatch, useMix } from './daw/mixdown';
-import { feedsVideo } from '../core/daw';
+import { startMixWatch } from './daw/mixdown';
+
+// the panels of the editor proper take no props, so while a stage is open over them (Frozen) nothing redraws them
+const PanelInspector = React.memo(Inspector);
+const PanelTimeline = React.memo(Timeline);
+const PanelMedia = React.memo(MediaPanel);
 
 const Preview: React.FC = () => {
-  const project = useStore((s) => s.project);
-  const media = useStore((s) => s.media);
-  const useProxies = useStore((s) => s.useProxies);
-  const previewScale = useStore((s) => s.previewScale);
-  const inP = useStore((s) => s.inPoint);
-  const outP = useStore((s) => s.outPoint);
-  const loop = useStore((s) => s.loop);
   const mode = useStore((s) => s.mode);
-  const comp = useStore((s) => s.comp);
-  const dur = useStore((s) => containerOf(s.project, s.comp).duration);
-  const ref = useRef<PlayerRef>(null);
-  const fps = project.fps;
-  // the player shows the open composition (a comp plays on its own, the song from its audition point)
-  const total = Math.max(1, Math.ceil(dur * fps));
-
-  // stock picks that aren't downloaded yet stream from the CDN (low res) until the local file lands
-  const sbData = project.storyboard;
-  const allMedia = useMemo(() => withStreamed(sbData, media), [sbData, media]);
-  // the DAW mix as the song: the bounced version on disk (null = none yet → silent until the first bounce lands)
-  const mix = useMix();
-  const mixVersion = feedsVideo(project) ? mix.hash : undefined;
-  const keyView = useStore((s) => (s.mode === 'edit' ? s.keyView : null));
-  const solo = useStore((s) => (s.mode === 'edit' ? s.isolate : null));
-  const inputProps = useMemo<MVProps>(
-    () => ({ project, media: allMedia, assetBase: '/', useProxies, renderScale: previewScale, maskScale: 0.35, comp, skip: skipLive, mixVersion, keyView, solo }),
-    [project, allMedia, useProxies, previewScale, comp, mixVersion, keyView, solo],
-  );
+  const W = useStore((s) => s.project.width);
+  const H = useStore((s) => s.project.height);
+  const problem = useStore((s) => s.previewProblem);
   const peek = useStore((s) => s.peek);
   const xform = useStore((s) => s.xform && s.mode === 'edit');
+  const buffering = useStore((s) => s.buffering);
   const zp = useZoomPan(xform ? 0.2 : 1);
-  useZoomTarget(mode === 'edit', { label: 'player', zoomIn: () => zp.zoomBy(1.5), zoomOut: () => zp.zoomBy(1 / 1.5), fit: zp.reset });
-
+  useZoomTarget(mode === 'edit', {
+    label: 'player', value: zp.zoom, min: xform ? 0.2 : 1, max: ZOOM_MAX,
+    set: (z) => zp.zoomTo(z, true), fit: zp.reset, actual: () => zp.actualSize(W, H),
+  });
+  const view = useRef<HTMLCanvasElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  // the preview's player draws the open composition with the renderer exports use (render/player.ts, previewCache.ts)
   useEffect(() => {
-    const p = ref.current;
-    if (!p) return;
-    const onFrame = (e: { detail: { frame: number } }) => store.setTime(e.detail.frame / fps);
-    const onPlay = () => store.set({ playing: true });
-    const onPause = () => store.set({ playing: false });
-    p.addEventListener('frameupdate', onFrame);
-    p.addEventListener('seeked', onFrame);
-    p.addEventListener('play', onPlay);
-    p.addEventListener('pause', onPause);
-    store.seekHandler = (t) => p.seekTo(Math.round(t * fps));
-    (window as any).__player = p;
-    return () => {
-      p.removeEventListener('frameupdate', onFrame);
-      p.removeEventListener('seeked', onFrame);
-      p.removeEventListener('play', onPlay);
-      p.removeEventListener('pause', onPause);
-    };
-  }, [fps]);
-
-  // A/B range: either point alone means "from A to the end" / "from the start to B"
-  const ranged = inP !== null || outP !== null;
-  const inFrame = ranged ? Math.round((inP ?? 0) * fps) : undefined;
-  // B is where the range ends, like a clip's end: its frame isn't played (the player's out frame is)
-  const outFrame = ranged ? Math.min(total, Math.round((outP ?? dur) * fps)) - 1 : undefined;
+    const p = getPlayer();
+    p.attach(view.current);
+    p.fullscreenEl = root.current;
+    return () => p.attach(null);
+  }, []);
 
   return (
-    <div className={`preview ${xform ? 'xforming' : ''}`}>
+    <div className={`preview ${xform ? 'xforming' : ''}`} ref={root} onDoubleClick={(e) => { if (e.target === view.current) { const p = getPlayer(); if (p.isFullscreen()) p.exitFullscreen(); else p.requestFullscreen(); } }}>
       <div className="pv-view" ref={zp.viewRef}>
       <div className="pv-zoom" ref={zp.zoomRef}>
-      <Player
-        ref={ref}
-        component={MV}
-        inputProps={inputProps}
-        durationInFrames={total}
-        fps={fps}
-        compositionWidth={project.width}
-        compositionHeight={project.height}
-        style={{ width: '100%', height: '100%' }}
-        loop={loop}
-        inFrame={inFrame !== undefined && outFrame !== undefined && inFrame < outFrame ? inFrame : undefined}
-        outFrame={inFrame !== undefined && outFrame !== undefined && inFrame < outFrame ? outFrame : undefined}
-        clickToPlay={false}
-        doubleClickToFullscreen
-        spaceKeyToPlayOrPause={false}
-        bufferStateDelayInMilliseconds={300}
-        acknowledgeRemotionLicense
-      />
+      <canvas ref={view} className="pv-canvas" width={W / 2} height={H / 2} />
       {mode === 'edit' ? <TransformOverlay zoom={zp.zoom} /> : null}
       {mode === 'edit' ? <MeshOverlay /> : null}
+      {mode === 'edit' ? <MaskOverlay zoom={zp.zoom} /> : null}
       {mode === 'edit' ? <KeyOverlay /> : null}
-      <CacheOverlay />
+      <TrackOverlay />
       </div>
       </div>
+      {buffering ? <div className="pv-buffering">caching ahead {Math.min(buffering.done, buffering.total)}/{buffering.total}</div> : null}
+      {problem ? <div className="pv-problem" title={problem}><L.TriangleAlert /> {problem.split('\n')[0]}</div> : null}
       {mode === 'edit' ? (
-        <button className="fs-btn" title="full screen (Esc to exit)" onClick={() => ref.current?.requestFullscreen()}><L.Maximize /></button>
+        <button className="fs-btn" title="full screen (F, Esc to exit)" onClick={() => getPlayer().requestFullscreen()}><L.Maximize /></button>
       ) : null}
       {zp.zoom !== 1 ? (
         <button className="zoom-btn" title={`zoomed to ${Math.round(zp.zoom * 100)}% — back to fit (pinch / ctrl+wheel zooms, drag or two-finger scroll pans)`} onClick={zp.reset}>
@@ -147,34 +102,6 @@ const Preview: React.FC = () => {
       {peek && mode !== 'media' ? <PeekOverlay r={peek} /> : null}
     </div>
   );
-};
-
-/** Draws cached frames over the player while playing through them (the live composition is skipped there). */
-const CacheOverlay: React.FC = () => {
-  const on = useStore((s) => s.pcache);
-  const ref = useRef<HTMLCanvasElement>(null);
-  const W = useStore((s) => s.project.width);
-  const H = useStore((s) => s.project.height);
-  useEffect(() => {
-    if (!on) return;
-    const draw = () => {
-      const cv = ref.current;
-      if (!cv) return;
-      const f = frameAt(store.time, store.state.project.fps);
-      const b = skipLive(f) ? cachedBitmap(f) : null;
-      cv.style.display = b ? 'block' : 'none';
-      if (!b) return;
-      if (cv.width !== b.width || cv.height !== b.height) { cv.width = b.width; cv.height = b.height; }
-      cv.getContext('2d')!.drawImage(b, 0, 0);
-    };
-    draw();
-    const a = store.subscribeTime(draw);
-    const b = store.subscribe(draw);
-    return () => { a(); b(); };
-  }, [on]);
-  if (!on) return null;
-  // same box as the player's composition (letterboxed to its aspect)
-  return <canvas ref={ref} className="cache-overlay" width={W} height={H} style={{ display: 'none' }} />;
 };
 
 const BeatLamp: React.FC = () => {
@@ -226,9 +153,10 @@ const Transport: React.FC = () => {
   const compName = useStore((s) => (s.comp ? containerOf(s.project, s.comp) as { name: string } : null)?.name);
   const autoKey = useStore((s) => s.autoKey);
   const xform = useStore((s) => s.xform);
+  const maskOn = useStore((s) => s.maskEdit);
   const editing = useStore((s) => s.mode === 'edit');
   const isolated = useStore((s) => (s.isolate ? containerOf(s.project, s.comp).layers.find((l) => l.id === s.isolate)?.name : undefined));
-  const p = () => (window as any).__player as PlayerRef | undefined;
+  const p = () => (window as any).__player as Player | undefined;
   return (
     <div className={`transport ${editing && isolated !== undefined ? 'isolating' : ''}`}>
       <button onClick={() => store.seek(0)}><L.SkipBack /></button>
@@ -242,6 +170,10 @@ const Transport: React.FC = () => {
       {editing ? (
         <button className={`xfbtn ${xform ? 'on' : ''}`} onClick={toggleTransform}
           title="transform the selected clip on the player (R): drag to move · corners scale · knob rotates · drag the target to place the transform center"><L.Move3D /> transform</button>
+      ) : null}
+      {editing ? (
+        <button className={`xfbtn ${maskOn ? 'on' : ''}`} onClick={() => setMaskEdit(!maskOn)}
+          title="show / hide the mask controls on the player: the points and curve handles of the selected path mask (Inspector → Masks)"><L.PenTool /> mask</button>
       ) : null}
       <LoopControls t={t} />
       <label className="chk" title="when on, changing an un-animated param creates a keyframe"><input type="checkbox" checked={autoKey} onChange={(e) => store.set({ autoKey: e.target.checked })} /> auto-key</label>
@@ -262,6 +194,7 @@ function useShortcuts() {
         return;
       }
       const s = store.state;
+      if (s.matchPick && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ matchPick: null }); toast('Match shot cancelled'); return; }
       if (s.placing && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ placing: null }); return; } // cancel "place footage"
       if (e.key === '?' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openShortcuts(); return; }
       if (s.mode === 'lyrics' || s.mode === 'daw' || s.mode === 'media') return; // the lyrics and DAW stages own their keys
@@ -275,7 +208,7 @@ function useShortcuts() {
         return;
       }
       const fps = s.project.fps;
-      const player = (window as any).__player as PlayerRef | undefined;
+      const player = (window as any).__player as Player | undefined;
       const tempo = tempoNow();
       const c = cur(s.project);
       const k = e.key.toLowerCase();
@@ -298,6 +231,8 @@ function useShortcuts() {
       if (ctrl && k === 'c' && !e.shiftKey && !window.getSelection()?.toString()) {
         if (copyFromPanel()) { e.preventDefault(); return; }
         if (s.keySel.length) { e.preventDefault(); const n = copyKeys(s.keySel); clipboardKind.last = 'keys'; osNote(`${n} keyframe(s)`); return; }
+        const lyr = s.sel.lyricLines?.length ? s.sel.lyricLines : s.sel.lyric ? [s.sel.lyric.line] : [];
+        if (lyr.length) { e.preventDefault(); import('./lyricsActions').then(({ copyLyricLines }) => copyLyricLines(lyr, s.sel.lyric?.word)); return; }
         if (selectedLayerIds().length) { const n = copyClips(); if (n) { e.preventDefault(); osNote(`${n} clip(s)`); return; } }
       }
       // Ctrl+V: handled in onPaste (a picture / video on the OS clipboard becomes footage + a clip; else clips / keyframes)
@@ -317,6 +252,12 @@ function useShortcuts() {
           w.t = +(w.t + d).toFixed(3); w.e = +(w.e + d).toFixed(3); w.src = 'manual';
           store.seek(w.t);
         }, `nudge-${lw.line}-${lw.word}`);
+        return;
+      }
+      if (lw && s.sel.lyricLines && s.sel.lyricLines.length > 1 && (k === 'delete' || k === 'backspace')) {
+        const gone = new Set(s.sel.lyricLines);
+        store.edit((p) => { if (p.lyrics) p.lyrics.lines = p.lyrics.lines.filter((x) => !gone.has(x.id)); });
+        store.set({ sel: {} });
         return;
       }
       if (lw && (k === 'delete' || k === 'backspace')) {
@@ -343,7 +284,7 @@ function useShortcuts() {
       if (k === 'home') { store.seek(0); return; }
       if (k === 'end') { store.seek(c.duration); return; }
       if (k === '[' || k === ']') {
-        const bounds = [0, ...tempo.sections.map((x) => x.start), ...(s.comp ? [] : [...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).map((cu) => cu.t)])].sort((a, b) => a - b);
+        const bounds = [0, ...tempo.sections.map((x) => x.start), ...(s.comp ? [] : [...s.project.markers.map((m) => m.t), ...(s.project.cues ?? []).flatMap(cueTimes)])].sort((a, b) => a - b);
         const tgt = keyBeside(bounds, store.time, k === ']' ? 1 : -1);
         if (tgt !== undefined) store.seek(tgt);
         return;
@@ -444,6 +385,13 @@ function useShortcuts() {
       if (k === 'i') { store.set({ inPoint: e.shiftKey ? null : store.time }); return; }
       if (k === 'o') { store.set({ outPoint: e.shiftKey ? null : store.time }); return; }
       if (k === 'l') { store.set({ loop: !s.loop }); return; }
+      if ((k === 'j' || k === 'k') && !ctrl && !e.altKey && s.mode === 'edit') {
+        // J / K: the previous / next keyframe of the selected clips
+        const ts = selectedLayerIds().flatMap((id) => { const l = findClip(id); return l ? layerTracks(l).flatMap((tr) => tr.keys.map((q) => q.t)) : []; }).sort((a, b) => a - b);
+        const tgt = keyBeside(ts, store.time, k === 'k' ? 1 : -1);
+        if (tgt !== undefined) store.seek(tgt);
+        return;
+      }
       if (k === 'a') { store.set({ autoKey: !s.autoKey }); return; }
       if (k === 't') {
         const taps = [...s.taps.filter((x) => store.time - x < 20), store.time];
@@ -565,6 +513,8 @@ export const App: React.FC = () => {
   const mediaOff = mediaMode !== 'docked';
   const sideOff = useStore((s) => s.sideOff);
   // the Media panel sits left of the player on the edit stage
+  /** another stage is open over the editor: its panels stop following the project (store.ts, Frozen) */
+  const under = mode !== 'edit';
   const withMedia = mode !== 'lyrics' && mode !== 'daw' && mode !== 'media';
   // Columns in plain pixels (the player takes the rest), so a splitter drag maps 1:1 to the pane. Each pane is
   // clamped so the player keeps STAGE_MIN; the stored sizes stay as dragged and come back when there's room.
@@ -585,7 +535,7 @@ export const App: React.FC = () => {
         {withMedia ? (
           mediaOff
             ? <button className={`media-rail ${peekMedia ? 'on' : ''}`} onClick={() => { f2Hid.current = null; if (mediaMode === 'full') setMediaMode('docked'); else setPeekMedia(!peekMedia); }} title={mediaMode === 'full' ? 'dock the Media panel' : 'open the Media panel over the player (F2)'}>Media <L.ChevronRight /></button>
-            : <div className="media-pane"><MediaPanel mode={mediaMode} setMode={setMediaMode} /></div>
+            : <div className="media-pane"><Frozen.Provider value={under}><PanelMedia mode={mediaMode} setMode={setMediaMode} /></Frozen.Provider></div>
         ) : null}
         {withMedia ? (mediaOff ? <div /> : <Splitter dir="x" size={mediaCol} min={160} max={mediaMax} sign={1} onSize={setMediaW} />) : null}
         {withMedia && (mediaMode === 'full' || (mediaMode === 'collapsed' && peekMedia)) ? (
@@ -604,10 +554,10 @@ export const App: React.FC = () => {
         {sideOff ? <div /> : <Splitter dir="x" size={sideCol} min={200} max={sideMax} sign={-1} onSize={setSide} />}
         {sideOff
           ? <button className="side-rail" onClick={() => setSideOff(false)} title="dock the properties panel"><L.ChevronLeft /> Properties</button>
-          : <div className="side"><Inspector /></div>}
+          : <div className="side"><Frozen.Provider value={under}><PanelInspector /></Frozen.Provider></div>}
       </div>
       <Splitter dir="y" size={tlH} min={120} max={() => window.innerHeight - 38 - 200} sign={-1} onSize={setTlH} />
-      <Timeline />
+      <Frozen.Provider value={under}><PanelTimeline /></Frozen.Provider>
       {mode === 'render' ? <RenderScreen /> : null}
       {mode === 'lyrics' ? <LyricsScreen /> : null}
       {mode === 'daw' ? <DawScreen /> : null}

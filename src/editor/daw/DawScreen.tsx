@@ -13,16 +13,16 @@ import { engine } from './engine';
 import { FxRack } from './Fx';
 import { Knob, fmtValue } from './Knob';
 import { tip } from '../Tooltip';
-import { useZoomTarget } from '../viewZoom';
 import { alignBest, lyricsTools } from '../lyricsActions';
 import { detachLyrics, followLyrics, transcribeTrack } from './lyrics';
 import { toggleHistory } from '../history/HistoryPanel';
 import {
-  addTracks, blockById, copySelection, dawTempo, deleteSelection, detectTempo, duplicate, dw, editDaw, editTrack, hasSession, listFiles,
-  loadAll, moveTrack, paste, redetect, removeTrack, selectAll, session, snap, songLength, splitSmart, useDw, useEngine, usesSongTempo,
+  addEmptyTrack, addTracks, blockById, copySelection, dawTempo, deleteSelection, detectTempo, duplicate, dw, editDaw, editTrack, hasSession, listFiles,
+  loadAll, moveTrack, paste, reorderTrack, redetect, removeTrack, selectAll, session, snap, songLength, splitSmart, useDw, useEngine, usesSongTempo,
   type DawFiles,
 } from './state';
 import { onTick, startTick, stopTick } from './wave';
+import { writeDawBlocks } from './clipboard';
 import './daw.css';
 
 const fmtClock = (t: number) => {
@@ -114,7 +114,7 @@ const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
       </select>
       <button className={`dw-tb ${snapOn ? 'on' : ''}`} onClick={() => dw.set({ snap: !snapOn })} {...tip('Snap to the grid', 'Hold Alt while dragging to place freely', 'G')}><L.Magnet /></button>
       <span className="sep" />
-      <button className={`dw-tb ${tool === 'select' ? 'on' : ''}`} onClick={() => dw.set({ tool: 'select' })} {...tip('Select', 'Click to select, drag to move (also to another track), edges trim, top corners fade', 'V')}><L.MousePointer2 /></button>
+      <button className={`dw-tb ${tool === 'select' ? 'on' : ''}`} onClick={() => dw.set({ tool: 'select' })} {...tip('Select', 'Click to select, drag to move (also to another track — hold Shift to keep the timing), edges trim, top corners fade', 'V')}><L.MousePointer2 /></button>
       <button className={`dw-tb ${tool === 'split' ? 'on' : ''}`} onClick={() => dw.set({ tool: 'split' })} {...tip('Split', 'Click a block to cut it at the (snapped) pointer. Double-click with the select tool does the same', 'C')}><L.Scissors /></button>
       <button className={`dw-tb ${tool === 'sweep' ? 'on' : ''}`} onClick={() => dw.set({ tool: 'sweep' })} {...tip('Sweep', 'Drag right from a point to insert time on every track, left to remove the time before it — like ripple. Hold Shift for just the grabbed track', 'B')}><L.MoveHorizontal /></button>
       <span className="sep" />
@@ -144,6 +144,8 @@ async function addTrackMenu(x: number, y: number, files: DawFiles | null) {
   const fresh = f.stems.filter((s) => !used.has(s));
   openMenu(x, y, [
     { head: 'Add a track' },
+    { label: 'Empty track', hint: 'no audio — move or paste blocks onto it', on: () => addEmptyTrack() },
+    '-',
     ...(fresh.length > 1 ? [{ label: `All new stems (${fresh.length})`, on: () => addTracks(fresh) }, '-' as const] : []),
     ...all.map((s) => ({ label: s, hint: used.has(s) ? 'in use' : undefined, on: () => addTracks([s]) })),
     ...(all.length ? [] : [{ label: 'no audio files found — put stems in stems/', disabled: true }]),
@@ -163,7 +165,8 @@ function trackMenu(t: DawTrack, x: number, y: number) {
     { head: 'Colour' },
     ...DAW_COLORS.map((c) => ({ label: c, color: c, on: () => editTrack(t.id, (d) => { d.color = c; }) })),
     '-',
-    { label: 'Re-detect blocks from the stem', hint: 'replaces this track\'s blocks', disabled: !engine.peaks.get(t.src), on: () => redetect(t.id) },
+    { label: 'Re-detect blocks from the stem', hint: 'replaces this track\'s blocks', disabled: !t.src || !engine.peaks.get(t.src), on: () => redetect(t.id) },
+    { label: 'Add empty track below', on: () => addEmptyTrack(t.id) },
     { label: 'Move up', disabled: i <= 0, on: () => moveTrack(t.id, -1) },
     { label: 'Move down', disabled: i >= s.tracks.length - 1, on: () => moveTrack(t.id, 1) },
     '-',
@@ -171,16 +174,36 @@ function trackMenu(t: DawTrack, x: number, y: number) {
   ]);
 }
 
-const TrackHead: React.FC<{ t: DawTrack; h: number; focused: boolean }> = ({ t, h, focused }) => {
-  const st = engine.status.get(t.src);
+/** the track being dragged by its grip (drag-reorder) */
+let dragTrack: string | null = null;
+type Drop = { id: string; after: boolean } | null;
+
+const TrackHead: React.FC<{ t: DawTrack; h: number; focused: boolean; drop: Drop; setDrop: (d: Drop) => void }> = ({ t, h, focused, drop, setDrop }) => {
+  const st = t.src ? engine.status.get(t.src) : undefined;
   const meterRef = (el: HTMLElement | null) => { if (el) meters.set(t.id, el); else meters.delete(t.id); };
   return (
-    <div className={`dw-th ${focused ? 'on' : ''} ${t.mute ? 'muted' : ''}`} style={{ height: h, '--c': t.color } as React.CSSProperties}
+    <div className={`dw-th ${focused ? 'on' : ''} ${t.mute ? 'muted' : ''} ${drop?.id === t.id ? (drop.after ? 'drop-after' : 'drop-before') : ''}`} style={{ height: h, '--c': t.color } as React.CSSProperties}
+      onDragOver={(e) => {
+        if (!dragTrack) return;
+        e.preventDefault();
+        const r = e.currentTarget.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+        if (drop?.id !== t.id || drop.after !== after) setDrop({ id: t.id, after });
+      }}
+      onDrop={(e) => { e.preventDefault(); if (dragTrack && drop) reorderTrack(dragTrack, drop.id, drop.after); dragTrack = null; setDrop(null); }}
       onMouseDown={() => dw.set({ track: t.id })} onContextMenu={(e) => { e.preventDefault(); trackMenu(t, e.clientX, e.clientY); }}>
       <div className="dw-thcol" onClick={(e) => { e.stopPropagation(); openMenu(e.clientX, e.clientY, [{ head: 'Colour' }, ...DAW_COLORS.map((c) => ({ label: c, color: c, on: () => editTrack(t.id, (d) => { d.color = c; }) }))]); }} title="track colour" />
       <div className="dw-thmain">
         <div className="dw-throw">
-          <span className="dw-thname" title={`${t.src} — double-click to rename, right-click for more`}
+          <span className="dw-grip" draggable title="drag to reorder the tracks"
+            onMouseDown={(e) => e.stopPropagation()}
+            onDragStart={(e) => {
+              dragTrack = t.id; dw.set({ track: t.id });
+              e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', t.name);
+              const head = (e.currentTarget as HTMLElement).closest('.dw-th');
+              if (head) e.dataTransfer.setDragImage(head, 16, 12);
+            }}
+            onDragEnd={() => { dragTrack = null; setDrop(null); }}><L.GripVertical /></span>
+          <span className="dw-thname" title={`${t.src || 'empty track'} — double-click to rename, right-click for more`}
             onDoubleClick={(e) => askText(e.clientX, e.clientY, 'Track name', t.name, (v) => v.trim() && editTrack(t.id, (d) => { d.name = v.trim(); }))}>
             {t.name}
           </span>
@@ -215,6 +238,7 @@ const Heads: React.FC = () => {
   const scrollY = useDw((s) => s.scrollY);
   const focus = useDw((s) => s.track);
   useEngine();
+  const [drop, setDrop] = useState<Drop>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current!;
@@ -244,7 +268,7 @@ const Heads: React.FC = () => {
       </div>
       <div className="dw-heads" ref={ref}>
         <div style={{ transform: `translateY(${-scrollY}px)` }}>
-          {daw?.tracks.map((t) => <TrackHead key={t.id} t={t} h={trackH} focused={t.id === focus} />)}
+          {daw?.tracks.map((t) => <TrackHead key={t.id} t={t} h={trackH} focused={t.id === focus} drop={drop} setDrop={setDrop} />)}
         </div>
       </div>
       <MasterHead />
@@ -327,17 +351,16 @@ const Side: React.FC = () => {
               <button className={`dw-ms s ${t.solo ? 'on' : ''}`} onClick={() => editTrack(t.id, (d) => { d.solo = !d.solo; })}>S</button>
             </div>
           </div>
-          <div className="dim mono">{t.src} · {t.blocks.length} blocks</div>
+          <div className="dim mono">{t.src || 'empty track'} · {t.blocks.length} blocks</div>
           <h5>Effects</h5>
           <FxRack t={t} />
-          <h5>Lyrics</h5>
-          <LyricsBox t={t} />
+          {t.src ? <><h5>Lyrics</h5><LyricsBox t={t} /></> : null}
           <h5>Blocks from silence</h5>
           <div className="dw-detect">
             <label title="quieter than this counts as silence">threshold <input type="number" value={detect.threshold} step={1} min={-90} max={-10} onKeyDown={(e) => e.stopPropagation()} onChange={(e) => dw.set({ detect: { ...detect, threshold: Number(e.target.value) } })} /> dB</label>
             <label title="shorter silences don't split a block">min gap <input type="number" value={detect.minGap} step={0.1} min={0.05} max={10} onKeyDown={(e) => e.stopPropagation()} onChange={(e) => dw.set({ detect: { ...detect, minGap: Number(e.target.value) } })} /> s</label>
             <button disabled={!engine.peaks.get(t.src)} onClick={() => redetect(t.id)} title="replaces this track's blocks">Re-detect</button>
-            <button disabled={!daw?.tracks.every((x) => engine.peaks.get(x.src))} onClick={() => daw?.tracks.forEach((x, i) => redetect(x.id, i ? 'daw-redetect-all' : undefined))} title="replaces every track's blocks">All tracks</button>
+            <button disabled={!daw?.tracks.every((x) => !x.src || engine.peaks.get(x.src))} onClick={() => daw?.tracks.filter((x) => x.src).forEach((x, i) => redetect(x.id, i ? 'daw-redetect-all' : undefined))} title="replaces every track's blocks">All tracks</button>
           </div>
         </section>
       ) : (
@@ -392,17 +415,27 @@ const LyricsBox: React.FC<{ t: DawTrack }> = ({ t }) => {
   );
 };
 
-const transcriptOf = () => fetch('/api/lyrics/transcript').then((r) => (r.ok ? r.json() : null)).catch(() => null) as Promise<{ stem?: string } | null>;
+const transcriptOf = () => fetch('api/lyrics/transcript').then((r) => (r.ok ? r.json() : null)).catch(() => null) as Promise<{ stem?: string } | null>;
 
 // ---- keys -----------------------------------------------------------------------------------------------
 
 function useKeys() {
   useEffect(() => {
+    const takesText = (el: HTMLInputElement) =>
+      el.isContentEditable || (el.tagName === 'INPUT' && !['range', 'checkbox', 'button'].includes(el.type)) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
+    const onCopy = (e: ClipboardEvent) => {
+      if (store.state.mode !== 'daw' || (window as any).__mvModalKeys || e.defaultPrevented || !e.clipboardData) return;
+      if (takesText(e.target as HTMLInputElement)) return;
+      const blocks = copySelection();
+      if (!blocks) return;
+      e.preventDefault();
+      writeDawBlocks(e.clipboardData, blocks);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (store.state.mode !== 'daw' || (window as any).__mvModalKeys) return;
       const el = e.target as HTMLInputElement;
       // text fields keep their keys; sliders and checkboxes don't (Space still plays after touching a fader)
-      if ((el.tagName === 'INPUT' && !['range', 'checkbox', 'button'].includes(el.type)) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return;
+      if (takesText(el)) return;
       const k = e.key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
       const u = dw.get();
@@ -413,7 +446,6 @@ function useKeys() {
       else if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) store.doRedo();
       else if (ctrl && k === 's') void store.save();
       else if (ctrl && k === 'a') selectAll();
-      else if (ctrl && k === 'c') copySelection();
       else if (ctrl && k === 'x') copySelection(true);
       else if (ctrl && k === 'v') paste(snap(engine.position()));
       else if (ctrl && k === 'd') duplicate();
@@ -444,7 +476,8 @@ function useKeys() {
       if (used) { e.preventDefault(); e.stopPropagation(); }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    document.addEventListener('copy', onCopy);
+    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('copy', onCopy); };
   }, []);
 }
 
@@ -452,7 +485,6 @@ function useKeys() {
 
 export const DawScreen: React.FC = () => {
   useKeys();
-  useZoomTarget(true, { label: 'arrangement', zoomIn: () => zoomAt(1.5, viewWidth() / 2), zoomOut: () => zoomAt(1 / 1.5, viewWidth() / 2), fit: () => zoomFit(viewWidth()) });
   const sideOff = useStore((s) => s.sideOff);
   const daw = useStore((s) => s.project.daw);
   const [files, setFiles] = useState<DawFiles | null>(null);

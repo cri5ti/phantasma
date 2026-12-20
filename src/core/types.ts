@@ -52,23 +52,64 @@ export const BLEND_MODES: BlendMode[] = [
   'hue', 'saturation', 'color', 'luminosity',
 ];
 
+/** how a shape (or a whole mask) combines with what is already built above it */
+export type MaskOp = 'add' | 'subtract' | 'intersect';
+
+/** a point of a path: where it is, and (curves) its handles as offsets from it — `i` leads in from the previous point, `o` out to the next */
+export interface MaskPoint {
+  x: number;
+  y: number;
+  i?: [number, number];
+  o?: [number, number];
+}
+
+/** one closed path of a path mask (corner points, or curves through handles), in the mask's space (see Mask.space) */
+export interface MaskShape {
+  id: string;
+  enabled: boolean;
+  /** at least 3 once drawn */
+  pts: MaskPoint[];
+  /** include / exclude / intersect with the shapes above it in the same mask */
+  op: MaskOp;
+  /** edge softness in px (blur spread over the edge) */
+  feather: number;
+  /** px the edge grows (+) or shrinks (−) */
+  expand: number;
+  /** 0–1: how much of the picture this shape lets through */
+  opacity: number;
+}
+
+/**
+ * A clip's mask. `kind` 'layer' (the default, and what a mask without `kind` is) draws a generator (shape, text,
+ * gradient, a visualizer…) as alpha or luminance; 'path' is drawn by hand as paths (`shapes`) on the player.
+ */
 export interface Mask {
   id: string;
   enabled: boolean;
-  /** generator id (shape, text, gradient, any visualizer...) drawn to build the mask */
+  kind?: 'layer' | 'path';
+  /** layer mask: generator id drawn to build the mask */
   gen: string;
   params: ParamMap;
+  /** path mask: the shapes, bottom → top */
+  shapes?: MaskShape[];
+  /**
+   * path mask: what the points are measured in. 'clip' (the default): the clip's own space, so the mask moves, scales
+   * and turns with the clip's transform. 'canvas': the frame, fixed whatever the clip does. (Both follow the camera.)
+   */
+  space?: 'clip' | 'canvas';
   /** how this mask combines with the ones above it */
-  op: 'add' | 'subtract' | 'intersect';
+  op: MaskOp;
   mode: 'alpha' | 'luminance';
   invert: boolean;
   feather: number; // px blur
+  /** 0–1, of the whole mask (default 1) */
+  opacity?: number;
 }
 
 /** an effect on a clip: applied to its picture in list order (comp/effects) */
 export interface Effect {
   id: string;
-  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'shader:<project-relative path>' */
+  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'track' | 'shader:<project-relative path>' */
   type: string;
   enabled: boolean;
   params: ParamMap;
@@ -93,6 +134,14 @@ export interface Track {
  * composition as a `kind: 'comp'` layer. Same size / fps as the project. Audio and beat sources inside follow the song
  * at the place the comp plays (see core/timeline.ts).
  */
+/**
+ * How footage (and any picture) is enlarged when it covers more output pixels than it has: bilinear = the GPU's plain
+ * filter (softest) · bicubic = Catmull-Rom · lanczos = Lanczos-3 (sharpest). Unset: bicubic.
+ */
+export type Resample = 'bilinear' | 'bicubic' | 'lanczos';
+export const RESAMPLE_MODES: [Resample, string][] = [['bilinear', 'Bilinear (soft)'], ['bicubic', 'Bicubic'], ['lanczos', 'Lanczos (sharpest)']];
+export const RESAMPLE_HINT = 'how footage and pictures are enlarged when the canvas is bigger than they are (720p on a 4K canvas): bilinear is the GPU\'s plain filter and the softest; bicubic (Catmull-Rom) is cleaner and sharper; Lanczos-3 is the sharpest and the slowest. Ringing along edges is held back in both. Pictures shown smaller than they are are not affected. Add a Sharpen effect to a clip for more bite.';
+
 export interface Comp {
   id: string;
   name: string;
@@ -103,6 +152,8 @@ export interface Comp {
   groups?: Group[];
   /** fill behind the comp's clips; none = transparent */
   background?: string;
+  /** how its clips are enlarged; unset: the project's */
+  resample?: Resample;
   /** song time the comp's 0 lines up with while it's edited on its own (audio, beat grid); default: its first use */
   audition?: number;
   color?: string;
@@ -146,7 +197,7 @@ export interface Layer {
 }
 
 /** a built-in, or a transition shader ("shader:<file>", gen/userShaders.ts) */
-export type TransitionType = 'crossfade' | 'morph' | `shader:${string}`;
+export type TransitionType = 'crossfade' | 'morph' | 'smoothcut' | `shader:${string}`;
 
 /**
  * A transition at the cut between two clips on one track (stored on the incoming clip). It runs from `a` seconds
@@ -195,6 +246,8 @@ export interface Project {
   fps: number;
   duration: number;
   background: string;
+  /** how clips are enlarged in the main composition (and in compositions that set none) */
+  resample?: Resample;
   tempo: TempoSection[];
   markers: Marker[];
   /** timeline rows of the main composition, bottom → top (compositing order) */
@@ -230,6 +283,8 @@ export interface Project {
   daw?: DawSession;
   /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
   bases?: Record<string, { id: string; name: string }>;
+  /** analyzer warnings the user dismissed (core/analyzers: the key of each finding) */
+  dismissed?: string[];
 }
 
 // ---- DAW stage -----------------------------------------------------------------------------------------
@@ -318,6 +373,8 @@ export interface Cue {
   t: number;
   label: string;
   color?: string;
+  /** a range cue: where it ends (after `t`); unset = a single point (core/cues.ts) */
+  end?: number;
 }
 
 export interface LyricWord {
@@ -546,7 +603,7 @@ export interface BoardItem {
   camera?: string;
   /** shot kind: the prompt for the video model (built from the text + linked cards; editable) */
   prompt?: string;
-  /** blocking timeline: where this card sits (s on the song's clock; lane = row) */
+  /** a section of the plan timeline (plan.timeline): where it starts on the song's clock; `dur` follows from the next section's start */
   slot?: { start: number; dur: number; lane: number };
   /** ref kind: the card this stands for (on this or another board); edits made through it go to that card */
   ref?: { board: string; id: string };
@@ -626,6 +683,8 @@ export interface Plan {
   mainGlobal?: boolean;
   /** board order incl. 'main'; missing ids are appended */
   order?: string[];
+  /** the plan timeline: the song blocked out into sections, each a card (core/plan.ts: sectionsOf). Boards show them through references. */
+  timeline?: { board: BoardItem[] };
 }
 
 export interface StoryBrief {

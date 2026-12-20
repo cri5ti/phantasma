@@ -63,7 +63,7 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
     name: 'Edit',
     groups: [
       ['Transport', [
-        ['Space', 'play / pause'], ['← / →', 'one frame (Shift: a beat)'], ['Alt+← / →', 'nudge the selected lyric word 10 ms (Shift: 50 ms)'], ['Home / End', 'start / end'], ['[ ]', 'previous / next section, marker or cue'],
+        ['Space', 'play / pause'], ['← / →', 'one frame (Shift: a beat)'], ['Alt+← / →', 'nudge the selected lyric word 10 ms (Shift: 50 ms)'], ['Home / End', 'start / end'], ['[ ]', 'previous / next section, marker or cue'], ['J / K', 'previous / next keyframe of the selected clips'],
         ['I / O', 'set A / B at the playhead (Shift: clear)'], ['L', 'loop on / off'], ['F', 'player full screen'], ['R', 'transform HUD on the player'], ['M', 'add a marker'], ['C', 'add a cue'], ['T', 'tap the tempo'], ['A', 'auto-key on / off'],
       ]],
       ['Clips', [
@@ -76,6 +76,9 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
         ['click a row', 'make it the current property'], ['⌘ / Ctrl-click, Shift-click its name', 'select several / a range'], ['click an effect’s header', 'select the effect (⌘ / Ctrl, Shift: more)'],
         ['Ctrl+C / V', 'copy the selected properties or effects as JSON / paste them onto the selected clips'], ['Delete', 'remove the selected effects'], ['↑ ↓', 'previous / next property'], ['← →', 'change its value (Shift: ×10)'],
         ['⌘ / Ctrl + ← →', 'its previous / next keyframe'], ['Enter / Esc', 'into its field / let it go'], ['drag a slider or number', '← → change · ↑ ↓ 5× finer'],
+      ]],
+      ['Path mask on the player', [
+        ['click (drag)', 'a corner point (a curve) while drawing · select a shape · add a point on an edge'], ['Enter / double-click / first point', 'close the polygon'], ['drag a point, handle / inside a shape', 'move it / the whole shape'], ['double-click a point', 'corner ↔ smooth'], ['Alt+click, right-click a point', 'delete the point'], ['Alt+drag a handle', 'move it alone'], ['Delete', 'delete the selected shape'], ['Esc', 'stop drawing · deselect · leave'],
       ]],
       ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Shift+F', 'find stock footage'], ['Tab', 'to Plan']]],
     ],

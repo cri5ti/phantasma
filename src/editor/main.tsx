@@ -5,24 +5,42 @@ import { loadLibrary } from '../gen/userShaders';
 import { batchLoadNotices } from '../gen/assets';
 import { emptyProject, newGenLayer, tempoFromAnalysis } from '../core/project';
 import { newTrack, normalizeProject } from '../core/timeline';
+import { blocksAsFrames } from '../core/plan';
 import type { MediaItem, Project } from '../core/types';
 import { App } from './App';
 import { linkDownloaded } from './storyActions';
 import { initStore } from './store';
 import { startGenWatch } from './plan/gen/watch';
 import { applyView, loadView, startViewSync } from './viewState';
+import { installNoSwipeNav } from './noSwipeNav';
 import { installNumberCaret } from './numberCaret';
+import { importFiles, setImportOver } from './importer';
 import { guardFileDrops } from './pasteMedia';
 import './styles.css';
 
 installNumberCaret();
-guardFileDrops();
+installNoSwipeNav(); // a sideways trackpad swipe must not take the browser back / forward
+guardFileDrops(importFiles, setImportOver); // files dropped where nothing takes them → the Import panel
 batchLoadNotices(60); // a project's pictures and meshes arrive in a burst: redraw for them together
 
-/** what the boot spinner (index.html) says */
+/** what the boot screen (index.html) says */
 const bootStep = (text: string) => { const el = document.getElementById('boot-step'); if (el) el.textContent = text; };
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+/** The boot overlay (index.html) stays until the editor is up AND its animation has run for 2s, unless it is clicked;
+ *  then it fades out over 500ms. A click only skips the wait: it never hides the screen before the editor is ready. */
+const BOOT_MIN_MS = 2000, BOOT_FADE_MS = 500;
+let bootSkipped = false;
+document.getElementById('boot')?.addEventListener('click', () => { bootSkipped = true; });
+async function endBoot() {
+  const el = document.getElementById('boot');
+  if (!el) return;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); // the editor's first frame is painted underneath
+  while (!bootSkipped && performance.now() < BOOT_MIN_MS) await new Promise((r) => setTimeout(r, 50));
+  el.classList.add('out');
+  setTimeout(() => el.remove(), BOOT_FADE_MS + 50);
+}
+
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
 // ctrl/cmd+wheel (and trackpad pinch) belongs to the timeline/board zoom, never the browser's page zoom.
 window.addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, { passive: false });
@@ -30,8 +48,8 @@ window.addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) e.preventD
 async function boot() {
   const root = createRoot(document.getElementById('root')!);
   bootStep('reading the project…');
-  const info = await (await fetch('/api/info')).json();
-  const media: MediaItem[] = (await (await fetch('/api/media')).json()).media;
+  const info = await (await fetch('api/info')).json();
+  const media: MediaItem[] = (await (await fetch('api/media')).json()).media;
   const audio = await loadAnalysis((f) => enc(`_phantasma/${f}`)).catch((e) => {
     console.error(e);
     return null;
@@ -41,7 +59,7 @@ async function boot() {
 
   let project: Project;
   let fresh = false;
-  const r = await fetch('/api/project');
+  const r = await fetch('api/project');
   if (r.ok) {
     project = await r.json();
     // the song arrived after a lyrics-first start: attach it (analysis ran on startup)
@@ -66,6 +84,7 @@ async function boot() {
   }
   // clips onto tracks (older files: one row per layer) and onto whole frames; saved on the next edit
   project = normalizeProject(project);
+  project = blocksAsFrames(project); // section references from before blocks were frames
   const store = initStore(project);
   startGenWatch(); // cards waiting for a generation get their results, whatever stage is open
   store.set({ media, audio, zoom: Math.max(2, (window.innerWidth - 260) / project.duration) });
@@ -78,8 +97,10 @@ async function boot() {
   bootStep('opening the editor…');
   root.render(<App />);
   startViewSync();
+  void endBoot();
 }
 
 boot().catch((e) => {
+  document.getElementById('boot')?.remove(); // the overlay would hide the error
   document.getElementById('root')!.innerHTML = `<pre style="color:#f66;padding:20px">${String(e?.stack ?? e)}</pre>`;
 });

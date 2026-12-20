@@ -53,7 +53,7 @@ async function doAccept(at: CardAt, only?: string[]) {
   const wanted = only ?? generatedFiles(card);
   const fresh = wanted.filter((src) => { const id = takeOf(card, src, store.state.media); if (id) out.set(src, id); return !id; });
   if (fresh.length) {
-    const r = await fetch('/api/media/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths: fresh }) });
+    const r = await fetch('api/media/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths: fresh }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error ?? r.statusText);
     const files = j.files as { src: string; path: string }[];

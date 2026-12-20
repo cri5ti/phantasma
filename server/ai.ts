@@ -41,7 +41,7 @@ export function resolveLLM(requested?: string, model?: string): { provider: LLMP
   if (st[want].available) return { provider: want, model: model || defaultModel(want), fellBack: false };
   const other: LLMProvider = want === 'claude' ? 'openai' : 'claude';
   if (st[other].available) return { provider: other, model: defaultModel(other), fellBack: true };
-  throw new Error(`No AI provider is configured — set ${st.claude.why.replace(/^set /, '')} or ${st.openai.why.replace(/^set /, '')} in phantasma/.env, then restart the editor`);
+  throw new Error(`No AI provider is configured — set ${st.claude.why.replace(/^set /, '')} or ${st.openai.why.replace(/^set /, '')} in phantasma/.env, then restart phantasma (npm start)`);
 }
 
 interface JsonCall {

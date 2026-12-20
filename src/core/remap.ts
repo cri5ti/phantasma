@@ -158,7 +158,7 @@ export function timeDef(l: Layer, len: number | null): ParamDef {
   const max = Math.max(len ?? 0, ...timeKeys(l).map((k) => num(k.v, 0)));
   return {
     key: 'time', label: 'Time (s)', type: 'number', default: inPointOf(l), step: 0.01, min: 0, max: max > 0 ? +max.toFixed(2) : 3600,
-    group: l.kind === 'comp' ? 'Composition' : 'Media', noMod: true, inheritEase: true,
+    group: 'Time remap', noMod: true, inheritEase: true,
     hint: `the ${l.kind === 'comp' ? 'composition' : 'source'} second shown at each moment. Add keys (◇) and change their values: rising = forwards (steeper = faster), equal = hold, falling = backwards; ⋯ sets the easing. Past the end: ${loopsOn(l) ? 'starts over from the in-point (Loop is on)' : 'holds the last frame'}`,
   };
 }

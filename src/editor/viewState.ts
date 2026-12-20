@@ -78,9 +78,13 @@ function toHash(v: ViewState) {
 
 const strip = (v: ViewState): ViewState => Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined)) as ViewState;
 
+const keyOf = (dir: string, name: string) => `${slug(name)}-${hash(dir.toLowerCase().replace(/\\/g, '/'))}`;
+let projectDir = '';
+
 /** Read the saved view for this project folder (call once, before the first render). */
-export function loadView(projectDir: string, projectName: string): ViewState {
-  projectKey = `${slug(projectName)}-${hash(projectDir.toLowerCase().replace(/\\/g, '/'))}`;
+export function loadView(dir: string, projectName: string): ViewState {
+  projectDir = dir;
+  projectKey = keyOf(dir, projectName);
   let saved: ViewState = {};
   try { saved = JSON.parse(localStorage.getItem(`mv.view.${projectKey}`) ?? '{}'); } catch { /* none */ }
   const fromUrl = parseHash(location.hash);
@@ -142,6 +146,12 @@ export function saveViewSoon() {
     const h = toHash(v);
     if (h !== lastHash && h !== location.hash) { lastHash = h; history.replaceState(null, '', h); }
   }, 500);
+}
+
+/** the project folder was renamed: its view memory goes along (saved under the new folder's key) */
+export function moveView(newName: string) {
+  const dir = projectDir.replace(/[^\\/]+[\\/]*$/, () => newName);
+  try { localStorage.setItem(`mv.view.${keyOf(dir, newName)}`, JSON.stringify(current())); } catch { /* storage off */ }
 }
 
 /** Keep the saved view in sync with the editor; editing the fragment by hand jumps there. */

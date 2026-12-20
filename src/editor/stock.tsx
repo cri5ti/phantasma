@@ -27,7 +27,7 @@ export const StockUsage: React.FC<{ provider: StockProvider }> = ({ provider }) 
   const [u, setU] = useState<any>(null);
   useEffect(() => {
     let alive = true;
-    const poll = () => fetch('/api/stock/usage').then((r) => r.json()).then((j) => alive && setU(j[provider]?.usage ?? null)).catch(() => {});
+    const poll = () => fetch('api/stock/usage').then((r) => r.json()).then((j) => alive && setU(j[provider]?.usage ?? null)).catch(() => {});
     poll();
     const id = setInterval(poll, 5000);
     return () => { alive = false; clearInterval(id); };
@@ -56,7 +56,7 @@ export const StockSelect: React.FC<{ value: StockProvider; onChange: (p: StockPr
   );
 };
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
 /** Thumbnail to show for a ref: the local one once downloaded, else the provider CDN. */
 export function refThumb(r: StockRef | undefined): string | undefined {

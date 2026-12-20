@@ -4,6 +4,7 @@
 // Drafts (any other version) leave the timed lyrics alone. Pure.
 import { produce } from 'immer';
 import { lineTimes, lyricWords, normalize, SheetClock, singText, sorted, syncLinks } from './sheet';
+import type { LineStamp, Span } from './sheet';
 import { projectLyrics, toStem } from './dawLyrics';
 import { alignTokens, norm } from './lyrics';
 import { uid } from './project';
@@ -175,6 +176,68 @@ export function relyric(p: P, before?: LyricSheet): { lyrics?: Lyrics; daw?: P['
   if (!stem) return { lyrics: { ...p.lyrics!, lines: out } };
   const lyr: DawLyrics = { ...stem, lines: out };
   return { daw: { ...p.daw!, lyrics: lyr } };
+}
+
+// ---- line times typed as text (the Raw view's "start --> end" stamps) -------------------------------------
+
+const refKey = (r: Ref) => `${r.block}/${r.line}`;
+
+/** when each sheet line is sung (`block/line` → first word's start, last word's end); the earliest if sung twice */
+export function sungTimes(timed: LyricLine[]): Map<string, Span> {
+  const m = new Map<string, Span>();
+  for (const l of timed) {
+    if (!l.sheet || !l.words.length) continue;
+    const k = refKey(l.sheet), t = l.words[0].t, e = l.words[l.words.length - 1].e;
+    const p = m.get(k);
+    if (!p || t < p.t) m.set(k, { t, e });
+  }
+  return m;
+}
+
+export interface TypedTime extends LineStamp { section?: string; words: string[] }
+
+/**
+ * The timed lyrics with sheet lines put at typed start / end times: a line's words keep their places inside it,
+ * stretched to the new span (an end before the start just moves the line) and marked hand-set. A stamped line the
+ * timed lyrics don't have yet gets one, its words spread by length. Null when nothing changes.
+ */
+export function retimeLines(lyrics: Lyrics | undefined, stamps: TypedTime[], duration: number): Lyrics | null {
+  if (!stamps.length) return null;
+  const lines = [...(lyrics?.lines ?? [])];
+  const clamp = (x: number) => r3(Math.max(0, Math.min(duration || Infinity, x)));
+  let changed = false;
+  for (const st of stamps) {
+    // the occurrence sungTimes shows: the earliest line with this ref
+    let i = -1;
+    lines.forEach((l, k) => { if (l.sheet && refKey(l.sheet) === refKey(st) && l.words.length && (i < 0 || l.words[0].t < lines[i].words[0].t)) i = k; });
+    if (i >= 0) {
+      const ws = lines[i].words;
+      const a = ws[0].t, b = ws[ws.length - 1].e;
+      const t0 = st.t, t1 = st.e > st.t ? st.e : st.t + (b - a);
+      const k = b - a > 1e-3 ? (t1 - t0) / (b - a) : 0;
+      const words = ws.map((w, j) => (k
+        ? { ...w, t: clamp(t0 + (w.t - a) * k), e: clamp(t0 + (w.e - a) * k), src: 'manual' as const }
+        : { ...w, t: clamp(t0 + ((t1 - t0) * j) / ws.length), e: clamp(t0 + ((t1 - t0) * (j + 0.92)) / ws.length), src: 'manual' as const }));
+      lines[i] = { ...lines[i], words };
+      changed = true;
+      continue;
+    }
+    if (!st.words.length) continue;
+    const t1 = st.e > st.t ? st.e : st.t + st.words.length * 0.35;
+    const weights = st.words.map((w) => norm(w).length + 2);
+    const total = weights.reduce((x, y) => x + y, 0);
+    let t = st.t;
+    const words: LyricWord[] = st.words.map((w, j) => {
+      const d = ((t1 - st.t) * weights[j]) / total;
+      const out = { w, t: clamp(t), e: clamp(t + d * 0.92), src: 'manual' as const, p: 1 };
+      t += d;
+      return out;
+    });
+    const at = lines.findIndex((l) => l.words.length && l.words[0].t > st.t);
+    lines.splice(at < 0 ? lines.length : at, 0, { id: uid('ly'), section: st.section, sheet: { block: st.block, line: st.line }, words });
+    changed = true;
+  }
+  return changed ? { ...(lyrics ?? {}), lines } : null;
 }
 
 // ---- where the song sings it ----------------------------------------------------------------------------

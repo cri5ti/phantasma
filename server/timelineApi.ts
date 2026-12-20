@@ -1,5 +1,6 @@
 // /api/timelines — editing-app timelines (FCPXML from DaVinci Resolve / Final Cut) found in the project folder: list them,
-// and read one for import: parsed, with the files it shows located in the project (copied in when they live elsewhere).
+// read one for import (parsed, with the files it shows located in the project, copied in when they live elsewhere), and
+// write one of ours for export (timelines/<name>.fcpxml: the editor builds the XML, src/core/fcpxmlExport.ts).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,8 @@ type Send = (res: any, code: number, body: unknown) => void;
 const SKIP = new Set(['_phantasma', 'node_modules', 'out']);
 const MEDIA = /\.(mp4|mov|webm|mkv|m4v|png|jpe?g|webp|gif)$/i;
 const TIMELINE = /\.fcpxmld?$/i;
+/** in the first lines of the files we write */
+const MARK = '<!-- exported by phantasma -->';
 const posix = (p: string) => p.split(path.sep).join('/');
 
 /** project files (relative paths) the test accepts; a matching folder is taken whole, not entered */
@@ -69,7 +72,7 @@ export function timelineApi(project: string) {
     if (url.pathname === '/api/timelines' && req.method === 'GET') {
       const files = search(project, (n, dir) => TIMELINE.test(n) && dir === /d$/i.test(n))
         .filter((r) => { try { return fs.existsSync(xmlFile(path.join(project, r))); } catch { return false; } });
-      send(res, 200, { timelines: files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((p) => ({ path: p, name: path.basename(p).replace(TIMELINE, '') })) });
+      send(res, 200, { root: project, timelines: files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((p) => ({ path: p, name: path.basename(p).replace(TIMELINE, '') })) });
       return true;
     }
     if (url.pathname === '/api/timelines/read' && req.method === 'POST') {
@@ -88,6 +91,21 @@ export function timelineApi(project: string) {
         if (hit.copied) copied.add(hit.rel);
       }
       send(res, 200, { doc, files, copied: [...copied] });
+      return true;
+    }
+    if (url.pathname === '/api/timelines/write' && req.method === 'POST') {
+      const b = await body();
+      const xml = String(b.xml ?? '');
+      if (!/^<\?xml[^>]*\?>\s*(<!DOCTYPE fcpxml>\s*)?<fcpxml[\s>]/.test(xml) || xml.length > 64 * 1024 * 1024) { send(res, 400, { error: 'not an FCPXML document' }); return true; }
+      const stem = String(b.name ?? '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || 'Timeline';
+      const dir = path.join(project, 'timelines');
+      fs.mkdirSync(dir, { recursive: true });
+      // an export of ours is replaced by the next one; a file someone else wrote (from Resolve …) is never overwritten
+      const ours = (f: string) => { try { return fs.readFileSync(f, 'utf8').slice(0, 400).includes(MARK); } catch { return false; } };
+      let file = path.join(dir, `${stem}.fcpxml`);
+      for (let i = 2; fs.existsSync(file) && !ours(file); i++) file = path.join(dir, `${stem} ${i}.fcpxml`);
+      fs.writeFileSync(file, xml.replace('<!DOCTYPE fcpxml>', `<!DOCTYPE fcpxml>\n${MARK}`));
+      send(res, 200, { path: posix(path.relative(project, file)) });
       return true;
     }
     return false;

@@ -17,7 +17,7 @@ export function leadVocal(): DawTrack | undefined {
 /** the track that most likely carries the words */
 export function vocalTrack(): DawTrack | undefined {
   const ts = session().tracks;
-  return ts.find((t) => t.src === lyricsStem()) ?? leadVocal() ?? ts.find((t) => /voc|vox/i.test(t.name));
+  return ts.find((t) => t.src && t.src === lyricsStem()) ?? leadVocal() ?? ts.find((t) => /voc|vox/i.test(t.name));
 }
 
 /** the DAW is the song and the lyrics don't follow a stem yet: the lead vocal a song transcription goes to */

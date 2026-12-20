@@ -4,12 +4,13 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { cardLabel, outgoing } from '../../core/lyricBoard';
-import { MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, defaultDur, fmt, imageUrl, inlineTags, promptPack, slotted } from '../../core/plan';
+import { MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, fmt, imageUrl, inlineTags, sectionOfRef, TIMELINE, isBlock, blockName } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { useStore } from '../store';
 import { Img, NameScope, TextEditor } from './Card';
 import { editBoard, generateImage, genInfo, GLOBAL_HINT, makePages, setGlobal, unmakePage, type GenInfo } from './actions';
 import { pl, usePlan } from './state';
+import { blockStates, makeMain, unmark } from './blocks';
 
 const NO_ITEMS: BoardItem[] = [];
 
@@ -19,6 +20,7 @@ export const PlanInspector: React.FC<{ boardId: string }> = ({ boardId }) => {
   const picked = cards.filter((c) => sel.includes(c.id));
   if (picked.length === 1 && picked[0].kind === 'ref') return <RefPanel b={picked[0]} boardId={boardId} />;
   if (picked.length === 1 && picked[0].kind === 'group') return <GroupPanel b={picked[0]} cards={cards} boardId={boardId} />;
+  if (picked.length === 1 && isBlock(picked[0])) return <BlockPanel b={picked[0]} cards={cards} boardId={boardId} />;
   if (picked.length === 1 && picked[0].kind === 'frame') return <FramePanel b={picked[0]} cards={cards} boardId={boardId} />;
   if (picked.length === 1) return <NameScope.Provider value={{ board: boardId, card: picked[0].id }}><CardPanel b={picked[0]} cards={cards} boardId={boardId} /></NameScope.Provider>;
   return <Overview cards={cards} picked={picked} boardId={boardId} />;
@@ -27,7 +29,6 @@ export const PlanInspector: React.FC<{ boardId: string }> = ({ boardId }) => {
 const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[]; boardId: string }> = ({ cards, picked, boardId }) => {
   const global = useStore((s) => !!(boardId === MAIN ? s.project.plan?.mainGlobal : s.project.plan?.boards.find((b) => b.id === boardId)?.global));
   const real = cards.filter((c) => !isBox(c) && c.kind !== 'ref');
-  const blocked = slotted(real);
   const tags = useMemo(() => {
     const m = new Map<string, number>();
     real.forEach((c) => cardTags(c).forEach((t) => m.set(t, (m.get(t) ?? 0) + 1)));
@@ -37,20 +38,13 @@ const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[]; boardId: str
     <div className="plan-insp">
       <div className="pi-h"><b>{picked.length > 1 ? `${picked.length} cards selected` : 'Board'}</b></div>
       <div className="pi-body">
-        <div>{real.length} card{real.length === 1 ? '' : 's'} · {blocked.length} on the timeline</div>
+        <div>{real.length} card{real.length === 1 ? '' : 's'}</div>
         {picked.length ? null : <label className="chk" title={GLOBAL_HINT}><input type="checkbox" checked={global} onChange={(e) => setGlobal(boardId, e.target.checked)} /> global references</label>}
         {tags.length ? <div className="pi-counts">{tags.map(([t, n]) => <span key={t} className={`chip ${pl.get().tags.includes(t) ? 'on' : ''}`} onClick={() => { const f = pl.get().tags; pl.set({ tags: f.includes(t) ? f.filter((x) => x !== t) : [...f, t] }); }}>#{t} <i>{n}</i></span>)}</div> : null}
-        {blocked.length ? (
-          <div className="pi-prep">
-            <b>Prompts</b>
-            <div>every blocked card's prompt, timing and reference images, in time order</div>
-            <button onClick={() => void navigator.clipboard.writeText(promptPack(blocked, cards)).then(() => pl.toast('copied the prompt pack'))}><L.ClipboardCopy /> Copy prompt pack</button>
-          </div>
-        ) : null}
         <div className="pi-tips dim">
           <p><b>Cards and tags:</b> double-click the canvas for a card, paste text or images, type <code>#tags</code> in the text and filter by them on the left.</p>
           <p><b>Links:</b> link a card to the cards it builds on (right-click → Link, or type <code>[[Name]]</code>) — their text and pictures are folded into its prompt, so a described character or place stays the same in every shot.</p>
-          <p><b>Plan ahead:</b> select cards, hover the timeline below and click where they go (or press its + button).</p>
+          <p><b>Plan along the song:</b> block the song out into sections on the timeline below (double-click splits, drag a boundary to move it, Enter names a section), then drag sections onto a board: each comes as a reference showing its time in, out and length.</p>
           <p><b>Copy / paste:</b> pasting cards asks: a copy, a reference (a numbered dot; right-click → show as card to edit the original from there) or a link (to the selected cards).</p>
           <p><b>Tidy up:</b> right-click cards to group, combine, link, tag or send them to another board.</p>
           <p><b>Frames:</b> draw one with the frame button above the canvas, or press Ctrl/⌘+F (also in the right-click menu: Frame selection). Click its edge to select it, then drag it to move it with what is in it. Enter labels it. <code>@name</code> looks in the card's own frame first, then outwards, then up the pages, then on boards with global references.</p>
@@ -63,15 +57,17 @@ const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[]; boardId: str
 
 const RefPanel: React.FC<{ b: BoardItem; boardId: string }> = ({ b, boardId }) => {
   const t = useStore((s) => refTarget(s.project, b.ref));
+  const sec = useStore((s) => sectionOfRef(s.project, b.ref));
   const view = b.refView ?? 'index';
   return (
     <div className="plan-insp">
       <div className="pi-h"><b className="grow">Reference</b></div>
       <div className="pi-body">
-        <div>{t ? <>stands for “{cardLabel(t.card)}”</> : <span className="warn">the card it pointed to is gone</span>}</div>
+        <div>{t ? <>stands for {b.ref?.board === TIMELINE ? 'the section' : ''} “{cardLabel(t.card)}”</> : <span className="warn">the {b.ref?.board === TIMELINE ? 'section' : 'card'} it pointed to is gone</span>}</div>
+        {sec ? <div className="pi-row"><label>time</label><span>{fmt(sec.start)} → {fmt(sec.end)} <span className="dim">· {(sec.end - sec.start).toFixed(2)} s · set on the timeline</span></span></div> : null}
         <div className="pi-row"><label>show as</label>
           {(['index', 'card'] as const).map((v) => <button key={v} className={view === v ? 'on' : ''} onClick={() => editBoard(boardId, (d) => { const x = d.board.find((y) => y.id === b.id); if (x) x.refView = v; })}>{v === 'index' ? 'Index' : 'Card'}</button>)}
-          {b.ref ? <button onClick={() => { if (b.ref!.board !== boardId) pl.open(b.ref!.board); pl.set({ focus: { id: b.ref!.id, n: Date.now() } }); }}>go to the source</button> : null}
+          {b.ref ? <button onClick={() => pl.goTo(b.ref!)}>{b.ref.board === TIMELINE ? 'show on the timeline' : 'go to the source'}</button> : null}
         </div>
         <div className="dim">A reference shows another card here. As a card it is still editable — what you type goes to the source, so every reference updates.</div>
       </div>
@@ -108,6 +104,43 @@ const FramePanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }
         <input className="pi-title" placeholder="label (optional)" key={b.title ?? ''} defaultValue={b.title ?? ''} onBlur={(e) => { const v = e.target.value.trim(); if (v !== (b.title ?? '')) edit((x) => { x.title = v || undefined; }); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
         <div className="pi-row"><label>size</label>{size('w', FRAME_W, FRAME_MIN_W)}<span className="dim">×</span>{size('h', FRAME_H, FRAME_MIN_H)}</div>
         <div className="dim">{n} thing{n === 1 ? '' : 's'} directly in it. Drag cards in or out. While it is selected, drag it (its label or the empty space inside) to move it with its contents, or an edge to resize its bounds. Not selected, a drag inside it box-selects.</div>
+      </div>
+    </div>
+  );
+};
+
+/** a block: its section, and the pictures / clips in it with what of them is on the editor timeline there */
+const BlockPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }> = ({ b, cards, boardId }) => {
+  const project = useStore((s) => s.project);
+  const media = useStore((s) => s.media);
+  const st = useMemo(() => blockStates(project, boardId, media).get(b.id), [project, boardId, media, b.id]);
+  const sec = st?.sec, name = blockName(project, b);
+  const rename = (v: string) => editBoard(TIMELINE, (d) => { const x = d.board.find((y) => y.id === b.ref!.id); if (x) x.title = v || undefined; });
+  const label = (id: string) => { const c = cards.find((x) => x.id === id); return c ? cardLabel(c) : id; };
+  return (
+    <div className="plan-insp">
+      <div className="pi-h"><span className="kind">Block</span><b className="grow">{name}</b></div>
+      <div className="pi-body" key={b.id}>
+        {sec ? <>
+          <input className="pi-title" placeholder="section name" key={name} defaultValue={sec.card.title ?? ''} onBlur={(e) => { const v = e.target.value.trim(); if (v !== (sec.card.title ?? '')) rename(v); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+          <div className="pi-row"><label>time</label><span>{fmt(sec.start)} → {fmt(sec.end)} <span className="dim">· {(sec.end - sec.start).toFixed(2)} s · set on the plan timeline</span></span></div>
+          <div className="pi-row"><button onClick={() => pl.set({ timeline: true, tlFocus: { id: sec.card.id, n: Date.now() } })}><L.LocateFixed /> show on the plan timeline</button></div>
+        </> : <div className="warn">the section this block stood for is gone from the plan timeline</div>}
+        {st?.total ? (
+          <div className="pi-assets">
+            <div className="dim">{st.marked} of {st.total} on the editor timeline here</div>
+            {[...st.cards].flatMap(([id, c]) => c.assets.map((a) => (
+              <div key={`${id}:${a.src}`} className={`pi-asset ${c.on.has(a.src) ? 'on' : ''}`}>
+                {a.video ? <L.Film /> : <L.Image />}
+                <span className="grow" title={a.src}>{label(id)} · <span className="dim">{a.media ?? a.src.split('/').pop()}</span></span>
+                {sec ? <button className={c.on.has(a.src) ? 'on' : ''} onClick={() => (c.on.has(a.src) ? unmark(boardId, b.id, a) : void makeMain(boardId, b.id, a).catch((e) => pl.toast(`not put on the timeline: ${e?.message ?? e}`)))}>
+                  {c.on.has(a.src) ? 'on timeline' : 'make main'}
+                </button> : null}
+              </div>
+            )))}
+          </div>
+        ) : null}
+        <div className="dim">A block is a frame for this part of the song. Put cards in it: their pictures and clips are candidates for the editor timeline here. "Make main" puts one there for the section's span (in place of the clip the block put there before); a clip generated in a block with nothing on the timeline goes there by itself. Edit it freely in the editor: it stays marked while a clip of it overlaps the section, and so does anything else of the block's you put there.</div>
       </div>
     </div>
   );
@@ -212,20 +245,8 @@ const CardPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }>
 
         {(
           <>
-            <div className="pi-sec">Timing &amp; prompt</div>
+            <div className="pi-sec">Camera &amp; prompt</div>
             <div className="pi-row"><label>camera</label><input defaultValue={b.camera ?? ''} key={b.camera ?? ''} placeholder="lens, movement, framing — e.g. slow dolly in, 35 mm" onBlur={(e) => edit((x) => { x.camera = e.target.value.trim() || undefined; })} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} /></div>
-            <div className="pi-row">
-              <label>timing</label>
-              {b.slot ? (
-                <>
-                  <input type="number" step={0.1} min={0} value={+b.slot.start.toFixed(2)} onChange={(e) => edit((x) => { if (x.slot) x.slot.start = Math.max(0, Number(e.target.value) || 0); }, `slot-${b.id}`)} onKeyDown={(e) => e.stopPropagation()} title="start (s)" />
-                  <span className="dim">→</span>
-                  <input type="number" step={0.1} min={0.2} value={+b.slot.dur.toFixed(2)} onChange={(e) => edit((x) => { if (x.slot) x.slot.dur = Math.max(0.2, Number(e.target.value) || 1); }, `slot-${b.id}`)} onKeyDown={(e) => e.stopPropagation()} title="length (s)" />
-                  <span className="dim">s · {fmt(b.slot.start)}–{fmt(b.slot.start + b.slot.dur)}</span>
-                  <button onClick={() => edit((x) => { delete x.slot; })}>unplace</button>
-                </>
-              ) : <button onClick={() => { pl.set({ timeline: true }); edit((x) => { const end = Math.max(0, ...cards.filter((c) => c.slot).map((c) => c.slot!.start + c.slot!.dur)); x.slot = { start: end, dur: defaultDur(x), lane: 0 }; }); }}><L.CalendarPlus /> place after the last block</button>}
-            </div>
             <div className="pi-sec">Prompt <span className="dim">for the video model — the text, camera and linked cards</span></div>
             <TextEditor key={`${b.id}:${b.prompt ?? ''}:${comp.prompt}`} value={prompt} tags={[]} rows={7} className="pi-text" noSkills placeholder="the prompt is composed from this shot and the cards it links to"
               onCommit={(v) => edit((x) => { x.prompt = v.trim() === comp.prompt.trim() || !v.trim() ? undefined : v; })} />

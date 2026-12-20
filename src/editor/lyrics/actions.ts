@@ -1,12 +1,12 @@
 // Lyrics stage actions: library (versions), AI proposals, block clipboard, song alignment, read-along click track.
 import { alignLyrics, type AsrWord } from '../../core/lyrics';
 import {
-  addBlock, blocksFromTimed, insertCopy, kindOf, lyricWords, normalize, paintEnergy, paintSpans, pruneTags,
+  addBlock, applyRawText, blocksFromTimed, insertCopy, kindOf, lyricWords, normalize, paintEnergy, paintSpans, pruneTags,
   rebaseTag, removeBlock, reorderBlock, ripple, sheetToText, sid, singText, sorted, syncLinks,
-  tempoFromSections, LABEL_COLORS, SheetClock,
+  tempoFromSections, LABEL_COLORS, SheetClock, type LineStamp,
 } from '../../core/sheet';
 import type { BlockKind, LyricSheet, SheetBlock } from '../../core/types';
-import { adoptTiming } from '../../core/lyricSync';
+import { adoptTiming, isMainSheet, retimeLines, sungTimes } from '../../core/lyricSync';
 import { projectLyrics } from '../../core/dawLyrics';
 import { syncFromSheet } from '../history/scopes';
 import type { ProfileSummary } from '../../core/lyricMetrics';
@@ -89,7 +89,7 @@ export function addAiCards(cards: { kind: string; title: string; text: string; t
 /** one-time import of the notes the first lyrics board kept on disk (lyrics/board.json) into the shared idea board */
 export async function importLegacyNotes() {
   try {
-    const { notes } = await (await fetch('/api/sheet/board/legacy')).json() as { notes: any[] };
+    const { notes } = await (await fetch('api/sheet/board/legacy')).json() as { notes: any[] };
     if (!notes?.length) return;
     const ids = new Map<string, string>(notes.map((n) => [n.id, uid('b')]));
     store.editSB((d) => {
@@ -101,7 +101,7 @@ export async function importLegacyNotes() {
         source: n.by === 'ai' ? { model: n.model ?? 'AI', at: n.at } : undefined,
       }));
     });
-    await fetch('/api/sheet/board/legacy', { method: 'POST' });
+    await fetch('api/sheet/board/legacy', { method: 'POST' });
     toast(`moved ${notes.length} board note(s) to the idea board`);
   } catch { /* ignore */ }
 }
@@ -315,10 +315,44 @@ export function applyProposal(p: Proposal, opt?: { edits?: number[]; option?: nu
   else if (p.tool === 'propose_style') applyStyle(x.style);
 }
 
+// ---- raw text ------------------------------------------------------------------------------------
+
+/** when each sheet line is sung, by `block/line` (the timeline's lyrics) */
+export const sungLineTimes = () => sungTimes(store.state.project.lyrics?.lines ?? []);
+
+/**
+ * Raw view text → the sheet. "start --> end" stamps that differ from when the line is sung move its timed words there
+ * (lines not in the timed lyrics yet get them), and the sheet adopts the new timing; main lyrics only. One undo step.
+ */
+export function applyRaw(text: string) {
+  const before = sungLineTimes();
+  const key = `raw-${Date.now()}`;
+  let stamps: LineStamp[] = [];
+  editSheet((d) => { stamps = applyRawText(d as LyricSheet, text); }, key);
+  const p = store.state.project;
+  const s = p.sheet as LyricSheet | undefined;
+  const typed = stamps.flatMap((m) => {
+    const b = before.get(`${m.block}/${m.line}`);
+    if (b && Math.abs(b.t - m.t) <= 0.006 && Math.abs(b.e - m.e) <= 0.006) return [];
+    const blk = s?.blocks.find((x) => x.id === m.block);
+    const words = lyricWords(blk?.lines.find((x) => x.id === m.line)?.text ?? '');
+    return blk && words.length ? [{ ...m, section: blk.name, words }] : [];
+  });
+  if (!typed.length) return;
+  if (!isMainSheet(p)) { toast('times not applied: only the main lyrics set when lines are sung'); return; }
+  const next = retimeLines(p.lyrics, typed, p.duration);
+  if (!next) return;
+  store.edit((d) => { d.lyrics = next; }, key);
+  // a DAW stem's words are re-projected by the edit: adopt from the timeline lyrics as they are now
+  const blocks = new Set(typed.map((x) => x.block));
+  store.edit((d) => { if (d.sheet) adoptTiming(d.sheet as LyricSheet, store.state.project.lyrics, blocks); }, key);
+  toast(`${typed.length} line${typed.length === 1 ? '' : 's'} moved to the typed times`);
+}
+
 // ---- song link ----------------------------------------------------------------------------------
 
 export async function transcript(): Promise<LTranscript | null> {
-  const r = await fetch('/api/lyrics/transcript');
+  const r = await fetch('api/lyrics/transcript');
   return r.ok ? r.json() : null;
 }
 

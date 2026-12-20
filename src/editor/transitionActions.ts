@@ -4,7 +4,7 @@ import { onFrame } from '../core/frames';
 import type { Draft } from 'immer';
 import { isRemapped } from '../core/remap';
 import { rippleClamp, rippleSet, trimLimits, type Container } from '../core/timeline';
-import { bgFadeToClips, JOIN, knownTrans, nextClip, prevClip, transDefaults, transParams } from '../core/transitions';
+import { bgFadeToClips, JOIN, knownTrans, nextClip, prevClip, transDefaults, transParams, TRANSITIONS } from '../core/transitions';
 import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
 import { reverseKeyed, rigIdOf, saveRig, type MorphPair } from '../gen/morph';
@@ -25,7 +25,9 @@ export function lastTransition(type?: TransitionType): Transition {
   if (last && last.type === t) return { type: t, a: last.a, b: last.b, params: { ...transDefaults(t), ...(last.params ?? {}) } };
   // another type than the last one: that type's own last settings, the last duration
   const own = read<Transition>(PER_TYPE(t));
-  const a = last?.a ?? own?.a ?? 0.5, b = last?.b ?? own?.b ?? 0.5;
+  const sides = t in TRANSITIONS ? TRANSITIONS[t as keyof typeof TRANSITIONS].sides : undefined;
+  // (a type with a length of its own keeps that one; the others take the last duration used)
+  const a = sides !== undefined ? own?.a ?? sides : last?.a ?? own?.a ?? 0.5, b = sides !== undefined ? own?.b ?? sides : last?.b ?? own?.b ?? 0.5;
   return { type: t, a, b, params: { ...transDefaults(t), ...(own?.params ?? {}) } };
 }
 
@@ -83,9 +85,13 @@ export function editTransition(id: string, fn: (t: Transition) => void, merge?: 
 
 export function setTransType(id: string, type: TransitionType) {
   const own = read<Transition>(PER_TYPE(type));
+  const sides = type in TRANSITIONS ? TRANSITIONS[type as keyof typeof TRANSITIONS].sides : undefined;
+  const room = sides !== undefined ? transRoom(cur().layers, cur().layers.find((l) => l.id === id)!) : null;
   editTransition(id, (t) => {
     if (t.type === type) return;
     t.type = type;
+    // a type with a length of its own (smooth cut: short) starts with it, or with the one last used for it
+    if (room && sides !== undefined) { t.a = r3(Math.min(own?.a ?? sides, room.a)); t.b = r3(Math.min(own?.b ?? sides, room.b)); }
     t.params = { ...transDefaults(type), ...(own?.params ?? {}) } as Record<string, Prim>;
   });
 }

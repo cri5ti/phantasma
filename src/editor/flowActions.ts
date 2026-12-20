@@ -21,7 +21,7 @@ export function flowFactor(speed: number, srcFps: number, projectFps: number): n
 
 /** queue a flow job for source seconds [from, to] of a clip (the range the timeline uses — see core flowRange) */
 export async function computeFlow(media: string, factor: number, range: { from: number; to: number }, force = false, opts: FlowOpts = FLOW_DEFAULTS) {
-  const r = await fetch('/api/flow', { method: 'POST', body: JSON.stringify({ media, factor, force, from: range.from, to: range.to, opts }) });
+  const r = await fetch('api/flow', { method: 'POST', body: JSON.stringify({ media, factor, force, from: range.from, to: range.to, opts }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `flow request failed (${r.status})`);
   kickJobs();
 }

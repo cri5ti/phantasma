@@ -7,8 +7,8 @@ async function answer<T>(r: Response): Promise<T> {
   if (!r.ok) throw new Error(j.error ?? r.statusText);
   return j as T;
 }
-const get = <T,>(path: string) => fetch(`/api/generate/${path}`).then((r) => answer<T>(r));
-const post = <T,>(path: string, body: unknown, signal?: AbortSignal) => fetch(`/api/generate/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }).then((r) => answer<T>(r));
+const get = <T,>(path: string) => fetch(`api/generate/${path}`).then((r) => answer<T>(r));
+const post = <T,>(path: string, body: unknown, signal?: AbortSignal) => fetch(`api/generate/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }).then((r) => answer<T>(r));
 
 export interface Models { models: ModelInfo[]; fetchedAt: number; warning?: string }
 const modelCache = new Map<string, Promise<Models>>();

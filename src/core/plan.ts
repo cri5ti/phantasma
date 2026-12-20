@@ -4,7 +4,7 @@
 import { codeText, maskCode, shieldCode, stripBold } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
 import { uid } from './project';
-import type { BoardItem, BoardKind, Plan, PlanBoard, Project, Shot } from './types';
+import type { BoardItem, BoardKind, Plan, PlanBoard, Project } from './types';
 
 export const MAIN = 'main';
 export const CARD_W = 210;
@@ -64,8 +64,9 @@ export function boardsOf(p: Pick<Project, 'storyboard' | 'plan'>): BoardRef[] {
 const rank = (order: string[], id: string, all: { id: string }[]) => { const i = order.indexOf(id); return i >= 0 ? i : order.length + all.findIndex((b) => b.id === id); };
 const NO_CARDS: BoardItem[] = [];
 
+/** a board's cards (TIMELINE: the sections of the plan timeline, not a board you can open) */
 export const boardCards = (p: Pick<Project, 'storyboard' | 'plan'>, id: string): BoardItem[] =>
-  id === MAIN ? p.storyboard?.board ?? NO_CARDS : p.plan?.boards.find((b) => b.id === id)?.board ?? NO_CARDS;
+  id === MAIN ? p.storyboard?.board ?? NO_CARDS : id === TIMELINE ? p.plan?.timeline?.board ?? NO_CARDS : p.plan?.boards.find((b) => b.id === id)?.board ?? NO_CARDS;
 
 export const boardExists = (p: Pick<Project, 'storyboard' | 'plan'>, id: string) => id === MAIN || !!p.plan?.boards.some((b) => b.id === id);
 
@@ -105,6 +106,11 @@ export interface TreeNode {
 }
 
 export const frameName = (f: Pick<BoardItem, 'title'>) => f.title?.trim() || 'Frame';
+/** what a block is called: its section's name */
+export const blockName = (p: Pick<Project, 'plan'>, b: Pick<BoardItem, 'ref'>) => {
+  const sec = p.plan?.timeline?.board.find((c) => c.id === b.ref?.id);
+  return sec ? sec.title?.trim() || plainText(sec.text).slice(0, 40) || 'Section' : 'Section (gone)';
+};
 
 /** top-level boards, each with its frames (nested as on the board) and pages (under the frame their card is in), in the
  *  order of the board's card list */
@@ -123,7 +129,7 @@ export function planTree(p: Pick<Project, 'storyboard' | 'plan'>): TreeNode[] {
       const at = framesAround(c.id, cards, holders)[0] ?? '';
       if (c.kind === 'frame') {
         const inside = new Set(withMembers([c.id], cards));
-        const n: TreeNode = { key: `f:${board}:${c.id}`, type: 'frame', board, frame: c.id, name: frameName(c), count: cards.filter((x) => x.id !== c.id && inside.has(x.id) && !isBox(x)).length, host: board, card: c.id, kids: [] };
+        const n: TreeNode = { key: `f:${board}:${c.id}`, type: 'frame', board, frame: c.id, name: isBlock(c) ? blockName(p, c) : frameName(c), count: cards.filter((x) => x.id !== c.id && inside.has(x.id) && !isBox(x)).length, host: board, card: c.id, kids: [] };
         frames.set(c.id, n);
         put(at, n);
       }
@@ -227,16 +233,20 @@ export const inlineTags = (text: string | undefined): string[] => (text ? [...ne
 /** the tags of a card: the explicit list plus #tags in its title and text */
 export const cardTags = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>): string[] => [...new Set([...b.tags.map((t) => t.toLowerCase()), ...inlineTags(b.text), ...inlineTags(b.title)])];
 
-/** every image shown on a card: its own, then those written inline */
-export const cardImages = (b: Pick<BoardItem, 'image' | 'text'>): string[] =>
+/** every attachment on a card: its own, then those written inline */
+export const cardFiles = (b: Pick<BoardItem, 'image' | 'text'>): string[] =>
   [...(b.image ? [b.image] : []), ...(b.text ? segments(b.text).flatMap((s) => (s.t === 'img' ? [s.src] : [])) : [])];
+
+/** the visual attachments shown on a card */
+export const cardImages = (b: Pick<BoardItem, 'image' | 'text'>): string[] => cardFiles(b).filter((src) => !isAudioSrc(src));
 
 /** a card's images in a new order (or fewer): they are written back into the text after the words, the card's own `image` folds in */
 export function withImages(b: Pick<BoardItem, 'image' | 'text'>, list: string[]): { text: string | undefined; image: undefined } {
   const alt = new Map<string, string>();
   for (const s of b.text ? segments(b.text) : []) if (s.t === 'img') alt.set(s.src, s.alt);
-  const words = shieldCode(b.text ?? '', (s) => s.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
-  const text = [words, ...list.map((src) => `![${alt.get(src) ?? ''}](${src})`)].filter(Boolean).join('\n');
+  const words = shieldCode(b.text ?? '', (s) => s.replace(/!\[[^\]\n]*\]\(([^)\s]+)\)/g, (match, src: string) => isAudioSrc(src) ? match : '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
+  const files = b.image && isAudioSrc(b.image) ? [b.image, ...list] : list;
+  const text = [words, ...files.map((src) => `![${alt.get(src) ?? ''}](${src})`)].filter(Boolean).join('\n');
   return { text: text || undefined, image: undefined };
 }
 
@@ -265,7 +275,8 @@ export function mentionSplit(text: string, names: string[]): { t: 'text' | 'at';
 }
 
 /** URL the editor can load an `ideas/…` path from (project folder is the static root) */
-export const imageUrl = (src: string) => (/^(https?:|data:|blob:|\/)/.test(src) ? src : '/' + src.split('/').map(encodeURIComponent).join('/'));
+/** a picture's URL: project paths are relative to the editor page (/p/<name>/) — a leading slash (older data) too */
+export const imageUrl = (src: string) => (/^(https?:|data:|blob:|\/\/)/.test(src) ? src : src.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/'));
 
 /** text without markup: images dropped, [[x]] → x, #tag → tag, bold and code marks gone */
 export const plainText = (text: string | undefined) =>
@@ -279,6 +290,7 @@ export const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
 export const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
 /** a picture slot on a card can hold a video clip (shown with hover-scrub) */
 export const isVideoSrc = (src: string) => VIDEO_EXT.test(src.split(/[?#]/)[0]);
+export const isAudioSrc = (src: string) => /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(src.split(/[?#]/)[0]);
 
 // ---- geometry -------------------------------------------------------------------------------------------
 
@@ -286,7 +298,7 @@ export const wOf = (b: Pick<BoardItem, 'w'>) => b.w ?? CARD_W;
 export const snapTo = (v: number) => Math.round(v / GRID) * GRID;
 /** does the card show text (its words, or the "write…" placeholder)? Only such cards have a text size and a height of their own */
 export const showsText = (b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'stock'>) =>
-  !isBox(b) && b.kind !== 'media' && (!!plainText(b.text) || !!inlineTags(b.text).length || (!cardImages(b).length && !b.stock));
+  !isBox(b) && b.kind !== 'media' && (!!plainText(b.text) || !!inlineTags(b.text).length || (!cardFiles(b).length && !b.stock));
 
 export const TEXT_MIN = 7, TEXT_MAX = 48;
 export const baseTextSize = (kind: BoardKind) => (kind === 'section' ? 15 : 11.5);
@@ -308,7 +320,7 @@ export function estH(b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'w' | 'h' | 
   const w = wOf(b), k = textSizeOf(b) / 11.5;
   const imgs = cardImages(b).length + (b.stock || b.kind === 'media' ? 1 : 0);
   const chars = plainText(b.text).length;
-  return 64 + (b.title ? 18 : 0) + Math.ceil(chars / Math.max(12, w / (6.2 * k))) * Math.round(15 * k) + imgs * Math.round(w * 0.62);
+  return 64 + (b.title ? 18 : 0) + Math.ceil(chars / Math.max(12, w / (6.2 * k))) * Math.round(15 * k) + imgs * Math.round(w * 0.62) + cardFiles(b).filter(isAudioSrc).length * 96;
 }
 export function bbox(items: (BoardItem & { h?: number })[], hs: Map<string, number>, ws: Map<string, number> = new Map()) {
   const x0 = Math.min(...items.map((b) => b.x)), y0 = Math.min(...items.map((b) => b.y));
@@ -462,7 +474,7 @@ export function refNumbers(p: Pick<Project, 'storyboard' | 'plan'>): Map<string,
 
 /** a card that is nothing but pictures (#tags aside) */
 export const pictureOnly = (b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'stock'>) =>
-  !isBox(b) && !['ref', 'stock', 'media'].includes(b.kind) && !b.stock && cardImages(b).length > 0 && segments(b.text ?? '').every((s) => s.t === 'img' || s.t === 'tag' || (s.t === 'text' && !s.v.trim()));
+  !isBox(b) && !['ref', 'stock', 'media'].includes(b.kind) && !b.stock && cardImages(b).length > 0 && !cardFiles(b).some(isAudioSrc) && segments(b.text ?? '').every((s) => s.t === 'img' || s.t === 'tag' || (s.t === 'text' && !s.v.trim()));
 
 /** a picture card goes to the clipboard as the picture itself; the cards ride along in the HTML flavour, so pasting here still gives cards */
 export const pictureHtml = (src: string, pack: CardPack) => `<img src="${src}" alt="" data-phantasma-cards="${encodeURIComponent(JSON.stringify(pack))}">`;
@@ -503,64 +515,185 @@ export function composePrompt(b: BoardItem, cards: BoardItem[]): PromptParts {
     parts.push(`${c.title?.trim() ? `${c.title.trim()}: ` : ''}${t}.`);
   }
   const refs: PromptParts['refs'] = [];
-  for (const c of [b, ...linked]) for (const src of cardImages(c)) if (!refs.some((r) => r.src === src)) refs.push({ src, from: c === b ? 'this card' : cardLabel(c) });
+  for (const c of [b, ...linked]) for (const src of cardFiles(c)) if (!refs.some((r) => r.src === src)) refs.push({ src, from: c === b ? 'this card' : cardLabel(c) });
   return { prompt: parts.join(' '), refs, used };
-}
-
-/** a markdown "prompt pack" for the given shots: one section each, with the prompt, timing and reference images */
-export function promptPack(shots: BoardItem[], cards: BoardItem[]): string {
-  const sorted = [...shots].sort((a, b) => (a.slot?.start ?? Infinity) - (b.slot?.start ?? Infinity) || a.y - b.y || a.x - b.x);
-  return sorted.map((s, i) => {
-    const c = composePrompt(s, cards);
-    const when = s.slot ? ` — ${fmt(s.slot.start)}–${fmt(s.slot.start + s.slot.dur)} (${s.slot.dur.toFixed(1)}s)` : '';
-    return [
-      `## ${i + 1}. ${cardLabel(s)}${when}`,
-      (s.prompt?.trim() || c.prompt) || '(no prompt yet)',
-      c.refs.length ? `Reference images: ${c.refs.map((r) => `${r.src} (${r.from})`).join(', ')}` : '',
-    ].filter(Boolean).join('\n\n');
-  }).join('\n\n');
 }
 
 export const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 
-// ---- blocking timeline ----------------------------------------------------------------------------------------
+// ---- the plan timeline: the song blocked out into sections ------------------------------------------------------
+// Sections are cards (`plan.timeline.board`, opened as the pseudo-board TIMELINE) that tile the whole song: each starts
+// where the one before it ends, the first at 0, the last ends with the song. `slot.start` is the truth; `slot.dur` is kept
+// in step by `tileSections`. Boards hold references to them (their in / out / length show on the card, read-only).
 
-/** a card the timeline can take: any card (a group or frame is only a border) */
-export const slottable = (c: BoardItem) => !isBox(c) && c.kind !== 'ref';
-export const slotted = (cards: BoardItem[]) => cards.filter((c) => c.slot);
+export const TIMELINE = 'timeline';
+/** drag data: sections dragged from the plan timeline onto a board (`{ ids }`) */
+export const SECTIONS_MIME = 'application/x-mv-plan-sections';
+/** the shortest a section can be (s) */
+export const SECTION_MIN = 0.2;
+export interface Section { card: BoardItem; start: number; end: number; /** 0-based, in time order */ i: number }
 
-/** a sensible length for a card dropped on the timeline */
-export const defaultDur = (_b: BoardItem) => 4;
+/** where the song ends (an empty project still gets half a minute to block out) */
+export const songEnd = (p: Pick<Project, 'duration'>) => (p.duration > 0 ? p.duration : 30);
 
-/** lowest lane where [start, start+dur) is free (or `prefer` if it is) */
-export function freeLane(cards: BoardItem[], start: number, dur: number, prefer = 0, ignore?: Set<string>): number {
-  const busy = (lane: number) => cards.some((c) => c.slot && !ignore?.has(c.id) && c.slot.lane === lane && c.slot.start < start + dur - 1e-6 && c.slot.start + c.slot.dur > start + 1e-6);
-  let l = Math.max(0, prefer);
-  while (busy(l)) l++;
-  return l;
+/** the sections in time order, with their spans (tolerates cards without a slot: they are skipped) */
+export function sectionsOf(p: Pick<Project, 'plan' | 'duration'>): Section[] {
+  const end = songEnd(p);
+  const cards = (p.plan?.timeline?.board ?? NO_CARDS).filter((c) => c && c.slot && Number.isFinite(c.slot.start));
+  const sorted = [...cards].sort((a, b) => a.slot!.start - b.slot!.start);
+  return sorted.map((card, i) => ({ card, i, start: i === 0 ? 0 : card.slot!.start, end: i < sorted.length - 1 ? sorted[i + 1].slot!.start : Math.max(end, card.slot!.start + SECTION_MIN) }));
 }
 
-/** the slotted cards as storyboard shots: ordered by start, ends clamped so shots never overlap */
-export function slotsToShots(cards: BoardItem[]): Shot[] {
-  const src = slotted(cards).filter(slottable).sort((a, b) => a.slot!.start - b.slot!.start || a.slot!.lane - b.slot!.lane);
-  const out: Shot[] = [];
-  src.forEach((c, i) => {
-    const start = c.slot!.start;
-    let end = start + c.slot!.dur;
-    const next = src[i + 1];
-    if (next && next.slot!.start < end) end = next.slot!.start;
-    if (end - start < 0.2) return;
-    const comp = composePrompt(c, cards);
-    const desc = (c.prompt?.trim() || comp.prompt || promptText(c.text) || cardLabel(c)).slice(0, 600);
-    out.push({
-      id: uid('sh'), start: +start.toFixed(3), end: +end.toFixed(3), description: desc,
-      query: plainText(c.text).split(/[.\n]/)[0].slice(0, 80) || cardLabel(c),
-      tags: cardTags(c), source: 'footage', candidates: [], transition: 'cut', fade: 0,
-      notes: `from plan card “${cardLabel(c)}”`,
-    });
-  });
+/** the section a reference card stands for, if it stands for one */
+export function sectionOfRef(p: Pick<Project, 'plan' | 'duration'>, ref: BoardItem['ref']): Section | undefined {
+  return ref?.board === TIMELINE ? sectionsOf(p).find((s) => s.card.id === ref.id) : undefined;
+}
+
+// ---- blocks: a section of the plan timeline as a frame on a board ------------------------------------------------
+// A block is a frame (`kind: 'frame'`) with `ref` naming its section. What is put in it is planned for that stretch of
+// the song: its pictures and clips are candidates for the editor timeline there (editor/plan/blocks.ts).
+
+/** a block: a frame standing for a section of the plan timeline */
+export const isBlock = (c: Pick<BoardItem, 'kind' | 'ref'>) => c.kind === 'frame' && c.ref?.board === TIMELINE;
+/** a new block's size; one drawn from an older reference card starts as wide as that card was, and short */
+export const BLOCK_W = 480, BLOCK_H = 160;
+
+/** A block holds what is put in it: it grows (right and down) to take in the cards directly in it, and one dropped
+ *  above or left of it is moved in. Sizes are estimates (`hs`, `ws`: measured ones). Works on a draft. */
+export function fitBlock(cards: BoardItem[], id: string, hs: Map<string, number> = new Map(), ws: Map<string, number> = new Map()) {
+  const f = cards.find((c) => c.id === id);
+  if (!f || !isBlock(f)) return;
+  const kids = cards.filter((c) => c.id !== id && f.members?.includes(c.id));
+  if (!kids.length) return;
+  for (const k of kids) {
+    const dx = Math.max(0, f.x + GRID / 2 - k.x), dy = Math.max(0, f.y + GRID / 2 - k.y);
+    if (dx || dy) shiftCards(cards, [k.id], dx && Math.ceil(dx / GRID) * GRID, dy && Math.ceil(dy / GRID) * GRID);
+  }
+  const bb = bbox(kids, hs, ws);
+  f.w = Math.max(f.w ?? FRAME_W, Math.ceil((bb.x1 - f.x + GRID / 2) / GRID) * GRID);
+  f.h = Math.max(f.h ?? FRAME_H, Math.ceil((bb.y1 - f.y + GRID / 2) / GRID) * GRID);
+}
+
+/** Section references from before blocks were frames become blocks, in place, as wide as they were and as short as a
+ *  frame can be (they grow as cards are put in them). A reference that was grouped with cards takes the group's place
+ *  and holds what was in it: the one card directly, several still as their group. Returns the same project when there
+ *  is nothing to change. */
+export function blocksAsFrames<P extends Pick<Project, 'storyboard' | 'plan'>>(p: P): P {
+  const old = (c: BoardItem | undefined) => !!c && c.kind === 'ref' && c.ref?.board === TIMELINE;
+  // a block can't be in a group (groups lay out cards only): one that ended up in one is mended the same way
+  const grouped = (board: BoardItem[]) => { const g = new Set(board.flatMap((c) => (c?.kind === 'group' ? c.members ?? [] : []))); return (c: BoardItem | undefined) => !!c && isBlock(c) && g.has(c.id); };
+  const needs = (board: BoardItem[]) => { const inGroup = grouped(board); return board.some((c) => old(c) || inGroup(c)); };
+  const fix = (board: BoardItem[]): BoardItem[] => {
+    const inGroup = grouped(board);
+    const out = board.map((c) => ({ ...c, ...(c.members ? { members: [...c.members] } : {}) }));
+    const byId = new Map(out.map((c) => [c.id, c]));
+    const gone = new Set<string>();
+    // a card's height, counting its line breaks (estH does not)
+    const tall = (c: BoardItem) => {
+      if (c.kind === 'frame') return c.h ?? FRAME_H;
+      if (c.h && showsText(c)) return c.h;
+      const w = wOf(c), per = Math.max(12, (w - 20) / 6.2);
+      const lines = (plainText(c.text) || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / per)), 0);
+      return 40 + (c.title ? 18 : 0) + lines * 15 + cardImages(c).length * Math.round(w * 0.62);
+    };
+    for (const c of out) {
+      const was = old(c);
+      if (!was && !inGroup(c)) continue;
+      if (was) {
+        delete c.refView;
+        c.kind = 'frame';
+        c.members = [];
+        c.w = Math.max(FRAME_MIN_W, snapTo(c.w ?? CARD_W));
+        c.h = FRAME_MIN_H;
+      }
+      const g = out.find((x) => x.kind === 'group' && x.members?.includes(c.id));
+      if (!g) { c.y += GRID; continue; }
+      g.members = g.members!.filter((m) => m !== c.id && !old(byId.get(m)) && !isBlock(byId.get(m) ?? { kind: 'note' }));
+      const kids = g.members.map((m) => byId.get(m)).filter((k): k is BoardItem => !!k);
+      c.x = g.x; c.y = g.y + GRID;
+      // the group's place in a frame goes to the block
+      for (const f of out) if (f.kind === 'frame' && f !== c && f.members?.includes(g.id)) f.members = f.members.map((m) => (m === g.id ? c.id : m));
+      if (kids.length === 1) {
+        const k = kids[0];
+        k.x = c.x + GRID; k.y = c.y + GRID;
+        c.members = [...(c.members ?? []), k.id];
+        gone.add(g.id);
+        c.w = Math.max(c.w ?? FRAME_MIN_W, snapTo(wOf(k) + GRID * 2));
+        c.h = Math.max(c.h ?? FRAME_MIN_H, Math.ceil((tall(k) + GRID * 2) / GRID) * GRID);
+      } else if (kids.length) {
+        g.x = c.x + GRID; g.y = c.y + GRID;
+        c.members = [...(c.members ?? []), g.id];
+        const v = (g.layout ?? 'v') === 'v';
+        const gw = v ? Math.max(...kids.map(wOf)) : g.layout === 'wrap' ? g.w ?? GROUP_W : kids.reduce((n, k) => n + wOf(k) + GRID / 2, 0);
+        const gh = v ? kids.reduce((n, k) => n + tall(k) + GRID / 2, 0) : Math.max(...kids.map(tall));
+        c.w = Math.max(c.w ?? FRAME_MIN_W, snapTo(gw + GRID * 3));
+        c.h = Math.max(c.h ?? FRAME_MIN_H, Math.ceil((gh + GRID * 3) / GRID) * GRID);
+      } else gone.add(g.id);
+    }
+    return gone.size ? out.filter((c) => !gone.has(c.id)) : out;
+  };
+  let out = p;
+  const sb = p.storyboard?.board;
+  if (Array.isArray(sb) && needs(sb)) out = { ...out, storyboard: { ...p.storyboard!, board: fix(sb) } };
+  const boards = p.plan?.boards;
+  if (Array.isArray(boards) && boards.some((b) => Array.isArray(b?.board) && needs(b.board))) {
+    out = { ...out, plan: { ...p.plan!, boards: boards.map((b) => (Array.isArray(b?.board) && needs(b.board) ? { ...b, board: fix(b.board) } : b)) } };
+  }
   return out;
 }
+
+/** the colours sections get by themselves: distinct hues that read on the dark UI */
+export const SECTION_COLORS = ['#e0625c', '#e8973f', '#d9c543', '#7cc35a', '#3dbf9c', '#46ade0', '#6b83ec', '#9d72e6', '#dc62b0', '#b08968'];
+/** a section's colour (one without its own yet: from its place, until the next edit gives it one) */
+export const sectionColor = (s: Pick<Section, 'card' | 'i'>) => s.card.color ?? SECTION_COLORS[s.i % SECTION_COLORS.length];
+
+/** a palette colour unlike the neighbours', the least used one first (then in palette order) */
+function freshColor(board: BoardItem[], i: number): string {
+  const near = new Set([board[i - 1]?.color, board[i + 1]?.color, board[i - 2]?.color, board[i + 2]?.color]);
+  const used = new Map<string, number>();
+  for (const c of board) if (c.color) used.set(c.color, (used.get(c.color) ?? 0) + 1);
+  const pool = SECTION_COLORS.filter((c) => !near.has(c));
+  return (pool.length ? pool : SECTION_COLORS).reduce((best, c) => ((used.get(c) ?? 0) < (used.get(best) ?? 0) ? c : best));
+}
+
+/** keep the sections tiling [0, end): sorted, first at 0, each running to the next, the last to the song's end; every
+ *  section gets a colour of its own (new ones one their neighbours don't have). Works on a draft. */
+export function tileSections(board: BoardItem[], end: number) {
+  for (let i = board.length - 1; i >= 0; i--) if (!board[i]?.slot || !Number.isFinite(board[i].slot!.start)) board.splice(i, 1);
+  board.sort((a, b) => a.slot!.start - b.slot!.start);
+  board.forEach((c, i) => {
+    const start = i === 0 ? 0 : +c.slot!.start.toFixed(3);
+    const next = i < board.length - 1 ? board[i + 1].slot!.start : Math.max(end, start + SECTION_MIN);
+    c.slot = { start, dur: +Math.max(SECTION_MIN, next - start).toFixed(3), lane: 0 };
+  });
+  board.forEach((c, i) => { if (!c.color) c.color = freshColor(board, i); });
+}
+
+/** a fresh section card from `start` */
+export const sectionCard = (start: number, title?: string): BoardItem => ({ id: uid('b'), kind: 'note', tags: [], x: 0, y: 0, ...(title ? { title } : {}), slot: { start, dur: 0, lane: 0 } });
+
+/** split the section under `t` in two (an unsplit song becomes its first section first). Returns the new right-hand section's id, or null when `t` is too close to an edge. Works on a draft. */
+export function splitSections(board: BoardItem[], t: number, end: number): string | null {
+  if (!board.length) board.push(sectionCard(0));
+  tileSections(board, end);
+  const at = +t.toFixed(3);
+  const s = board.find((c) => c.slot!.start < at && c.slot!.start + c.slot!.dur > at);
+  if (!s || at - s.slot!.start < SECTION_MIN || s.slot!.start + s.slot!.dur - at < SECTION_MIN) return null;
+  const n = sectionCard(at);
+  board.push(n);
+  tileSections(board, end);
+  return n.id;
+}
+
+/** drop sections: each one's time goes to the section before it (the first one's to the one after). Works on a draft. */
+export function mergeSections(board: BoardItem[], ids: string[], end: number) {
+  const gone = new Set(ids);
+  for (let i = board.length - 1; i >= 0; i--) if (gone.has(board[i].id)) board.splice(i, 1);
+  tileSections(board, end);
+}
+
+/** the bounds a boundary (the start of section `i`, i ≥ 1) can move within */
+export const boundaryRange = (secs: Section[], i: number): [number, number] => [secs[i - 1].start + SECTION_MIN, secs[i].end - SECTION_MIN];
 
 // ---- layout ------------------------------------------------------------------------------------------------
 

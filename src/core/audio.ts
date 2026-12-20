@@ -195,14 +195,17 @@ export class AudioData {
 
 const cache = new Map<string, Promise<AudioData>>();
 
+/** drop what was loaded (a new song was analysed into the same files) */
+export const forgetAnalysis = () => cache.clear();
+
 /** Load analysis given a resolver for files in the analysis dir. Cached per URL. */
 export function loadAnalysis(resolve: (file: string) => string): Promise<AudioData> {
   const key = resolve('analysis.json');
   let p = cache.get(key);
   if (!p) {
     p = tracked('audio analysis', (async () => {
-      const meta: AnalysisMeta = await (await fetch(key)).json();
-      const get = async (f: string) => (await fetch(resolve(f))).arrayBuffer();
+      const meta: AnalysisMeta = await (await fetch(key, { cache: 'no-cache' })).json();
+      const get = async (f: string) => (await fetch(resolve(f), { cache: 'no-cache' })).arrayBuffer();
       const [b, s, w] = await Promise.all([get(meta.files.bands), get(meta.files.scalars), get(meta.files.wave)]);
       return new AudioData(meta, new Uint8Array(b), new Uint8Array(s), new Int8Array(w));
     })());

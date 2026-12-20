@@ -6,7 +6,8 @@ import type { DawBlock, DawTrack } from '../../core/types';
 import { store, useStore } from '../store';
 import type { Lyrics } from '../../core/types';
 import { engine } from './engine';
-import { carveUnder, dawTempo, dw, editDaw, session, snap, songLength, splitAt, sweepFrom, useDw, useEngine } from './state';
+import { carveUnder, dawTempo, deleteSelection, dw, editDaw, joinPlan, joinSelection, session, snap, songLength, splitAt, sweepFrom, useDw, useEngine } from './state';
+import { openMenu } from '../lyrics/menus';
 import { drawWave, onTick } from './wave';
 
 export const RULER_H = 38;
@@ -314,6 +315,26 @@ export const Arrange: React.FC = () => {
     c.style.cursor = !h.block ? 'text' : h.zone === 'body' ? 'grab' : h.zone === 'fadeIn' || h.zone === 'fadeOut' ? 'nesw-resize' : 'ew-resize';
   };
 
+  // right-click a block: join the selected blocks of a track back into one (the opposite of a split)
+  const onContext = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const { x, y } = local(e);
+    const h = hitAt(x, y);
+    if (!h.block) return;
+    let sel = dw.get().sel;
+    if (!sel.includes(h.block.id)) { sel = [h.block.id]; dw.set({ sel, range: null }); }
+    if (h.track) dw.set({ track: h.track.id });
+    const plan = joinPlan(sel), n = plan.groups.reduce((k, g) => k + g.blocks.length, 0), bake = plan.groups.some((g) => !g.exact);
+    const at = snap(h.t, e.altKey);
+    openMenu(e.clientX, e.clientY, [
+      { head: sel.length > 1 ? `${sel.length} blocks` : 'Block' },
+      { label: plan.groups.length > 1 ? `Join ${n} blocks (per track)` : n ? `Join ${n} blocks into one` : 'Join into one block', hint: n ? (bake ? 'keeps the pauses · bakes a new audio file' : 'keeps the pauses') : plan.error, disabled: !n, on: () => void joinSelection(sel) },
+      { label: 'Split here', on: () => splitAt([at], new Set([h.block!.id])) },
+      '-',
+      { label: sel.length > 1 ? `Delete ${sel.length} blocks` : 'Delete', hint: 'Del', on: deleteSelection },
+    ]);
+  };
+
   const onDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -369,7 +390,8 @@ export const Arrange: React.FC = () => {
     }, () => dw.set({ sweep: null }));
   };
 
-  // move the selection (snaps the grabbed block's start; drag across lanes to change track)
+  // move the selection (snaps the grabbed block's start; drag across lanes to change track). Holding Shift while
+  // dragging locks the timing: the blocks only change track and keep their exact start.
   const dragMove = (e0: React.MouseEvent, h: Hit) => {
     const s0 = session();
     const ids = new Set(dw.get().sel);
@@ -386,7 +408,7 @@ export const Arrange: React.FC = () => {
       const dxPx = e.clientX - e0.clientX, dyPx = e.clientY - e0.clientY;
       if (!moved && Math.abs(dxPx) < 3 && Math.abs(dyPx) < 3) return;
       moved = true;
-      let dt = snap(grab.start + dxPx / pps, e.altKey) - grab.start;
+      let dt = e.shiftKey ? 0 : snap(grab.start + dxPx / pps, e.altKey) - grab.start;
       dt = Math.max(dt, -minStart);
       const dTi = Math.max(-minTi, Math.min(nT - 1 - maxTi, Math.round(dyPx / trackH)));
       editDaw((d) => {
@@ -532,7 +554,7 @@ export const Arrange: React.FC = () => {
         <div ref={headR} className="dw-head-r" />
       </div>
       <div className="dw-lanes" ref={wrap} onMouseLeave={() => { hover.current = null; redraw(); }}>
-        <canvas ref={lanes} onMouseDown={onDown} onMouseMove={onMove} onContextMenu={(e) => e.preventDefault()} />
+        <canvas ref={lanes} onMouseDown={onDown} onMouseMove={onMove} onContextMenu={onContext} />
         <div ref={head} className="dw-playhead" />
       </div>
       <div className="dw-over" onMouseDown={onOverview} title="the whole song — drag the box to scroll">

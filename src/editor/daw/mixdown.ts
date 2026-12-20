@@ -8,7 +8,7 @@ import { useSyncExternalStore } from 'react';
 import { loadAnalysis } from '../../core/audio';
 import { audible, DAW_DIR, DAW_GRID_LABEL, dawSections, feedsVideo, isDawTempo, mixHash } from '../../core/daw';
 import { SR as AN_SR } from '../../core/mixAnalysis';
-import type { DawSession } from '../../core/types';
+import type { DawBlock, DawSession } from '../../core/types';
 import { store } from '../store';
 import { analyzeInBackground } from './background';
 import { createFx, dbToGain } from './effects';
@@ -29,9 +29,10 @@ let st: MixState = { phase: 'idle', hash: null, known: false };
 const subs = new Set<() => void>();
 const set = (p: Partial<MixState>) => { st = { ...st, ...p }; subs.forEach((f) => f()); };
 export const mixState = () => st;
-export const useMix = () => useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => st);
+export const subscribeMix = (f: () => void) => { subs.add(f); return () => void subs.delete(f); };
+export const useMix = () => useSyncExternalStore(subscribeMix, () => st);
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
 /** the hash of the session as it sounds now */
 export function currentHash(): string | null {
@@ -141,6 +142,37 @@ function wav(ch: Float32Array[], sr: number): { blob: Blob; peak: number } {
   return { blob: new Blob([data.buffer], { type: 'audio/wav' }), peak };
 }
 
+/** Bake just the block's source trim, gain and fades, without its track or master mix. */
+export async function renderBlock(block: DawBlock): Promise<Blob> {
+  const buf = await engine.load(block.src);
+  if (!buf) throw new Error(`could not load ${block.src}`);
+  const ctx = new OfflineAudioContext(buf.numberOfChannels, Math.max(1, Math.round(block.dur * buf.sampleRate)), buf.sampleRate);
+  playBlock(ctx, buf, { ...block, start: 0, mute: false }, ctx.destination, 0, block.dur, (t) => t);
+  const out = await ctx.startRendering();
+  const channels = Array.from({ length: out.numberOfChannels }, (_, i) => out.getChannelData(i));
+  return wav(channels, out.sampleRate).blob;
+}
+
+/**
+ * Bake a group of blocks from one track into a single stereo WAV that spans from the first start to the last end:
+ * each block with its trim, gain and fades, the pauses between them as real silence. Saved in the project
+ * (_phantasma/daw/baked/); returns its path and length.
+ */
+export async function bakeBlocks(blocks: DawBlock[], name: string): Promise<{ src: string; start: number; dur: number }> {
+  const bs = [...blocks].sort((a, b) => a.start - b.start);
+  const start = bs[0].start, end = Math.max(...bs.map((b) => b.start + b.dur)), dur = end - start;
+  const bufs = await Promise.all(bs.map((b) => engine.load(b.src)));
+  const sr = bufs.find(Boolean)?.sampleRate ?? 44100;
+  const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(dur * sr)), sr);
+  bs.forEach((b, i) => { const buf = bufs[i]; if (buf) playBlock(ctx, buf, { ...b, start: b.start - start }, ctx.destination, 0, dur, (t) => t); });
+  const out = await ctx.startRendering();
+  const { blob } = wav([out.getChannelData(0), out.getChannelData(1)], out.sampleRate);
+  const r = await fetch(`api/daw/bake?${new URLSearchParams({ name })}`, { method: 'PUT', body: blob });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error ?? r.statusText);
+  return { src: j.path as string, start, dur };
+}
+
 /** mono at the analysis rate (the browser resamples) */
 async function monoForAnalysis(ch: Float32Array[], sr: number): Promise<Float32Array> {
   const buf = new AudioBuffer({ numberOfChannels: ch.length, length: ch[0].length, sampleRate: sr });
@@ -154,7 +186,7 @@ async function monoForAnalysis(ch: Float32Array[], sr: number): Promise<Float32A
 }
 
 async function put(name: string, body: BodyInit) {
-  const r = await fetch(`/api/daw/out?name=${name}`, { method: 'PUT', body });
+  const r = await fetch(`api/daw/out?name=${name}`, { method: 'PUT', body });
   if (!r.ok) throw new Error(`saving ${name}: ${r.status} ${await r.text()}`);
 }
 
@@ -174,7 +206,7 @@ export async function ensureMix(force = false) {
   try {
     const s = p0.daw!;
     set({ phase: 'loading', error: undefined });
-    await Promise.all([...new Set(s.tracks.flatMap((t) => [t.src, ...t.blocks.map((b) => b.src)]))].map((x) => engine.load(x)));
+    await Promise.all([...new Set(s.tracks.flatMap((t) => [t.src, ...t.blocks.map((b) => b.src)]).filter(Boolean))].map((x) => engine.load(x)));
     const len = songLength();
     set({ phase: 'mixing' });
     const t0 = performance.now();
@@ -236,7 +268,7 @@ function hookUp(seconds: number) {
 
 /** at boot: what's on disk; then re-mix ~1 s after the session changes while you're not on the DAW stage */
 export function startMixWatch() {
-  void fetch('/api/daw/mix').then((r) => r.json()).catch(() => ({})).then((m: { hash?: string }) => {
+  void fetch('api/daw/mix').then((r) => r.json()).catch(() => ({})).then((m: { hash?: string }) => {
     set({ hash: m.hash ?? null, known: true });
     // the store's analysis came from the song folder at boot: switch to the mix's
     if (feedsVideo(store.state.project) && m.hash) {

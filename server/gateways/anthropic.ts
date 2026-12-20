@@ -85,7 +85,7 @@ export function anthropicGateway(project: string): Gateway {
 
   const on = () => llmStatus().claude;
   return {
-    info: () => ({ id: 'anthropic', label: 'Anthropic', available: on().available, why: on().available ? undefined : `${on().why} in .env, then restart the editor`, whats: ['text'], paid: true }),
+    info: () => ({ id: 'anthropic', label: 'Anthropic', available: on().available, why: on().available ? undefined : `${on().why} in .env, then restart phantasma (npm start)`, whats: ['text'], paid: true }),
     models, build, run,
     quote: async () => ({ estimated: true, note: 'billed by tokens' }),
   };

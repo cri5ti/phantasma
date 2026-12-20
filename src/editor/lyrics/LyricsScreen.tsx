@@ -2,7 +2,7 @@
 import { hasSongAudio } from '../lyricsActions';
 import * as L from 'lucide-react';
 import React, { useEffect } from 'react';
-import type { PlayerRef } from '@remotion/player';
+import type { Player as PlayerRef } from '../../render/player';
 import { lineKind, lineTimes, moveLine, sheetDuration, sorted, splitBlock } from '../../core/sheet';
 import type { LyricSheet } from '../../core/types';
 import { Splitter, usePersistedSize } from '../Resizer';
@@ -13,7 +13,6 @@ import { MenuHost } from './menus';
 import { Library } from './Graph';
 import { Board } from '../Board';
 import { ExportPanel, SongMenuButton, TagBar, tagsMenu, templatesMenu } from './Panels';
-import { useZoomTarget } from '../viewZoom';
 import { SheetView } from './SheetView';
 import { isMainSheet } from '../../core/lyricSync';
 import { makeMain } from '../history/snapshots';
@@ -294,7 +293,6 @@ export const LyricsScreen: React.FC = () => {
   const [blocksW, setBlocksW] = usePersistedSize('lyrics-blocks', () => 126);
   const [chatW, setChatW] = usePersistedSize('lyrics-chat', () => Math.max(320, Math.round(window.innerWidth * 0.26)));
   useLyricsKeys();
-  useZoomTarget(true, { label: 'lyrics', zoomIn: () => zoomBy(1.4), zoomOut: () => zoomBy(1 / 1.4), fit: fitZoom });
   useFollowSong();
   useSemSync();
   useSeedFromTimed();

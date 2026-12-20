@@ -33,6 +33,8 @@ export interface LxState {
   /** active label brush for painting layers */
   brush: string | null;
   raw: boolean;
+  /** raw view: SRT-like "start --> end" times on the sung lines */
+  rawTiming: boolean;
   chat: boolean;
   panel: 'library' | 'board' | 'export' | 'analysis' | null;
   /** tab of the analysis drawer */
@@ -56,11 +58,11 @@ export type Lane = 'wave' | 'density' | 'breath' | 'hooks' | 'emotion';
 
 let st: LxState = {
   zoom: 6, center: 8, driver: null, selBlock: null, selBlocks: [], selSpan: null, selTempo: null, focus: null, editing: null, wsel: null,
-  brush: null, raw: false, chat: true, panel: null, atab: 'findings', showStyle: true, meter: true, sound: false, lanes: ['density', 'breath'],
+  brush: null, raw: false, rawTiming: false, chat: true, panel: null, atab: 'findings', showStyle: true, meter: true, sound: false, lanes: ['density', 'breath'],
   profile: null, click: null, toast: null, lock: 0,
 };
 // per-viewer view preferences
-const PERSIST: (keyof LxState)[] = ['zoom', 'chat', 'sound', 'lanes', 'meter'];
+const PERSIST: (keyof LxState)[] = ['zoom', 'chat', 'sound', 'lanes', 'meter', 'rawTiming'];
 try {
   for (const k of PERSIST) { const v = localStorage.getItem(`mv.lx.${k}`); if (v !== null) (st as any)[k] = JSON.parse(v); }
 } catch { /* ignore */ }

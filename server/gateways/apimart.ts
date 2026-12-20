@@ -29,6 +29,17 @@ export interface ApimartOpts {
 
 const DAY = 86_400_000;
 
+/** models APIMart takes (its playground sends them) but leaves out of /v1/models: id → the listed model whose schema
+ *  it shares. Requests go out under the unlisted id itself. */
+const UNLISTED: Record<string, string> = { 'muse-video-2-ext': 'muse-video-ext' };
+const withUnlisted = (data: any[]): any[] => [
+  ...data,
+  ...Object.entries(UNLISTED).flatMap(([id, like]) => {
+    const twin = !data.some((m) => m.id === id) && data.find((m) => m.id === like);
+    return twin ? [{ ...twin, id }] : [];
+  }),
+];
+
 function transferSize(sent: number, total: number): string {
   const [unit, scale] = total >= 1024 ** 2 ? ['MB', 1024 ** 2] as const
     : total >= 1024 ? ['KB', 1024] as const : ['B', 1] as const;
@@ -203,7 +214,7 @@ export function createApimart(o: ApimartOpts): Gateway {
     const file = `${o.id}-models-${category}.json`;
     const cached = readJson<{ fetchedAt: number; data: any[] } | null>(file, null);
     const as = (c: { fetchedAt: number; data: any[] }, warning?: string): ModelList => ({
-      models: c.data.map((m) => modelFrom(m, what)).sort((a, b) => (a.owner ?? '').localeCompare(b.owner ?? '') || a.id.localeCompare(b.id, undefined, { numeric: true })),
+      models: withUnlisted(c.data).map((m) => modelFrom(m, what)).sort((a, b) => (a.owner ?? '').localeCompare(b.owner ?? '') || a.id.localeCompare(b.id, undefined, { numeric: true })),
       fetchedAt: c.fetchedAt, warning,
     });
     if (cached && !refresh && Date.now() - cached.fetchedAt < (o.modelTtlMs ?? DAY)) return as(cached);

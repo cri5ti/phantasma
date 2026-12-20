@@ -5,21 +5,24 @@ import { CAMERA_PARAMS, COMMON_PARAMS, COMP_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS, 
 import { auditionOf, compUses, containerOf, FLOW_HANDLE, flowCovers, flowRange, flowWindow, nestRate, trimLimits, type Container } from '../core/timeline';
 import { isRemapped, remapSlowest, setRemap, timeDef } from '../core/remap';
 import { defaults, type ParamDef } from '../core/params';
-import { newMask } from '../core/project';
+import { isPathMask, newMask, newPathMask } from '../core/project';
 import { addTag, removeTag, setTag, TAG_MAX, taggable, tagsOf } from '../core/tags';
-import { BLEND_MODES, type Comp, type Layer, type Mask, type ParamValue, type Project } from '../core/types';
+import { BLEND_MODES, RESAMPLE_HINT, RESAMPLE_MODES, type Comp, type Easing, type Layer, type Mask, type MaskShape, type ParamValue, type Project, type Resample } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { allGenerators, getGen } from '../gen/registry';
 import { isShaderId } from '../gen/userShaders';
 import { EffectsPanel, ShaderStatus } from './EffectsPanel';
 import { isRigId, loadRig, rigError, rigFile, rigInfo } from '../gen/rig';
 import { isLayerSrc, LAYER_SRC } from '../gen/mesh';
+import { addRect, addShape, editMask, editShape, removeShape, setMaskEdit, setMaskSpace, setPathEase, togglePathKey } from './maskEdit';
 import { autoMesh, clearMesh, keyRest, meshCtx, precompose } from './meshEdit';
-import { isAnimated } from '../core/params';
+import { isAnimated, keyAt, sortedKeys } from '../core/params';
+import { pathKey } from '../core/maskPath';
+import { easeLabel, EasePicker } from './Easing';
 import { useTempo } from './store';
 import { ParamField } from './ParamField';
 import { insp, useFiltering, useInsp } from './insp';
-import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, neighbour } from './Props';
+import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, keyBeside, neighbour } from './Props';
 import { fmtTime, store, useStore, useTime } from './store';
 import { TempoPanel } from './TempoPanel';
 import { cancelJob } from './jobs';
@@ -29,7 +32,7 @@ import { MediaPick, footageOpts } from './MediaPick';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, srcKey, type Src } from './tracks';
 
-const enc = (p: string) => '/' + p.split('/').map(encodeURIComponent).join('/');
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
 function groupBy(defs: ParamDef[]) {
   const g = new Map<string, ParamDef[]>();
@@ -160,13 +163,11 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           </div>
         </Section>
       ) : null}
-      <Section title="Timing & blend">
+      <Section title="Timing">
         {num('start', 'Start')}
         {num('end', 'End')}
         {num('fadeIn', 'Fade in')}
         {num('fadeOut', 'Fade out')}
-        <SelectProp id="l.blend" label="Blend" value={layer.blend} options={BLEND_MODES.map((b) => [b, b])}
-          onChange={(v) => editLayer(layer.id, (l) => { l.blend = v as any; })} />
         <BoolProp id="l.clipBelow" label="Clip to below" hint="only show where the layer directly below has pixels (Photoshop clipping mask)" value={!!layer.clipBelow}
           onChange={(v) => editLayer(layer.id, (l) => { l.clipBelow = v; })} />
         <BoolProp id="l.enabled" label="Enabled" hint="clip on / off (the track's eye hides the whole track)" value={layer.enabled}
@@ -183,6 +184,10 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
               {d.key === 'flow' && layer.kind === 'video' ? <FlowBox layer={layer} /> : null}
             </React.Fragment>
           ))}
+          {g === 'Layer' ? (
+            <SelectProp id="l.blend" label="Blend" value={layer.blend} options={BLEND_MODES.map((b) => [b, b])}
+              onChange={(v) => editLayer(layer.id, (l) => { l.blend = v as any; })} />
+          ) : null}
         </Section>
       ))}
       <MasksPanel layer={layer} />
@@ -252,31 +257,55 @@ const MeshPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
 
 const maskGens = () => allGenerators().filter((g) => g.id !== 'solid');
 
+const OP_NAMES: [Mask['op'], string][] = [['add', 'include'], ['subtract', 'exclude'], ['intersect', 'intersect']];
+const opOptions = () => OP_NAMES.map(([v, t]) => [v, t] as [string, string]);
+
 const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   const [adding, setAdding] = useState(false);
+  const pick = (m: Mask) => store.set({ sel: { layerId: layer.id, maskId: m.id } });
   return (
     <Section
       id="Masks"
       title={`Masks (${layer.masks.length})`}
       right={
         <span className="addmask">
+          <button onClick={() => { const m = newPathMask(); editLayer(layer.id, (l) => { l.masks.push(m); }); pick(m); setMaskEdit(true); }} title="a mask drawn by hand on the player: shapes of corner and curve points"><L.PenTool /> path</button>
           {adding ? (
             <select autoFocus onBlur={() => setAdding(false)} defaultValue="" onChange={(e) => {
               const m = newMask(e.target.value);
               editLayer(layer.id, (l) => { l.masks.push(m); });
-              store.set({ sel: { layerId: layer.id, maskId: m.id } });
+              pick(m);
               setAdding(false);
             }}>
               <option value="" disabled>mask from…</option>
               {maskGens().map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
-          ) : <button onClick={() => setAdding(true)}>+ mask</button>}
+          ) : <button onClick={() => setAdding(true)} title="a mask made by a generator (shape, text, gradient, a visualizer…), as alpha or luminance">+ layer mask</button>}
         </span>
       }
     >
-      {layer.masks.length === 0 ? <div className="hint">Masks use any generator (shape, text, gradient, even a visualizer) as alpha or luminance. Combine with add / subtract / intersect.</div> : null}
-      {layer.masks.map((m, i) => <MaskEditor key={m.id} layer={layer} mask={m} index={i} />)}
+      {layer.masks.length === 0 ? <div className="hint">A <b>path</b> mask is shapes you draw on the player; a <b>layer</b> mask uses any generator (shape, text, gradient, even a visualizer) as alpha or luminance. Masks combine top to bottom: include / exclude / intersect.</div> : null}
+      {layer.masks.map((m, i) => (isPathMask(m) ? <PathMaskEditor key={m.id} layer={layer} mask={m} index={i} /> : <MaskEditor key={m.id} layer={layer} mask={m} index={i} />))}
     </Section>
+  );
+};
+
+/** the bar of a mask: on / off, name, how it combines with the masks above, move, delete */
+const MaskHead: React.FC<{ layer: Layer; mask: Mask; index: number; open: boolean; picked: boolean; name: string; extra?: React.ReactNode }> = ({ layer, mask, index, open, picked, name, extra }) => {
+  const em = (fn: (m: Draft<Mask>) => void) => editLayer(layer.id, (l) => { const m = l.masks.find((x) => x.id === mask.id); if (m) fn(m); });
+  return (
+    <div className="mask-h">
+      <input type="checkbox" checked={mask.enabled} onChange={(e) => em((m) => { m.enabled = e.target.checked; })} title="enabled" />
+      <span className="mname" onClick={() => store.set({ sel: { layerId: layer.id, maskId: picked ? undefined : mask.id } })}>
+        {open ? <L.ChevronDown /> : <L.ChevronRight />} {index + 1}. {name}
+      </span>
+      {extra}
+      <select value={mask.op} onChange={(e) => em((m) => { m.op = e.target.value as Mask['op']; })} title="how this mask combines with the masks above it">
+        {OP_NAMES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+      </select>
+      <button title="move up" disabled={index === 0} onClick={() => editLayer(layer.id, (l) => { const [x] = l.masks.splice(index, 1); l.masks.splice(index - 1, 0, x); })}><L.ArrowUp /></button>
+      <button title="delete" onClick={() => { editLayer(layer.id, (l) => { l.masks.splice(index, 1); }); if (picked) store.set({ sel: { layerId: layer.id }, maskDraw: null }); }}><L.X /></button>
+    </div>
   );
 };
 
@@ -289,22 +318,13 @@ const MaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({ lay
     editLayer(layer.id, (l) => { const m = l.masks.find((x) => x.id === mask.id); if (m) fn(m); }, merge);
   return (
     <div className={`mask ${open ? 'open' : ''}`}>
-      <div className="mask-h">
-        <input type="checkbox" checked={mask.enabled} onChange={(e) => em((m) => { m.enabled = e.target.checked; })} title="enabled" />
-        <span className="mname" onClick={() => store.set({ sel: { layerId: layer.id, maskId: picked ? undefined : mask.id } })}>
-          {open ? <L.ChevronDown /> : <L.ChevronRight />} {index + 1}. {gen?.name ?? mask.gen}
-        </span>
-        <select value={mask.op} onChange={(e) => em((m) => { m.op = e.target.value as any; })} title="combine">
-          <option value="add">add</option><option value="subtract">subtract</option><option value="intersect">intersect</option>
-        </select>
-        <button title="move up" disabled={index === 0} onClick={() => editLayer(layer.id, (l) => { const [x] = l.masks.splice(index, 1); l.masks.splice(index - 1, 0, x); })}><L.ArrowUp /></button>
-        <button title="delete" onClick={() => editLayer(layer.id, (l) => { l.masks.splice(index, 1); })}><L.X /></button>
-      </div>
+      <MaskHead layer={layer} mask={mask} index={index} open={open} picked={picked} name={gen?.name ?? mask.gen} />
       {open ? (
         <div className="mask-b">
           <SelectProp id={`m${index}.$mode`} label="Mode" value={mask.mode} options={[['alpha', 'alpha'], ['luminance', 'luminance']]} onChange={(v) => em((m) => { m.mode = v as any; })} />
           <BoolProp id={`m${index}.$invert`} label="Invert" value={mask.invert} onChange={(v) => em((m) => { m.invert = v; })} />
-          <NumProp id={`m${index}.$feather`} label="Feather" value={mask.feather} step={1} min={0} onChange={(v) => em((m) => { m.feather = Math.max(0, v); }, `${mask.id}.feather`)} />
+          <NumProp id={`m${index}.$feather`} label="Feather" value={mask.feather} step={1} min={0} max={300} slider onChange={(v) => em((m) => { m.feather = Math.max(0, v); }, `${mask.id}.feather`)} />
+          <NumProp id={`m${index}.$opacity`} label="Opacity" value={mask.opacity ?? 1} step={0.05} min={0} max={1} slider onChange={(v) => em((m) => { m.opacity = Math.max(0, Math.min(1, v)); }, `${mask.id}.opacity`)} />
           <SelectProp id={`m${index}.$gen`} label="Source" value={mask.gen} options={maskGens().map((g) => [g.id, g.name])} onChange={(v) => em((m) => { m.gen = v; m.params = defaults(getGen(v)!.params); })} />
           {gen?.params.map((d) => (
             <ParamField
@@ -324,6 +344,97 @@ const MaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({ lay
   );
 };
 
+const pathKeyed = (mask: Mask, shapeId: string) => { const raw = mask.params?.[pathKey(shapeId)]; return isAnimated(raw) && !!raw.$k?.length; };
+
+/** the row of a shape's path: keyframes at the playhead (the points edited on the player then set a key there) */
+const PathKeys: React.FC<{ id: string; layer: Layer; mask: Mask; shape: MaskShape }> = ({ id, layer, mask, shape }) => {
+  const t = useTime();
+  const raw = mask.params?.[pathKey(shape.id)];
+  const animated = isAnimated(raw) && !!raw.$k?.length;
+  const keys = isAnimated(raw) ? sortedKeys(raw).map((x) => x.t) : [];
+  const k = keyAt(raw, t);
+  const prevKey = keyBeside(keys, t, -1), nextKey = keyBeside(keys, t, 1);
+  return (
+    <Prop id={id} label="Path" hint="keyframe the shape's points: with keys, moving points on the player sets a key at the playhead, and the shape morphs between keys" keys={keys} className={animated ? 'animated' : ''}
+      side={(
+        <>
+          <button className="nav" disabled={prevKey === undefined} onClick={() => prevKey !== undefined && store.seek(prevKey)} title="previous key (⌘ ←)"><L.ChevronLeft /></button>
+          <button className={`diamond ${k ? 'on' : animated ? 'anim' : ''}`} title={k ? 'remove keyframe (the last one leaves the shape as it is)' : 'add a keyframe of the shape at the playhead'}
+            onClick={() => togglePathKey(layer.id, mask.id, shape.id)}><L.Diamond /></button>
+          <button className="nav" disabled={nextKey === undefined} onClick={() => nextKey !== undefined && store.seek(nextKey)} title="next key (⌘ →)"><L.ChevronRight /></button>
+          <span className="mod-spacer" />
+          {k ? <EasePicker iconOnly className="ease-btn" value={k.e ?? 'easeInOut'} title={`Ease to next key: ${easeLabel(k.e ?? 'easeInOut')}`} onChange={(v) => setPathEase(layer.id, mask.id, shape.id, v as Easing)} /> : <span className="ease-spacer" />}
+        </>
+      )}>
+      <span className="dim">{animated ? `${keys.length} key${keys.length === 1 ? '' : 's'} · ` : 'still · '}{shape.pts.length} points</span>
+    </Prop>
+  );
+};
+
+/** a hand-drawn mask: its shapes (edited on the player), each included / excluded / intersected, with its own edge */
+const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({ layer, mask, index }) => {
+  const picked = useStore((s) => s.sel.maskId === mask.id);
+  const shapeId = useStore((s) => (s.sel.maskId === mask.id ? s.sel.shapeId : undefined));
+  const editing = useStore((s) => s.maskEdit);
+  const drawing = useStore((s) => s.maskDraw);
+  const filtering = useFiltering();
+  const open = picked || filtering;
+  const shapes = Array.isArray(mask.shapes) ? mask.shapes : [];
+  const em = (fn: (m: Draft<Mask>) => void, merge?: string) => editMask(layer.id, mask.id, fn as (m: Mask) => void, merge);
+  const pen = (
+    <button className={editing && picked ? 'on' : ''} title="show / hide the mask controls on the player" onClick={(e) => {
+      e.stopPropagation();
+      if (!picked) store.set({ sel: { layerId: layer.id, maskId: mask.id } });
+      setMaskEdit(!(editing && picked));
+    }}><L.PenTool /></button>
+  );
+  return (
+    <div className={`mask path ${open ? 'open' : ''}`}>
+      <MaskHead layer={layer} mask={mask} index={index} open={open} picked={picked} name={`Path · ${shapes.length} ${shapes.length === 1 ? 'shape' : 'shapes'}`} extra={pen} />
+      {open ? (
+        <div className="mask-b">
+          <SelectProp id={`m${index}.$space`} label="Positioning" hint="Clip: the mask moves, scales and turns with the clip. Canvas: it stays where it is in the frame whatever the clip does. Switching keeps the mask where it is at the playhead."
+            value={mask.space ?? 'clip'} options={[['clip', 'Clip'], ['canvas', 'Canvas']]} onChange={(v) => setMaskSpace(layer.id, mask.id, v as 'clip' | 'canvas')} />
+          <div className="btns">
+            <button onClick={() => addShape(layer.id, mask.id)} title="draw a shape on the player: click for a corner, click and drag for a curve"><L.PenTool /> shape</button>
+            <button onClick={() => addRect(layer.id, mask.id)} title="a rectangle over the middle of the frame, to pull into shape"><L.Square /> rectangle</button>
+          </div>
+          {shapes.map((s, si) => {
+            const sel = s.id === shapeId;
+            const sp = `m${index}.s${si}`;
+            const es = (fn: (x: MaskShape) => void, merge?: string) => editShape(layer.id, mask.id, s.id, fn, merge);
+            return (
+              <div key={s.id} className={`mshape-row ${sel ? 'sel' : ''} ${s.enabled ? '' : 'off'}`}>
+                <div className="mshape-h" onClick={() => { store.set({ sel: { layerId: layer.id, maskId: mask.id, shapeId: sel ? undefined : s.id } }); if (!sel) setMaskEdit(true); }}>
+                  <input type="checkbox" checked={s.enabled} onClick={(e) => e.stopPropagation()} onChange={(e) => es((x) => { x.enabled = e.target.checked; })} title="enabled" />
+                  <span className={`mdot ${s.op}`} />
+                  <span className="mname">Shape {si + 1} <span className="dim">{drawing === s.id ? 'drawing…' : `${s.pts.length} pts`}</span>{pathKeyed(mask, s.id) ? <L.Diamond className="mkeyed" /> : null}</span>
+                  <select value={s.op} onClick={(e) => e.stopPropagation()} onChange={(e) => es((x) => { x.op = e.target.value as Mask['op']; })} title="include / exclude / intersect with the shapes above it">
+                    {OP_NAMES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                  </select>
+                  <button title="delete the shape" onClick={(e) => { e.stopPropagation(); removeShape(layer.id, mask.id, s.id); }}><L.X /></button>
+                </div>
+                {sel ? (
+                  <div className="mshape-b">
+                    <PathKeys id={`${sp}.path`} layer={layer} mask={mask} shape={s} />
+                    <NumProp id={`${sp}.feather`} label="Feather" hint="px the edge is softened across" value={s.feather} step={1} min={0} max={300} slider onChange={(v) => es((x) => { x.feather = Math.max(0, v); }, `${s.id}.feather`)} />
+                    <NumProp id={`${sp}.expand`} label="Expand" hint="px the edge grows (negative: shrinks)" value={s.expand} step={1} min={-200} max={200} slider onChange={(v) => es((x) => { x.expand = v; }, `${s.id}.expand`)} />
+                    <NumProp id={`${sp}.opacity`} label="Opacity" value={s.opacity} step={0.05} min={0} max={1} slider onChange={(v) => es((x) => { x.opacity = Math.max(0, Math.min(1, v)); }, `${s.id}.opacity`)} />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          {shapes.length === 0 ? <div className="hint">No shapes yet: pick shape or rectangle, or click on the player.</div> : null}
+          <BoolProp id={`m${index}.$invert`} label="Invert" hint="keep what is outside the shapes" value={mask.invert} onChange={(v) => em((m) => { m.invert = v; })} />
+          <NumProp id={`m${index}.$feather`} label="Feather all" hint="extra softness over the whole mask" value={mask.feather} step={1} min={0} max={300} slider onChange={(v) => em((m) => { m.feather = Math.max(0, v); }, `${mask.id}.feather`)} />
+          <NumProp id={`m${index}.$opacity`} label="Opacity" value={mask.opacity ?? 1} step={0.05} min={0} max={1} slider onChange={(v) => em((m) => { m.opacity = Math.max(0, Math.min(1, v)); }, `${mask.id}.opacity`)} />
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 const ProjectPanel: React.FC = () => {
   const p = useStore((s) => s.project);
   const t = useTime();
@@ -335,6 +446,8 @@ const ProjectPanel: React.FC = () => {
         <SelectProp id="out.size" label="Size" value={`${p.width}x${p.height}`} options={['1920x1080', '3840x2160', '1080x1920', '1080x1080', '1280x720'].map((s) => [s, s])}
           onChange={(v) => { const [w, h] = v.split('x').map(Number); ep((d) => { d.width = w; d.height = h; }); }} />
         <SelectProp id="out.fps" label="FPS" value={String(p.fps)} options={[24, 25, 30, 50, 60].map((f) => [String(f), String(f)])} onChange={(v) => ep((d) => { d.fps = Number(v); })} />
+        <SelectProp id="out.resample" label="Scaling" hint={RESAMPLE_HINT} value={p.resample ?? 'bicubic'} options={RESAMPLE_MODES}
+          onChange={(v) => ep((d) => { d.resample = v as Resample; })} />
         <NumProp id="out.duration" label="Duration" value={p.duration} step={1 / p.fps} min={0.1} onChange={(v) => ep((d) => { d.duration = v; }, 'dur')} />
         <PlainProp id="out.background" label="Background"><input type="color" value={p.background.slice(0, 7)} onChange={(e) => ep((d) => { d.background = e.target.value; }, 'bg')} /></PlainProp>
         <PlainProp id="out.audio" label="Audio"><span className="mono">{p.audio}</span></PlainProp>
@@ -508,6 +621,8 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
             {c.background ? <input type="color" value={c.background.slice(0, 7)} onChange={(e) => ec((d) => { d.background = e.target.value; }, `${id}.bg`)} /> : <span className="dim">transparent</span>}
           </span>
         </Prop>
+        <SelectProp id="c.resample" label="Scaling" hint={`${RESAMPLE_HINT} Unset: the project's.`} value={c.resample ?? ''} options={[['', `Project's (${RESAMPLE_MODES.find((m) => m[0] === (project.resample ?? 'bicubic'))?.[1] ?? ''})`], ...RESAMPLE_MODES]}
+          onChange={(v) => ec((d) => { if (v) d.resample = v as Resample; else delete d.resample; })} />
         <NumProp id="c.audition" label="Audition at" hint="song time this comp's 0 lines up with while you edit it on its own (audio, beat grid, audio-reactive params). Placed in a timeline, it follows the song wherever it plays."
           value={aud} step={0.01} min={0} onChange={(v) => ec((d) => { d.audition = Math.max(0, v); }, `${id}.aud`)}
           more={typeof c.audition === 'number' ? <button onClick={() => ec((d) => { delete d.audition; })} title="back to: where it's first used">auto</button> : <span className="dim">auto · first use</span>} />

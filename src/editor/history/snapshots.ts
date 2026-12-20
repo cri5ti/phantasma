@@ -25,13 +25,13 @@ export const onSnapshotsChanged = (f: (scope: string) => void) => {
   return () => window.removeEventListener('mv-history', h);
 };
 
-export const listSnapshots = (scope: string) => j<{ snapshots: SnapshotMeta[] }>(fetch(`/api/history/${scope}`)).then((r) => r.snapshots);
-export const getSnapshot = <T = unknown>(scope: string, id: string) => j<Snapshot<T>>(fetch(`/api/history/${scope}/${id}`));
+export const listSnapshots = (scope: string) => j<{ snapshots: SnapshotMeta[] }>(fetch(`api/history/${scope}`)).then((r) => r.snapshots);
+export const getSnapshot = <T = unknown>(scope: string, id: string) => j<Snapshot<T>>(fetch(`api/history/${scope}/${id}`));
 export const patchSnapshot = (scope: string, id: string, p: { name?: string; note?: string; starred?: boolean }) =>
-  j(fetch(`/api/history/${scope}/${id}`, { method: 'PATCH', body: JSON.stringify(p) })).then(() => changed(scope));
+  j(fetch(`api/history/${scope}/${id}`, { method: 'PATCH', body: JSON.stringify(p) })).then(() => changed(scope));
 export async function deleteSnapshot(scope: string, id: string) {
   if (mainOf(scope)?.id === id) throw new Error('this is the main version — make another one main first');
-  await j(fetch(`/api/history/${scope}/${id}`, { method: 'DELETE' }));
+  await j(fetch(`api/history/${scope}/${id}`, { method: 'DELETE' }));
   changed(scope);
 }
 
@@ -122,7 +122,7 @@ export async function saveSnapshot(scope: string, name: string, source = 'manual
   const sc = snap(scope).snapshots;
   const data = current(scope);
   if (data === undefined) throw new Error('nothing to save');
-  const r = await j<{ id: string; name: string }>(fetch(`/api/history/${scope}`, {
+  const r = await j<{ id: string; name: string }>(fetch(`api/history/${scope}`, {
     method: 'POST', body: JSON.stringify({ name, source, note, parent, summary: sc.summary(data), data }),
   }));
   if (source === 'manual') {

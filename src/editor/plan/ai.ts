@@ -2,16 +2,20 @@
 // and the pins shared by both — cards and pictures kept in the conversation for follow-ups. A tiny external store like
 // state.ts; the threads and pins are saved to <project>/_phantasma/plan-ai.json (server/ideasChat.ts).
 import { useSyncExternalStore } from 'react';
-import { boardCards, isBox, cardImages, plainText } from '../../core/plan';
+import { boardCards, isBox, cardImages, plainText, isVideoSrc, fmt, refTarget, sectionsOf, TIMELINE } from '../../core/plan';
 import { answersText, findSkill, invocationOf, noWords, skillContext, type Skill } from '../../core/skills';
 import type { BoardItem, SkillAnswer } from '../../core/types';
 import { store } from '../store';
-import { cancelImages, generateFile, type GenStatus } from './actions';
+import { cancelImages, generateFile, isImageFile, uploadImage, type GenStatus } from './actions';
 import { refreshSkills, skillsNow } from './skills/state';
+import { runAgentTool, toolDefs } from '../agentTools';
+import { PLAN_TOOLS, planContext, selectedPictures } from './tools';
 import { pl } from './state';
 
 export type Tab = 'ideas' | 'images';
 export type Pin = { k: 'card'; board: string; id: string } | { k: 'image'; src: string };
+/** a file attached to one message: a picture (saved to ideas/, the model sees it) or a text file (its words go along) */
+export type ChatFile = { k: 'image'; src: string; name: string } | { k: 'text'; name: string; text: string; cut?: boolean };
 export interface Msg {
   id: string;
   role: 'user' | 'assistant';
@@ -39,6 +43,10 @@ export interface Msg {
   alt?: boolean;
   stopped?: boolean;
   error?: string;
+  /** ideas, user message: the files attached to it */
+  files?: ChatFile[];
+  /** ideas, assistant: what it did with the tools, in order (a line each) */
+  acts?: { name: string; summary: string; ok: boolean }[];
 }
 /** a picture on its way: where it stands (queued / encoding / step 2/4 / decoding), and its request so it can be stopped */
 export interface Slot { out?: string; stage: string; frac: number; ahead?: number; done?: boolean }
@@ -52,9 +60,14 @@ export interface AIOpts {
 }
 export const STEP_CHOICES = [1, 2, 3, 4, 6, 8];
 const loadOpts = (): AIOpts => { try { const j = JSON.parse(localStorage.getItem('mv.plan.aiopts') ?? '{}'); return { seedMode: j.seedMode === 'keep' ? 'keep' : 'random', seed: Number.isFinite(j.seed) ? j.seed : null, steps: STEP_CHOICES.includes(j.steps) ? j.steps : 4 }; } catch { return { seedMode: 'random', seed: null, steps: 4 }; } };
-interface AIState { opts: AIOpts; tab: Tab; ideas: Msg[]; images: Msg[]; pins: Pin[]; loaded: boolean; board: boolean; /** the skill the ideas conversation follows */ skill: string | null }
+interface AIState {
+  opts: AIOpts; tab: Tab; ideas: Msg[]; images: Msg[]; pins: Pin[]; loaded: boolean; board: boolean;
+  /** the skill the ideas conversation follows */ skill: string | null;
+  /** the ideas chat may change the plan with tools (it sees the screen: song, timeline, boards) */ act: boolean;
+  /** files attached to the message being written (ideas) */ files: ChatFile[];
+}
 
-let st: AIState = { opts: loadOpts(), tab: (localStorage.getItem('mv.plan.aitab') as Tab) || 'ideas', ideas: [], images: [], pins: [], loaded: false, board: localStorage.getItem('mv.plan.aiboard') !== '0', skill: null };
+let st: AIState = { opts: loadOpts(), tab: localStorage.getItem('mv.plan.aitab') === 'images' ? 'images' : 'ideas', ideas: [], images: [], pins: [], loaded: false, board: localStorage.getItem('mv.plan.aiboard') !== '0', skill: null, act: localStorage.getItem('mv.plan.aiact') !== '0', files: [] };
 const subs = new Set<() => void>();
 const set = (p: Partial<AIState>, save = true) => { st = { ...st, ...p }; subs.forEach((f) => f()); if (save && st.loaded) saveSoon(); };
 export const useAI = <T,>(sel: (s: AIState) => T): T => useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => sel(st));
@@ -66,13 +79,13 @@ function saveSoon() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
     const keep = (l: Msg[]) => l.filter((m) => !m.pending).slice(-200);
-    void fetch('/api/plan/ai/thread', { method: 'PUT', body: JSON.stringify({ ideas: keep(st.ideas), images: keep(st.images), pins: st.pins, skill: st.skill }) }).catch(() => { /* retried on the next change */ });
+    void fetch('api/plan/ai/thread', { method: 'PUT', body: JSON.stringify({ ideas: keep(st.ideas), images: keep(st.images), pins: st.pins, skill: st.skill }) }).catch(() => { /* retried on the next change */ });
   }, 600);
 }
 export async function loadAI() {
   if (st.loaded) return;
   try {
-    const j = await (await fetch('/api/plan/ai/thread')).json();
+    const j = await (await fetch('api/plan/ai/thread')).json();
     st = { ...st, ideas: Array.isArray(j.ideas) ? j.ideas : [], images: Array.isArray(j.images) ? j.images : [], pins: Array.isArray(j.pins) ? j.pins : [], skill: typeof j.skill === 'string' ? j.skill : null };
   } catch { /* an empty panel */ }
   st = { ...st, loaded: true };
@@ -82,10 +95,49 @@ export const setOpts = (p: Partial<AIOpts>) => { const opts = { ...st.opts, ...p
 /** a fresh random seed (kept below 2^31, with room for the ×N variations that count up from it) */
 export const randomSeed = () => Math.floor(Math.random() * (2 ** 31 - 64));
 export const setTab = (tab: Tab) => { localStorage.setItem('mv.plan.aitab', tab); set({ tab }, false); };
+export const setAct = (act: boolean) => { localStorage.setItem('mv.plan.aiact', act ? '1' : '0'); set({ act }, false); };
 export const setBoardCtx = (board: boolean) => { localStorage.setItem('mv.plan.aiboard', board ? '1' : '0'); set({ board }, false); };
 export function newThread(tab: Tab) { set({ [tab]: [], ...(tab === 'ideas' ? { skill: null } : {}) } as Partial<AIState>); }
 /** stop following the skill: the next message is ordinary brainstorming again */
 export const dropSkill = () => set({ skill: null });
+
+// ---- files attached to the next message ----------------------------------------------------------------------
+
+/** text files: by type, or by extension when the browser gives none */
+const TEXT_EXT = /\.(txt|md|markdown|json|csv|tsv|srt|vtt|lrc|ass|ya?ml|xml|html?|css|js|ts|tsx|py|toml|ini|log|rtf|fountain)$/i;
+const TEXT_MAX = 200_000;
+export const isTextFile = (f: File) => f.type.startsWith('text/') || /json|xml|yaml|csv/.test(f.type) || TEXT_EXT.test(f.name);
+
+/** attach files to the message being written: pictures are saved to ideas/, text files are read in */
+export async function attachFiles(files: File[]) {
+  const out: ChatFile[] = [];
+  for (const f of files) {
+    try {
+      if (isImageFile(f) && !f.type.startsWith('video/') && !isVideoSrc(f.name || '')) { out.push({ k: 'image', src: await uploadImage(f, f.name || 'pasted'), name: f.name || 'pasted picture' }); continue; }
+      if (isTextFile(f)) {
+        const all = await f.text();
+        if (all.slice(0, 4000).includes('\u0000')) { pl.toast(`${f.name}: not a text file`); continue; }
+        out.push({ k: 'text', name: f.name || 'text', text: all.slice(0, TEXT_MAX), ...(all.length > TEXT_MAX ? { cut: true } : {}) });
+        if (all.length > TEXT_MAX) pl.toast(`${f.name}: only the first ${TEXT_MAX / 1000}k characters go along`);
+        continue;
+      }
+      pl.toast(`${f.name || 'that file'}: only pictures and text files can be attached`);
+    } catch (e: any) { pl.toast(`${f.name || 'file'} not attached: ${e?.message ?? e}`); }
+  }
+  if (out.length) set({ files: [...st.files, ...out] }, false);
+  return out.length;
+}
+export const detachFile = (i: number) => set({ files: st.files.filter((_, k) => k !== i) }, false);
+export const setFiles = (files: ChatFile[]) => set({ files }, false);
+
+/** what the model reads for a message with files: text files in full, pictures by name and path (the pictures themselves go as images) */
+const withFiles = (text: string, files?: ChatFile[]) => {
+  if (!files?.length) return text;
+  const parts = files.map((f) => (f.k === 'text'
+    ? `<file name="${f.name.replace(/"/g, "'")}">\n${f.text}${f.cut ? '\n[… cut here: the file is longer]' : ''}\n</file>`
+    : `[picture attached: ${f.name} (${f.src})]`));
+  return [text.trim() || 'See the attached file(s).', ...parts].join('\n\n');
+};
 
 // ---- pins ----------------------------------------------------------------------------------------------------
 
@@ -97,12 +149,36 @@ export const pinFirst = (...ps: Pin[]) => set({ pins: [...ps, ...st.pins.filter(
 export const unpin = (p: Pin) => set({ pins: st.pins.filter((x) => !same(x, p)) });
 export const togglePin = (p: Pin) => (isPinned(p) ? unpin(p) : pin(p));
 export const clearPins = () => set({ pins: [] });
-/** pin the cards selected on the open board (groups and references stay out) */
+/** the pins for these cards of a board: a reference stands for what it points at (a card on another board, or a
+ *  timeline section); groups, frames and references whose target is gone are left out. In order, without repeats. */
+export function pinsFor(board: string, ids: string[]): Pin[] {
+  const p = store.state.project;
+  const out: Pin[] = [];
+  for (const c of boardCards(p, board).filter((x) => ids.includes(x.id) && !isBox(x))) {
+    const t = c.kind === 'ref' ? refTarget(p, c.ref) : { board, card: c };
+    if (!t || isBox(t.card)) continue;
+    const pn: Pin = { k: 'card', board: t.board, id: t.card.id };
+    if (!out.some((x) => same(x, pn))) out.push(pn);
+  }
+  return out;
+}
+/** what is selected and could be pinned: cards on the open board (a reference: what it points at), and sections on the plan timeline */
+export function selectionPins(): Pin[] {
+  const { board, sel, secSel } = pl.get();
+  const out = board === TIMELINE ? [] : pinsFor(board, sel);
+  for (const pn of pinsFor(TIMELINE, secSel)) if (!out.some((x) => same(x, pn))) out.push(pn);
+  return out;
+}
+/** pin what is selected (see selectionPins); how many */
 export function pinSelection() {
-  const b = pl.get().board;
-  const cards = boardCards(store.state.project, b).filter((c) => pl.get().sel.includes(c.id) && !isBox(c) && c.kind !== 'ref');
-  pin(...cards.map((c) => ({ k: 'card' as const, board: b, id: c.id })));
-  return cards.length;
+  const ps = selectionPins();
+  pin(...ps);
+  return ps.length;
+}
+/** a timeline section's name and span, for a pin's label and for the model */
+function sectionInfo(id: string): { name: string; span: string } | undefined {
+  const x = sectionsOf(store.state.project).find((s) => s.card.id === id);
+  return x ? { name: x.card.title?.trim() || `section ${x.i + 1}`, span: `${fmt(x.start)}–${fmt(x.end)}` } : undefined;
 }
 
 export interface Resolved { pin: Pin; card?: BoardItem; src?: string; label: string }
@@ -110,8 +186,13 @@ export function resolvePins(pins: Pin[]): Resolved[] {
   const out: Resolved[] = [];
   for (const p of pins) {
     if (p.k === 'image') { out.push({ pin: p, src: p.src, label: p.src.split('/').pop() ?? p.src }); continue; }
-    const c = boardCards(store.state.project, p.board).find((x) => x.id === p.id);
-    if (c) out.push({ pin: p, card: c, src: cardImages(c)[0], label: (c.title?.trim() || plainText(c.text).trim().replace(/\s+/g, ' ').slice(0, 32) || c.kind) });
+    const found = boardCards(store.state.project, p.board).find((x) => x.id === p.id);
+    // a pin on a reference card (pinned that way before): what it points at
+    const t = found?.kind === 'ref' ? refTarget(store.state.project, found.ref) : found ? { board: p.board, card: found } : undefined;
+    const c = t?.card;
+    const sec = c && t.board === TIMELINE ? sectionInfo(c.id) : undefined;
+    if (sec) out.push({ pin: p, card: c, src: cardImages(c!)[0], label: `${sec.name} · ${sec.span}` });
+    else if (c) out.push({ pin: p, card: c, src: cardImages(c)[0], label: (c.title?.trim() || plainText(c.text).trim().replace(/\s+/g, ' ').slice(0, 32) || c.kind) });
   }
   return out;
 }
@@ -128,13 +209,13 @@ let ctl: AbortController | null = null;
 const patch = (tab: Tab, id: string, fn: (m: Msg) => void) => set({ [tab]: st[tab].map((m) => { if (m.id !== id) return m; const n = { ...m }; fn(n); return n; }) } as Partial<AIState>, false);
 
 export const busy = (tab: Tab) => st[tab].some((m) => m.pending);
-export function stopIdeas() { ctl?.abort(); void fetch('/api/plan/ai/stop', { method: 'POST' }).catch(() => { /* gone */ }); }
+export function stopIdeas() { ctl?.abort(); void fetch('api/plan/ai/stop', { method: 'POST' }).catch(() => { /* gone */ }); }
 
 /** what the model is told: the thread as it stands, with a run of alternative answers to one question collapsed to the latest */
 const apiHistory = (list: Msg[]): Msg[] => {
   const out: Msg[] = [];
   for (const m of list) {
-    if (!m.text.trim() || m.pending) continue;
+    if ((!m.text.trim() && !m.acts?.length && !m.files?.length) || m.pending) continue;
     if (m.role === 'assistant' && out.length && out[out.length - 1].role === 'assistant') out[out.length - 1] = m;
     else out.push(m);
   }
@@ -204,15 +285,16 @@ let preparing = false;
 /** false: nothing was sent (the words should stay in the box) */
 export async function sendIdeas(text: string, llm: { provider: string; model?: string }, o: { answers?: SkillAnswer[]; decided?: boolean } = {}): Promise<boolean> {
   const t = text.trim();
-  if (!t || preparing || busy('ideas')) return false;
+  const files = st.files;
+  if ((!t && !files.length) || preparing || busy('ideas')) return false;
   preparing = true;
   let user: Msg;
-  try { user = await userMessage(t, o); }
+  try { user = { ...(await userMessage(t, o)), ...(files.length ? { files } : {}) }; }
   catch (e: any) { pl.toast(`not sent: ${e?.message ?? e}`); return false; }
   finally { preparing = false; }
   const ai: Msg = { id: mid(), role: 'assistant', text: '', pending: true };
   const history = apiHistory([...st.ideas, user]);
-  set({ ideas: [...st.ideas, user, ai], skill: user.skill ?? null }, false);
+  set({ ideas: [...st.ideas, user, ai], skill: user.skill ?? null, files: [] }, false);
   void streamIdeas(ai.id, history, llm);
   return true;
 }
@@ -220,7 +302,10 @@ export async function sendIdeas(text: string, llm: { provider: string; model?: s
 async function streamIdeas(aiId: string, history: Msg[], llm: { provider: string; model?: string }) {
   const cards = pinnedCards(st.pins);
   const board = st.board ? boardCards(store.state.project, pl.get().board).filter((c) => !isBox(c) && c.kind !== 'ref' && plainText(c.text).trim()) : [];
-  const digest = (c: BoardItem) => ({ title: c.title, text: plainText(c.text) });
+  const digest = (c: BoardItem) => {
+    const sec = sectionInfo(c.id);
+    return sec ? { title: `${sec.name} (timeline section ${sec.span})`, text: plainText(c.text) } : { title: c.title, text: plainText(c.text) };
+  };
   const abort = (ctl = new AbortController());
   try {
     // the question decides which skill answers it (a redo of an older one uses that one's)
@@ -232,11 +317,21 @@ async function streamIdeas(aiId: string, history: Msg[], llm: { provider: string
       if (!skill || skill.error) throw new Error(skill ? `/${skill.name} can’t run: ${skill.error}` : `the skill /${asked.skill} is not there any more`);
       for (let i = history.length - 1; i >= 0; i--) if (history[i].invoked && history[i].skill === asked.skill) { since = i; break; }
     }
-    const attach = [...new Map(history.slice(since).flatMap((m) => m.attach ?? []).map((a) => [a.src, a])).values()].slice(0, 8);
-    const r = await fetch('/api/plan/ai/chat', {
+    // with tools on (and no skill running), the model sees the screen and may act on it, and the selected cards'
+    // pictures go along with the message (what "this" is)
+    const acting = !skill && st.act;
+    // pictures attached to messages: this one's, then the latest earlier ones (the model keeps seeing what it was shown)
+    const last = history.length - 1;
+    const attached = history.flatMap((m, i) => (m.role === 'user' ? (m.files ?? []).flatMap((f) => (f.k === 'image' ? [{ src: f.src, from: `${f.name} (${f.src}), attached to ${i === last ? 'this message' : 'an earlier message'}`, i }] : [])) : []))
+      .sort((a, b) => b.i - a.i).slice(0, 6).map(({ src, from }) => ({ src, from }));
+    const attach = [...new Map([...history.slice(since).flatMap((m) => m.attach ?? []), ...attached, ...(acting ? selectedPictures() : [])].map((a) => [a.src, a])).values()].slice(0, 8);
+    /** what the model is told it did before: its words, then its actions */
+    const said = (m: Msg) => [m.text.trim(), m.acts?.length ? `[actions taken: ${m.acts.map((a) => `${a.summary}${a.ok ? '' : ' (failed)'}`).join('; ')}]` : ''].filter(Boolean).join('\n\n');
+    const r = await fetch('api/plan/ai/chat', {
       method: 'POST', signal: abort.signal,
       body: JSON.stringify({
-        messages: history.map((m) => ({ role: m.role, text: (m.role === 'user' ? m.sent : undefined) ?? m.text })),
+        messages: history.map((m) => ({ role: m.role, text: m.role === 'user' ? withFiles(m.sent ?? m.text, m.files) : said(m) })),
+        ...(acting ? { tools: toolDefs(PLAN_TOOLS), context: planContext() } : {}),
         pinned: { cards: cards.map(digest), images: pinnedPictures(st.pins) }, board: board.filter((c) => !cards.includes(c)).slice(0, 60).map(digest), provider: llm.provider, model: llm.model,
         attach, skill: skill ? { name: skill.name, output: skill.output, instructions: skill.instructions, mayAsk: skill.questions && !history[since]?.decided } : undefined,
       }),
@@ -255,6 +350,12 @@ async function streamIdeas(aiId: string, history: Msg[], llm: { provider: string
         if (!line.trim()) continue;
         const ev = JSON.parse(line);
         if (ev.t === 'text') patch('ideas', aiId, (m) => { m.text += ev.d; });
+        else if (ev.t === 'tool_call') {
+          // the model acts on the screen: run it here (one undoable step), tell the server how it went
+          const r = await runAgentTool(PLAN_TOOLS, ev.name, ev.input);
+          patch('ideas', aiId, (m) => { m.acts = [...(m.acts ?? []), { name: ev.name, summary: r.summary, ok: !r.error }]; });
+          await fetch('api/plan/ai/tool', { method: 'POST', body: JSON.stringify({ id: ev.id, content: r.content, error: r.error, images: r.images }) }).catch(() => { /* the turn is gone */ });
+        }
         else if (ev.t === 'stopped') patch('ideas', aiId, (m) => { m.stopped = true; });
         else if (ev.t === 'error') patch('ideas', aiId, (m) => { m.error = ev.msg; });
       }

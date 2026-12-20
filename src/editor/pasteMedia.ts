@@ -27,7 +27,7 @@ const stamp = () => {
 };
 
 /** a file the media scan reads: known types as they are, other pictures (bmp, tiff, avif, svg…) re-encoded as PNG */
-async function asStorable(f: File, i: number): Promise<{ blob: Blob; name: string }> {
+export async function asStorable(f: File, i: number): Promise<{ blob: Blob; name: string }> {
   // screenshots come as "image.png" — name those by the time instead
   const generic = !f.name || /^image\.\w+$/i.test(f.name);
   const stem = generic ? `pasted-${stamp()}${i ? `-${i + 1}` : ''}` : f.name.replace(/\.[^.]+$/, '');
@@ -50,7 +50,7 @@ async function importMediaFiles(files: File[]): Promise<MediaItem[] | null> {
       const { blob, name } = await asStorable(f, i);
       const q = new URLSearchParams({ name });
       if (pasteTarget.dir) q.set('dir', pasteTarget.dir);
-      const r = await fetch(`/api/media/file?${q}`, { method: 'PUT', body: blob });
+      const r = await fetch(`api/media/file?${q}`, { method: 'PUT', body: blob });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? `writing ${name} failed`);
       paths.push(j.path);
@@ -119,14 +119,28 @@ window.addEventListener('drop', outside); // bubbling: after the drop handlers h
 
 export const isFileDrag = (dt: DataTransfer) => !ownDrag && dt.types.includes('Files');
 
-/** a file dropped where nothing takes it must not make the browser leave the editor to show it */
-export function guardFileDrops() {
-  const stray = (e: DragEvent) => {
-    if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
-    if ((e.target as HTMLElement | null)?.closest?.('textarea, input, [contenteditable="true"]')) return;
+/**
+ * A file dropped where nothing takes it must not make the browser leave the editor to show it: it goes to the Import
+ * panel instead (`onDrop`), which detects what it is. `onOver` tells whether such a drag is over the window (the
+ * "drop to import" hint).
+ */
+export function guardFileDrops(onDrop: (files: File[]) => void, onOver: (over: boolean) => void) {
+  let hide: ReturnType<typeof setTimeout> | undefined;
+  const stray = (e: DragEvent) => !(e.defaultPrevented || !e.dataTransfer?.types.includes('Files') || (e.target as HTMLElement | null)?.closest?.('textarea, input, [contenteditable="true"]'));
+  window.addEventListener('dragover', (e) => {
+    if (!stray(e)) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'none';
-  };
-  window.addEventListener('dragover', stray);
-  window.addEventListener('drop', stray);
+    e.dataTransfer!.dropEffect = 'copy';
+    onOver(true);
+    clearTimeout(hide); // dragover repeats while the pointer is over the window: it stops when the drag leaves
+    hide = setTimeout(() => onOver(false), 200);
+  });
+  window.addEventListener('drop', (e) => {
+    clearTimeout(hide);
+    onOver(false);
+    if (!stray(e)) return;
+    e.preventDefault();
+    const files = [...e.dataTransfer!.files];
+    if (files.length) onDrop(files);
+  });
 }

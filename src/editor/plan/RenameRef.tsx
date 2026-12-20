@@ -3,7 +3,7 @@
 import * as L from 'lucide-react';
 import React, { useState } from 'react';
 import { renameRef } from '../../core/gen';
-import { cardImages, imageUrl, plainText, stillOf } from '../../core/plan';
+import { cardFiles, imageUrl, plainText, stillOf } from '../../core/plan';
 import type { Names, Place } from '../../core/planNames';
 import { anchorOf, Popover, type Anchor } from '../PickMenu';
 import { editBoard } from './actions';
@@ -41,7 +41,7 @@ const RenameRef: React.FC<{ name: string; names: Names; place: Place; close: () 
     close();
     editBoard(place.board, (d) => {
       const c = d.board.find((x) => x.id === place.card);
-      if (c?.text) c.text = renameRef(c.text, cardImages(c), names, place, name, next);
+      if (c?.text) c.text = renameRef(c.text, cardFiles(c), names, place, name, next);
     }, { label: `Rename @${name} to @${next}` });
   };
 

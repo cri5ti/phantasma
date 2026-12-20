@@ -18,8 +18,6 @@ export interface GenSettings {
   perType: number;
   /** `@name` and a card's own `@ImageN` become the numbers the files have in the request */
   reindex: boolean;
-  /** pictures and video: add the brief's look & style to the prompt */
-  style: boolean;
   /** favourite models, by gateway: kept at the top of the list */
   fav: Record<string, string[]>;
   /** the model list's order */
@@ -37,7 +35,7 @@ export interface GenDraft {
 }
 
 const KEY = 'mv.gen';
-const DEFAULTS: GenSettings = { what: 'image', gateway: {}, model: {}, params: {}, count: 1, textMode: 'cards', types: [], perType: 4, reindex: true, style: false, fav: {}, sort: 'name' };
+const DEFAULTS: GenSettings = { what: 'image', gateway: {}, model: {}, params: {}, count: 1, textMode: 'cards', types: [], perType: 4, reindex: true, fav: {}, sort: 'name' };
 const load = (): GenSettings => {
   try {
     const j = JSON.parse(localStorage.getItem(KEY) ?? '{}');

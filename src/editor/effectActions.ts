@@ -1,6 +1,6 @@
 // Editing the effects of clips (the Inspector's Effects section and the timeline's clip menu).
 import type { Draft } from 'immer';
-import { effectsOf } from '../core/effects';
+import { effectsOf, isPrecomposed } from '../core/effects';
 import { uid } from '../core/project';
 import { containerOf, type Container } from '../core/timeline';
 import type { Effect, Layer, Prim } from '../core/types';
@@ -9,10 +9,10 @@ import { EFFECTS, type EffectDef } from '../comp/effects';
 import { insp } from './insp';
 import { store } from './store';
 
-export const newEffect = (type: string, params: Record<string, Prim> = {}): Effect => ({ id: uid('fx'), type, enabled: true, params });
+export const newEffect = (type: string, params: Record<string, Prim> = {}): Effect => ({ id: uid('fx'), type, enabled: true, params: type === 'track' ? { mode: 'pin', tScale: true, tRot: true, ...params } : params });
 
-/** a composition has no pixels of its own to key or blur: only the colour effects work on it */
-export const worksOn = (l: Pick<Layer, 'kind'>, def: Pick<EffectDef, 'kind'>) => l.kind !== 'comp' || def.kind === 'color';
+/** a composition has no pixels of its own to key or blur until it is precomposed: before that only colour effects and tracks work on it */
+export const worksOn = (l: Pick<Layer, 'kind' | 'params'>, def: Pick<EffectDef, 'kind'>) => l.kind !== 'comp' || isPrecomposed(l) || def.kind === 'color' || def.kind === 'track';
 const kindOf = (type: string) => EFFECTS.find((d) => d.type === type) ?? ({ kind: 'shader' } as const);
 
 /** run `fn` on each of these clips of the open composition, with their effect list ready to change */
@@ -44,6 +44,18 @@ export function applyLook(ids: string[], name: string) {
       const values = Object.fromEntries(Object.entries(look).filter(([k]) => keys.has(k)));
       const e = list.find((x) => x?.type === type);
       if (e) { e.params = values; e.enabled = true; }
+      else if (Object.keys(values).length) list.push(newEffect(type, values) as Draft<Effect>);
+    }
+  });
+  reveal();
+}
+
+/** give these clips a matched grade: their Channels and Color effects take these settings (added where missing; their other settings are reset) */
+export function setGrade(ids: string[], grade: { channels: Record<string, number>; color: Record<string, number> }) {
+  editClips(ids, (list) => {
+    for (const [type, values] of [['channels', grade.channels], ['color', grade.color]] as const) {
+      const e = list.find((x) => x?.type === type);
+      if (e) { e.params = { ...values }; e.enabled = true; }
       else if (Object.keys(values).length) list.push(newEffect(type, values) as Draft<Effect>);
     }
   });

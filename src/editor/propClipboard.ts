@@ -33,7 +33,7 @@ type CopiedProp = { key: string; value: ParamValue } & (
 export type PanelClip = { kind: 'effects'; effects: CopiedEffect[] } | { kind: 'props'; props: CopiedProp[] };
 
 const TIMING = ['start', 'end', 'fadeIn', 'fadeOut', 'blend', 'clipBelow', 'enabled'] as const;
-const MASK_OWN = ['$mode', '$invert', '$feather', '$gen'];
+const MASK_OWN = ['$mode', '$invert', '$feather', '$gen', '$opacity', '$space'];
 
 /** a value with its keyframes moved by dt */
 function shifted(v: ParamValue, dt: number): ParamValue {
@@ -79,7 +79,7 @@ function readRow(l: Layer, id: string): CopiedProp | null {
   if (/^m\d+$/.test(head)) {
     const index = Number(head.slice(1)), m = l.masks[index];
     if (!m) return null;
-    if (MASK_OWN.includes(rest)) return { of: 'mask', index, key: rest, value: m[rest.slice(1) as 'mode' | 'invert' | 'feather' | 'gen'] };
+    if (MASK_OWN.includes(rest)) return { of: 'mask', index, key: rest, value: rest === '$opacity' ? m.opacity ?? 1 : rest === '$space' ? m.space ?? 'clip' : m[rest.slice(1) as 'mode' | 'invert' | 'feather' | 'gen'] };
     const value = of(m.params, rest, getGen(m.gen)?.params.find((d) => d.key === rest));
     return value === undefined ? null : { of: 'mask', index, key: rest, value };
   }
@@ -261,6 +261,8 @@ function setProps(l: Draft<Layer>, props: CopiedProp[], srcLen: number | null, f
       if (p.key === '$mode' && (v === 'alpha' || v === 'luminance')) m.mode = v;
       else if (p.key === '$invert' && typeof v === 'boolean') m.invert = v;
       else if (p.key === '$feather' && isNum(v)) m.feather = Math.max(0, v);
+      else if (p.key === '$space' && (v === 'clip' || v === 'canvas')) m.space = v;
+      else if (p.key === '$opacity' && isNum(v)) m.opacity = Math.max(0, Math.min(1, v));
       else if (p.key === '$gen' && typeof v === 'string' && getGen(v)) { if (m.gen !== v) { m.gen = v; m.params = defaults(getGen(v)!.params) as any; } }
       else {
         const def = getGen(m.gen)?.params.find((d) => d.key === p.key);

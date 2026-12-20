@@ -3,8 +3,8 @@
 // Other jobs (flow interpolation, picture analysis, renders, media scans): progress, ETA, log tail, Cancel.
 // "History" lists everything that ever ran (plan/gen/HistoryDialog.tsx).
 import * as L from 'lucide-react';
-import React, { useRef, useState } from 'react';
-import { fmtCost, costShown, isGenActive, isUnread, type GenRow } from '../core/gen';
+import React, { useEffect, useRef, useState } from 'react';
+import { clockProgress, costShown, fmtCost, isGenActive, isUnread, type GenRow } from '../core/gen';
 import { cancelJob, dismissGen, dismissJob, jobActive, otherJobs, type JobView } from './jobs';
 import { showHistory } from './plan/gen/Dialogs';
 import { goToGen } from './plan/gen/goto';
@@ -24,7 +24,10 @@ const Gen: React.FC<{ g: GenRow; close: () => void }> = ({ g, close }) => {
   const active = isGenActive(g);
   const unread = isUnread(g);
   const pct = g.progress === undefined ? null : Math.min(100, Math.round(g.progress * 100));
+  const [, tick] = useState(0);
+  useEffect(() => { if (!active || !g.expect) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [active, g.expect]);
   const took = (g.endedAt ?? Date.now()) - g.at;
+  const clock = active && g.expect ? clockProgress(g.expect, took) : null;
   const price = fmtCost(costShown(g));
   const go = () => { close(); goToGen(g.id); };
   return (
@@ -38,8 +41,9 @@ const Gen: React.FC<{ g: GenRow; close: () => void }> = ({ g, close }) => {
         </div>
         <div className="job-st dim"><span className="job-kind">{g.what}</span> · {g.model}{price ? ` · ${price}` : ''}</div>
         {active ? <div className={`mp-scan-bar ${pct === null ? 'unknown' : ''}`}><span style={{ width: pct === null ? undefined : `${pct}%` }} /></div> : null}
+        {clock ? <div className="mp-scan-bar clock" title={`by the clock: ${g.expect!.n} earlier ${g.model} video${g.expect!.n === 1 ? '' : 's'} like this took about ${fmtMs(g.expect!.ms)}`}><span style={{ width: `${Math.round(clock.fraction * 100)}%` }} /></div> : null}
         <div className="job-st">
-          {active ? <span>{g.stage}{pct === null ? '' : ` · ${pct}%`}{g.progressDetail ? ` · ${g.progressDetail}` : ''} <span className="dim">· {fmtMs(took)}</span></span> : null}
+          {active ? <span>{g.stage}{pct === null ? '' : ` · ${pct}%`}{g.progressDetail ? ` · ${g.progressDetail}` : ''} <span className="dim">· {fmtMs(took)}</span>{clock ? <span className="dim"> · {clock.leftMs === null ? 'taking longer than usual' : `~${fmtMs(clock.leftMs)} left`}</span> : null}</span> : null}
           {g.status === 'done' ? <span className="ok">{g.questions ? 'asks a question' : 'ready'} <span className="dim">· {fmtMs(took)}</span></span> : null}
           {g.status === 'cancelled' ? <span className="dim">stopped</span> : null}
           {g.status === 'error' ? <span className="warn job-err" title={g.error}>{g.error ?? 'failed'}</span> : null}

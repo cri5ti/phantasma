@@ -3,7 +3,8 @@
 // the (heavy) Player never re-renders while you zoom; React only hears whether we're zoomed (for the 100% button).
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const MAX = 8;
+export const ZOOM_MAX = 8;
+const MAX = ZOOM_MAX;
 // don't start a pan from things you click
 const INTERACTIVE = 'button, input, select, textarea, a, .peek';
 
@@ -30,14 +31,14 @@ export function useZoomPan(min = 1) {
     setZoomState((prev) => (Math.abs(prev - s.z) > 0.005 || (s.z === 1) !== (prev === 1) ? s.z : prev));
   }, []);
 
-  /** zoom to z keeping the point (clientX, clientY) fixed under the cursor */
-  const zoomAt = useCallback((z: number, cx: number, cy: number) => {
+  /** zoom to z keeping the point (clientX, clientY) fixed under the cursor; `free`: below the usual minimum too (1:1) */
+  const zoomAt = useCallback((z: number, cx: number, cy: number, free = false) => {
     const v = viewRef.current;
     if (!v) return;
     const r = v.getBoundingClientRect();
     const s = st.current;
     // (a view already zoomed out further than allowed now stays so until it is zoomed in or reset)
-    const nz = Math.min(MAX, Math.max(Math.min(minRef.current, st.current.z), z));
+    const nz = Math.min(MAX, Math.max(free ? 0.05 : Math.min(minRef.current, st.current.z), z));
     const px = cx - r.left, py = cy - r.top;
     s.x = px - ((px - s.x) * nz) / s.z;
     s.y = py - ((py - s.y) * nz) / s.z;
@@ -90,8 +91,8 @@ export function useZoomPan(min = 1) {
     let drag: { id: number; x: number; y: number } | null = null;
     const onDown = (e: PointerEvent) => {
       if (st.current.z <= 1 || (e.button !== 0 && e.button !== 1)) return;
-      // (a transform handle takes the left button; the middle one still pans over it)
-      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit` : INTERACTIVE)) return;
+      // (a transform handle or a mask point takes the left button; the middle one still pans over it)
+      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit, .mask-overlay` : INTERACTIVE)) return;
       e.preventDefault();
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
       v.setPointerCapture(e.pointerId);
@@ -132,11 +133,19 @@ export function useZoomPan(min = 1) {
     };
   }, [apply, zoomAt]);
 
-  /** zoom by a factor about the middle of the viewport (the View menu) */
-  const zoomBy = useCallback((f: number) => {
+  /** zoom to z about the middle of the viewport (the View menu) */
+  const zoomTo = useCallback((z: number, free = false) => {
     const r = viewRef.current?.getBoundingClientRect();
-    if (r) zoomAt(st.current.z * f, r.left + r.width / 2, r.top + r.height / 2);
+    if (r) zoomAt(z, r.left + r.width / 2, r.top + r.height / 2, free);
   }, [zoomAt]);
 
-  return { viewRef, zoomRef, zoom, reset, zoomBy };
+  /** the zoom at which a w×h picture, fitted into the viewport, shows one picture pixel per screen pixel */
+  const actualSize = useCallback((w: number, h: number) => {
+    const v = viewRef.current;
+    if (!v || !w || !h) return 1;
+    const fit = Math.min(v.clientWidth / w, v.clientHeight / h);
+    return 1 / (fit * (window.devicePixelRatio || 1));
+  }, []);
+
+  return { viewRef, zoomRef, zoom, reset, zoomTo, actualSize };
 }

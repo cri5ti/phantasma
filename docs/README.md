@@ -18,7 +18,7 @@ are in [design/](../design/).
 
 ## Stages
 
-- [Plan](plan.md): boards of cards, frames, pages, blocking timeline
+- [Plan](plan.md): boards of cards, frames, pages, a timeline of sections
   - [Generation](generate.md): text, picture and video generation from cards
   - [Skills](skills.md): reusable prompt-writing instructions
 - [Lyrics](lyrics.md): sheet, bar timeline, analysis, word timing, AI chat, export
@@ -32,7 +32,7 @@ are in [design/](../design/).
   - [Generators](generators.md): visualizers, particles, text, lyrics, trails, fills
   - [Morphing](morphing.md): point meshes, layers, mattes, flow
   - [Time remapping](time-remap.md): speed, holds, reverse, optical flow
-  - [Compositions](compositions.md): nesting, FCPXML import
+  - [Compositions](compositions.md): nesting, FCPXML import / export
   - [Camera, 3D and character layers](camera-and-3d.md): camera, transform handles, 3D cards, rigs, mesh deform
 - [Render](render.md): quality presets, ranges, output
 - [History](history.md): actions and snapshots

@@ -1,7 +1,7 @@
 // Tiny external store: project document with undo/redo + UI state.
 import type { KeyView } from '../comp/chromaKey';
 import { produce, type Draft } from 'immer';
-import { useRef, useSyncExternalStore } from 'react';
+import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
 import { Tempo } from '../core/tempo';
 import { alignProject, frameCount } from '../core/frames';
@@ -23,9 +23,13 @@ const RULES: ((before: Project, after: Project) => Project)[] = [(before, after)
 export interface Selection {
   layerId?: string;
   maskId?: string;
+  /** a polygon of the selected path mask */
+  shapeId?: string;
   section?: number;
   /** lyrics lane: a line, or one word of it */
   lyric?: { line: string; word?: number };
+  /** every selected lyric line when several are (Ctrl/Shift+click) — `lyric` stays the primary one */
+  lyricLines?: string[];
   /** extra selected layers (Ctrl/Shift+click) — layerId stays the primary one */
   layerIds?: string[];
   groupId?: string;
@@ -81,6 +85,8 @@ export interface UIState {
   peek: StockRef | null;
   /** a clip of the open composition shown alone on the player, the others faded on the timeline */
   isolate: string | null;
+  /** "Match shot" waiting for a click on the reference clip: the clips (ids) it will grade; `cut`: from the frames where the two clips meet */
+  matchPick: { ids: string[]; cut: boolean } | null;
   /** timeline shows only this group's layers (playback unchanged) */
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail */
@@ -105,10 +111,20 @@ export interface UIState {
   sideOff: boolean;
   /** timeline edit mode: normal (clips move alone) or ripple (later clips on every track follow moves, trims, deletes) */
   editMode: 'normal' | 'ripple';
-  /** preview cache (previewCache.ts): on, how many seconds from the playhead (0 = the A/B range), what the background render is doing */
+  /** preview cache (previewCache.ts): background fill on, how many seconds from the playhead (0 = the A/B range), what the fill is doing */
   pcache: boolean;
   pcacheSecs: number;
   pcacheStatus: { phase: string; done: number; total: number; error: string } | null;
+  /** frame cache sizes (GB): memory (this tab) and disk (each project's _phantasma/fcache) */
+  pcacheMemGB: number;
+  pcacheDiskGB: number;
+  /** how playback keeps up: skip frames that aren't ready in time, or wait while the next `bufferSecs` are made */
+  playMode: 'drop' | 'buffer';
+  bufferSecs: number;
+  /** buffer mode: the next frames being made before playing on */
+  buffering: { done: number; total: number } | null;
+  /** why the preview's last frame couldn't be drawn (missing footage, an undecodable file), or null */
+  previewProblem: string | null;
   /** background jobs (server/jobs.ts) — see jobs.ts */
   jobs: import('./jobs').JobView[];
   /** the generations in the Jobs panel: running, and ended but not dismissed — see jobs.ts */
@@ -119,8 +135,16 @@ export interface UIState {
   xform: boolean;
   /** mesh deform overlay on the player: off, editing the mesh points, or keying the deform */
   meshEdit: 'off' | 'mesh' | 'animate';
+  /** path mask editing on the player: points of the selected mask's polygons */
+  maskEdit: boolean;
+  /** the polygon being drawn point by point (its id) */
+  maskDraw: string | null;
   /** green screen key on the player: picking the screen colour on a clip's raw footage, or looking at its matte */
   keyView: KeyView | null;
+  /** motion track on the player (editor/TrackOverlay.tsx): drawing the shape on the source clip, or correcting the track where it drifts */
+  trackEdit: { layer: string; fx: string; mode: 'draw' | 'fix' } | null;
+  /** show the motion track's outline on the player while no track editing is open (remembered between sessions) */
+  trackShow: boolean;
   /** the "add effect" dropdown: where it hangs and the clips it adds to */
   fxMenu: { anchor: { left: number; right: number; top: number; bottom: number }; ids: string[]; opener?: Element } | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
@@ -134,6 +158,11 @@ export interface EditOpts { merge?: string; label?: string; /** file it under th
 /** an action of the log and the project as it was right after it */
 interface Step { e: ActionEntry; state: Project; /** its label was given, not derived (kept when later edits coalesce into it) */ named?: boolean }
 const MAX_STEPS = 300;
+
+/** a number kept in localStorage (the view panel's settings) */
+const numPref = (key: string, def: number) => {
+  try { const v = Number(localStorage.getItem(key)); return localStorage.getItem(key) !== null && Number.isFinite(v) && v > 0 ? v : def; } catch { return def; }
+};
 
 class Store {
   state: UIState;
@@ -181,11 +210,16 @@ class Store {
       hoverRef: null,
       peek: null,
       isolate: null,
+      matchPick: null,
       focusGroup: null,
       footMenu: null,
       xform: (() => { try { return localStorage.getItem('mv.xform') === '1'; } catch { return false; } })(),
       meshEdit: 'off',
+      maskEdit: false,
+      maskDraw: null,
       keyView: null,
+      trackEdit: null,
+      trackShow: (() => { try { return localStorage.getItem('mv.track.show') !== '0'; } catch { return true; } })(),
       fxMenu: null,
       meshRadius: 120,
       dope: [],
@@ -202,6 +236,12 @@ class Store {
       pcache: (() => { try { return localStorage.getItem('mv.pcache') === '1'; } catch { return false; } })(),
       pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs') ?? 10); } catch { return 10; } })(),
       pcacheStatus: null,
+      pcacheMemGB: numPref('mv.pcache.mem', 2),
+      pcacheDiskGB: numPref('mv.pcache.disk', 4),
+      playMode: (() => { try { return localStorage.getItem('mv.play.mode') === 'buffer' ? 'buffer' : 'drop'; } catch { return 'drop'; } })(),
+      bufferSecs: numPref('mv.play.buffer', 3),
+      buffering: null,
+      previewProblem: null,
       editMode: (() => { try { return localStorage.getItem('mv.tl.editMode') === 'ripple' ? 'ripple' : 'normal'; } catch { return 'normal'; } })(),
       sideOff: (() => { try { return localStorage.getItem('mv.side.off') === '1'; } catch { return false; } })(),
     };
@@ -365,7 +405,7 @@ class Store {
     clearTimeout(this.saveTimer);
     this.set({ saveState: 'saving' });
     try {
-      const r = await fetch('/api/project', { method: 'PUT', body: JSON.stringify(this.state.project, null, 1) });
+      const r = await fetch('api/project', { method: 'PUT', body: JSON.stringify(this.state.project, null, 1) });
       if (!r.ok) throw new Error(await r.text());
       if (this.state.saveState === 'saving') this.set({ saveState: 'saved' });
     } catch (e) {
@@ -391,6 +431,12 @@ function shallowEqual(a: unknown, b: unknown): boolean {
   return ka.length === kb.length && ka.every((k) => Object.is((a as any)[k], (b as any)[k]));
 }
 
+/** Parts of the page that are under another screen (the editor's panels while the Plan, Lyrics, DAW… stage is open) are
+ *  frozen: they keep what they last showed and do not follow the store, so a card dragged on a board does not redraw the
+ *  inspector and timeline nobody can see. They catch up in one render when the screen is gone. */
+export const Frozen = createContext(false);
+const idle = () => () => {};
+
 /**
  * Subscribe to a slice of the UI state. A selector that builds a fresh value each call (`?? []`, `.filter`, `{…}`)
  * would make useSyncExternalStore re-render forever; results that are shallow-equal to the last one keep the old
@@ -398,7 +444,9 @@ function shallowEqual(a: unknown, b: unknown): boolean {
  */
 export function useStore<T>(sel: (s: UIState) => T): T {
   const last = useRef<{ v: T } | null>(null);
-  return useSyncExternalStore(store.subscribe, () => {
+  const frozen = useContext(Frozen);
+  return useSyncExternalStore(frozen ? idle : store.subscribe, () => {
+    if (frozen && last.current) return last.current.v;
     const v = sel(store.state);
     if (last.current && shallowEqual(last.current.v, v)) return last.current.v;
     last.current = { v };
