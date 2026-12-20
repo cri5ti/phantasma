@@ -39,5 +39,5 @@ export default defineConfig({
   plugins: [react(), phantasma()],
   // every network adapter (LAN, Tailscale…): there is no login, so only on networks you trust
   server: { host: true, port: Number(process.env.MV_PORT ?? 5170), strictPort: false },
-  optimizeDeps: { include: ['react', 'react-dom', 'remotion', '@remotion/player', 'immer'] },
+  optimizeDeps: { include: ['react', 'react-dom', 'immer', 'mediabunny'] },
 });

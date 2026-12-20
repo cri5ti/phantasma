@@ -30,7 +30,8 @@ next to the phantasma folder, and each project's editor is at `http://localhost:
 every project; switch between them from the project name in the editor's top bar.
 
 > [!NOTE]
-> On Windows, use PowerShell. Remotion's compositor can fail to start from Git Bash.
+> Previews and exports are drawn by the browser (WebGL and WebCodecs): use a recent Chrome, Edge or another Chromium-based
+> browser. `npm run render` uses Google Chrome (or the browser `MV_CHROME` points to).
 
 ## Project folders
 
@@ -97,8 +98,8 @@ All paths are project folders.
 ```sh
 npm start                                        # phantasma, http://localhost:5170 (-- ../videos selects another root, --port 5180 another port)
 npm run render  -- ../my-video                   # final render: original footage, full resolution
-npm run render  -- ../my-video --draft           # proxies and half-resolution generators
-npm run render  -- ../my-video --from 60 --to 75 # range in seconds
+npm run render  -- ../my-video --preset draft    # proxies and half-resolution generators (--preset preview: half size)
+npm run render  -- ../my-video --from 60 --to 75 # range in seconds (--codec hevc, --mbps 30, --out name.mp4)
 npm run still   -- ../my-video --at 62.5         # single frame
 npm run media   -- ../my-video                   # rescan the media folders (--force rebuilds proxies)
 npm run analyze -- ../my-video                   # repeat the audio analysis

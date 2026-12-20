@@ -1,0 +1,218 @@
+// Exporting a video: every frame drawn by the same engine the editor previews with (engine.ts, its own instance, at the
+// export's quality), handed to the encode worker (video/encode.worker.ts: WebCodecs + MP4 with the song as AAC), the
+// file streamed into the project's out/ folder as it grows. A still is one frame as a PNG.
+import { feedsVideo, songFile } from '../core/daw';
+import { auditionOf, containerOf } from '../core/timeline';
+import type { MediaItem, Project } from '../core/types';
+import { Engine, RenderError } from './engine';
+import type { EncodeReq, EncodeRes } from './video/encode.worker';
+
+export type ExportPreset = 'preview' | 'draft' | 'final';
+
+export interface ExportOpts {
+  project: Project;
+  media: MediaItem[];
+  /** a composition on its own instead of the main one */
+  comp?: string | null;
+  preset?: ExportPreset;
+  /** range, seconds (default: all of it) */
+  from?: number;
+  to?: number;
+  /** video bitrate, Mbit/s (default: by preset and size) */
+  mbps?: number;
+  codec?: 'avc' | 'hevc';
+  /** the DAW mix's version when it is the song */
+  mixVersion?: string | null;
+  /** file name in out/ (default: <project>[-preset]-<date>.mp4) */
+  name?: string;
+  /** a still: this second as a PNG instead of a video */
+  still?: number;
+  signal?: AbortSignal;
+}
+
+export interface ExportProgress {
+  phase: 'loading' | 'rendering' | 'finishing' | 'done' | 'failed' | 'cancelled';
+  done: number;
+  total: number;
+  /** frames per second so far */
+  fps: number;
+  /** seconds left (estimated) */
+  eta: number | null;
+  startedAt: number;
+  finishedAt?: number;
+  /** the written file (project-relative) */
+  out?: string;
+  error?: string;
+  /** what the export does: size, preset… */
+  summary?: string;
+}
+
+/** what each preset draws: output scale, generator / mask canvases, footage */
+export const PRESETS: Record<ExportPreset, { scale: number; genScale: number; maskScale: number; proxies: boolean; bpp: number; name: string; desc: string }> = {
+  preview: { scale: 0.5, genScale: 0.25, maskScale: 0.25, proxies: true, bpp: 0.12, name: 'Preview', desc: 'half-size output, quarter-res generators, proxies — to check timing and look fast' },
+  draft: { scale: 1, genScale: 0.5, maskScale: 0.35, proxies: true, bpp: 0.2, name: 'Draft', desc: 'full-size output, half-res generators, proxies' },
+  final: { scale: 1, genScale: 1, maskScale: 0.5, proxies: false, bpp: 0.35, name: 'Final', desc: 'full quality: original footage, full-res generators and masks' },
+};
+
+const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
+async function openFile(name: string): Promise<{ id: string; path: string }> {
+  const r = await fetch('api/export/open', { method: 'POST', body: JSON.stringify({ name }) });
+  if (!r.ok) throw new Error(`can't create out/${name}: ${await r.text()}`);
+  return r.json();
+}
+const closeFile = (id: string) => fetch('api/export/close', { method: 'POST', body: JSON.stringify({ id }) }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`finishing the file failed: HTTP ${r.status}`))));
+const abortFile = (id: string) => fetch('api/export/abort', { method: 'POST', body: JSON.stringify({ id }) }).catch(() => undefined);
+
+/** the song (or the DAW mix) decoded, for the range being exported */
+async function songAudio(p: Project, mixVersion: string | null | undefined): Promise<AudioBuffer | null> {
+  const dawMix = feedsVideo(p);
+  if (dawMix && mixVersion === null) return null;
+  const file = songFile(p);
+  if (!file) return null;
+  const url = file.split('/').map(encodeURIComponent).join('/') + (dawMix && mixVersion ? `?v=${mixVersion}` : '');
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`can't read the song ${file}: HTTP ${r.status}`);
+  const ctx = new OfflineAudioContext(2, 1, 48000);
+  return ctx.decodeAudioData(await r.arrayBuffer());
+}
+
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+const baseName = (p: Project) => (p.name || 'mv').replace(/[^\w-]+/g, '_');
+
+export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress) => void = () => {}): Promise<ExportProgress> {
+  const preset = PRESETS[o.preset ?? 'final'];
+  const p = o.project;
+  const fps = p.fps;
+  const c = containerOf(p, o.comp ?? null);
+  const total = Math.max(1, Math.ceil(c.duration * fps));
+  const prog: ExportProgress = { phase: 'loading', done: 0, total: 0, fps: 0, eta: null, startedAt: Date.now() };
+  const tell = () => onProgress({ ...prog });
+  const engine = new Engine();
+  let fileId: string | null = null;
+  let worker: Worker | null = null;
+  try {
+    engine.setScene({
+      project: p, media: o.media, comp: o.comp, strict: true, scale: preset.scale, genScale: preset.genScale, maskScale: preset.maskScale,
+      useProxies: preset.proxies, mixVersion: o.mixVersion,
+    });
+    tell();
+    // ---- a still ----
+    if (o.still !== undefined) {
+      const f = Math.max(0, Math.min(total - 1, Math.round(o.still * fps)));
+      prog.total = 1;
+      prog.phase = 'rendering';
+      tell();
+      await engine.render(f);
+      const blob = await (engine.canvas as OffscreenCanvas).convertToBlob({ type: 'image/png' });
+      const file = await openFile(o.name ?? `${baseName(p)}-still-${f}.png`);
+      fileId = file.id;
+      const w = await fetch(`api/export/write?id=${encodeURIComponent(file.id)}&pos=0`, { method: 'PUT', body: blob });
+      if (!w.ok) throw new Error(`writing the still failed: HTTP ${w.status}`);
+      await closeFile(file.id);
+      fileId = null;
+      Object.assign(prog, { phase: 'done', done: 1, out: file.path, finishedAt: Date.now() });
+      tell();
+      return prog;
+    }
+    // ---- a video ----
+    const a = o.from !== undefined ? Math.max(0, Math.round(o.from * fps)) : 0;
+    const b = o.to !== undefined ? Math.min(total - 1, Math.round(o.to * fps) - 1) : total - 1;
+    if (!(b >= a)) throw new Error(`nothing to render: frames ${a}–${b}`);
+    const n = b - a + 1;
+    prog.total = n;
+    const width = even(p.width * preset.scale), height = even(p.height * preset.scale);
+    const bitrate = Math.round((o.mbps && o.mbps > 0 ? o.mbps * 1e6 : width * height * fps * preset.bpp));
+    const codec = o.codec ?? 'avc';
+    const song = await songAudio(p, o.mixVersion).catch((e) => { throw new RenderError(String(e?.message ?? e)); });
+    const suffix = o.preset && o.preset !== 'final' ? `-${o.preset}` : '';
+    const file = await openFile(o.name ?? `${baseName(p)}${suffix}-${stamp()}.mp4`);
+    fileId = file.id;
+    prog.summary = `${width}×${height} @ ${fps} · ${preset.name.toLowerCase()} · ${codec === 'hevc' ? 'HEVC' : 'H.264'} ${(bitrate / 1e6).toFixed(1)} Mbit/s${song ? ' · AAC' : ' · no audio'}`;
+
+    worker = new Worker(new URL('./video/encode.worker.ts', import.meta.url), { type: 'module', name: 'encode' });
+    const w = worker;
+    let acked = -1;
+    let wake: (() => void) | null = null;
+    let failure: string | null = null;
+    let finished: ((bytes: number) => void) | null = null;
+    let started: (() => void) | null = null;
+    w.onmessage = (e: MessageEvent<EncodeRes>) => {
+      const m = e.data;
+      if (m.type === 'ack') acked = m.i;
+      else if (m.type === 'started') started?.();
+      else if (m.type === 'done') finished?.(m.bytes);
+      else if (m.type === 'error') failure = m.error;
+      wake?.();
+    };
+    const send = (m: EncodeReq, tr: Transferable[] = []) => w.postMessage(m, tr);
+    const writeUrl = new URL(`api/export/write?id=${encodeURIComponent(file.id)}`, location.href).href;
+    await new Promise<void>((res, rej) => {
+      started = res;
+      const t = setInterval(() => { if (failure) { clearInterval(t); rej(new Error(failure)); } }, 100);
+      send({ type: 'start', width, height, fps, codec, bitrate, audio: song ? { sampleRate: song.sampleRate, channels: Math.min(2, song.numberOfChannels), bitrate: 320_000 } : null, write: writeUrl });
+    });
+    // the song for the range (a composition on its own plays it from its audition point)
+    if (song) {
+      const off = o.comp ? auditionOf(p, o.comp) : 0;
+      const sr = song.sampleRate, ch = Math.min(2, song.numberOfChannels);
+      const s0 = Math.round((a / fps + off) * sr), s1 = Math.round(((b + 1) / fps + off) * sr);
+      for (let s = s0; s < s1; s += sr) {
+        const len = Math.min(sr, s1 - s);
+        const planes = Array.from({ length: ch }, (_, k) => {
+          const out = new Float32Array(len);
+          const src = song.getChannelData(k);
+          const from = Math.max(0, s), to = Math.min(src.length, s + len);
+          if (to > from) out.set(src.subarray(from, to), from - s);
+          return out;
+        });
+        send({ type: 'audio', planes, sampleRate: sr, timestamp: (s - s0) / sr }, planes.map((x) => x.buffer));
+      }
+    }
+    prog.phase = 'rendering';
+    tell();
+    const t0 = performance.now();
+    let lastTell = 0;
+    for (let f = a; f <= b; f++) {
+      if (o.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+      if (failure) throw new Error(failure);
+      // decoding runs ahead of drawing
+      for (let k = 1; k <= 3 && f + k <= b; k++) engine.prefetch(f + k);
+      const i = f - a;
+      const frame = await engine.render(f, (c) => new VideoFrame(c as OffscreenCanvas, { timestamp: Math.round((i / fps) * 1e6), duration: Math.round(1e6 / fps) }));
+      send({ type: 'frame', frame, i }, [frame]);
+      // no more than a few frames waiting on the encoder
+      while (i - acked > 6 && !failure) await new Promise<void>((r) => { wake = r; setTimeout(r, 200); });
+      prog.done = i + 1;
+      const now = performance.now();
+      if (now - lastTell > 250 || f === b) {
+        lastTell = now;
+        prog.fps = prog.done / ((now - t0) / 1000);
+        prog.eta = prog.fps > 0 ? (n - prog.done) / prog.fps : null;
+        tell();
+      }
+    }
+    prog.phase = 'finishing';
+    tell();
+    await new Promise<void>((res, rej) => {
+      finished = () => res();
+      const t = setInterval(() => { if (failure) { clearInterval(t); rej(new Error(failure)); } }, 100);
+      send({ type: 'finish' });
+    });
+    await closeFile(file.id);
+    fileId = null;
+    Object.assign(prog, { phase: 'done', out: file.path, finishedAt: Date.now(), eta: 0 });
+    tell();
+    return prog;
+  } catch (e) {
+    const cancelled = (e as Error)?.name === 'AbortError' || o.signal?.aborted;
+    worker?.postMessage({ type: 'abort' } satisfies EncodeReq);
+    if (fileId) await abortFile(fileId);
+    Object.assign(prog, { phase: cancelled ? 'cancelled' : 'failed', error: cancelled ? undefined : String((e as Error)?.message ?? e), finishedAt: Date.now() });
+    tell();
+    return prog;
+  } finally {
+    setTimeout(() => worker?.terminate(), 1000);
+    engine.dispose();
+  }
+}

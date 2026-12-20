@@ -1,7 +1,6 @@
 // Timeline: ruler / tempo / audio, lyrics lane, group rows, and the open composition's tracks.
 // A track row holds any number of clips; drag clips across tracks, drop media from the Media panel onto a track, or
 // onto the edge between two tracks (or the empty strip below them) to make a new track there.
-import { useZoomTarget } from './viewZoom';
 import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { allKeyTimes, EASINGS, isAnimated, shiftKeys } from '../core/params';
@@ -322,12 +321,6 @@ export const Timeline: React.FC = () => {
     setWidth(el.clientWidth);
     return () => ro.disconnect();
   }, []);
-  useZoomTarget(timelineOn, {
-    label: 'timeline',
-    zoomIn: () => zoomBy(1.5),
-    zoomOut: () => zoomBy(1 / 1.5),
-    fit: () => store.set({ zoom: Math.max(1, (width - 20) / dur), scroll: 0 }),
-  });
 
   const X = (t: number) => (t - scroll) * zoom;
   const T = (x: number) => x / zoom + scroll;

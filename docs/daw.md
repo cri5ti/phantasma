@@ -58,7 +58,7 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 
 ## Mix to video
 
-- **mix → video** makes the Edit stage, audio-reactive layers, the preview cache and the render use the DAW mix instead of
+- **mix → video** makes the Edit stage, audio-reactive layers, the frame cache and the render use the DAW mix instead of
   the song file. It is on by default when a project has no song file.
 - About a second after leaving the stage, the editor renders the mix offline to `_phantasma/daw/mix.wav` and analyses it.
   A project without a song file takes its duration and tempo map from the mix.

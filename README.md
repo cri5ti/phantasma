@@ -108,7 +108,7 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 
 ## Render
 
-![The Render stage: quality presets, range, threads and the output list](docs/screenshots/render.webp)
+![The Render stage: quality presets, range and the output list](docs/screenshots/render.webp)
 
 - Preview, Draft and Final quality.
 - Whole song, the A to B range, a custom range or from the playhead.
@@ -153,8 +153,8 @@ optional ([Getting started](docs/getting-started.md)).
 
 ## Licence and credits
 
-phantasma is built with React, Vite and [Remotion](https://www.remotion.dev/), which has
-[its own licence](https://www.remotion.dev/license). The code is released under the [MIT licence](LICENSE).
+phantasma is built with React, Vite and [Mediabunny](https://mediabunny.dev/) (MP4 reading and writing for the WebCodecs
+renderer). The code is released under the [MIT licence](LICENSE).
 
 Some optional models (depth estimation, face parsing, image generation) are limited to non-commercial or research use.
 Their terms apply to commercial work. Stock footage remains under its provider's licence, and attribution is recorded in

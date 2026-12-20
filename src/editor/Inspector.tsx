@@ -7,7 +7,7 @@ import { isRemapped, remapSlowest, setRemap, timeDef } from '../core/remap';
 import { defaults, type ParamDef } from '../core/params';
 import { isPathMask, newMask, newPathMask } from '../core/project';
 import { addTag, removeTag, setTag, TAG_MAX, taggable, tagsOf } from '../core/tags';
-import { BLEND_MODES, type Comp, type Easing, type Layer, type Mask, type MaskShape, type ParamValue, type Project } from '../core/types';
+import { BLEND_MODES, RESAMPLE_HINT, RESAMPLE_MODES, type Comp, type Easing, type Layer, type Mask, type MaskShape, type ParamValue, type Project, type Resample } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { allGenerators, getGen } from '../gen/registry';
 import { isShaderId } from '../gen/userShaders';
@@ -446,6 +446,8 @@ const ProjectPanel: React.FC = () => {
         <SelectProp id="out.size" label="Size" value={`${p.width}x${p.height}`} options={['1920x1080', '3840x2160', '1080x1920', '1080x1080', '1280x720'].map((s) => [s, s])}
           onChange={(v) => { const [w, h] = v.split('x').map(Number); ep((d) => { d.width = w; d.height = h; }); }} />
         <SelectProp id="out.fps" label="FPS" value={String(p.fps)} options={[24, 25, 30, 50, 60].map((f) => [String(f), String(f)])} onChange={(v) => ep((d) => { d.fps = Number(v); })} />
+        <SelectProp id="out.resample" label="Scaling" hint={RESAMPLE_HINT} value={p.resample ?? 'bicubic'} options={RESAMPLE_MODES}
+          onChange={(v) => ep((d) => { d.resample = v as Resample; })} />
         <NumProp id="out.duration" label="Duration" value={p.duration} step={1 / p.fps} min={0.1} onChange={(v) => ep((d) => { d.duration = v; }, 'dur')} />
         <PlainProp id="out.background" label="Background"><input type="color" value={p.background.slice(0, 7)} onChange={(e) => ep((d) => { d.background = e.target.value; }, 'bg')} /></PlainProp>
         <PlainProp id="out.audio" label="Audio"><span className="mono">{p.audio}</span></PlainProp>
@@ -619,6 +621,8 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
             {c.background ? <input type="color" value={c.background.slice(0, 7)} onChange={(e) => ec((d) => { d.background = e.target.value; }, `${id}.bg`)} /> : <span className="dim">transparent</span>}
           </span>
         </Prop>
+        <SelectProp id="c.resample" label="Scaling" hint={`${RESAMPLE_HINT} Unset: the project's.`} value={c.resample ?? ''} options={[['', `Project's (${RESAMPLE_MODES.find((m) => m[0] === (project.resample ?? 'bicubic'))?.[1] ?? ''})`], ...RESAMPLE_MODES]}
+          onChange={(v) => ec((d) => { if (v) d.resample = v as Resample; else delete d.resample; })} />
         <NumProp id="c.audition" label="Audition at" hint="song time this comp's 0 lines up with while you edit it on its own (audio, beat grid, audio-reactive params). Placed in a timeline, it follows the song wherever it plays."
           value={aud} step={0.01} min={0} onChange={(v) => ec((d) => { d.audition = Math.max(0, v); }, `${id}.aud`)}
           more={typeof c.audition === 'number' ? <button onClick={() => ec((d) => { delete d.audition; })} title="back to: where it's first used">auto</button> : <span className="dim">auto · first use</span>} />

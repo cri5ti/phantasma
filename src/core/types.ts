@@ -109,7 +109,7 @@ export interface Mask {
 /** an effect on a clip: applied to its picture in list order (comp/effects) */
 export interface Effect {
   id: string;
-  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'track' | 'shader:<project-relative path>' */
+  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'track' | 'shader:<project-relative path>' */
   type: string;
   enabled: boolean;
   params: ParamMap;
@@ -134,6 +134,14 @@ export interface Track {
  * composition as a `kind: 'comp'` layer. Same size / fps as the project. Audio and beat sources inside follow the song
  * at the place the comp plays (see core/timeline.ts).
  */
+/**
+ * How footage (and any picture) is enlarged when it covers more output pixels than it has: bilinear = the GPU's plain
+ * filter (softest) · bicubic = Catmull-Rom · lanczos = Lanczos-3 (sharpest). Unset: bicubic.
+ */
+export type Resample = 'bilinear' | 'bicubic' | 'lanczos';
+export const RESAMPLE_MODES: [Resample, string][] = [['bilinear', 'Bilinear (soft)'], ['bicubic', 'Bicubic'], ['lanczos', 'Lanczos (sharpest)']];
+export const RESAMPLE_HINT = 'how footage and pictures are enlarged when the canvas is bigger than they are (720p on a 4K canvas): bilinear is the GPU\'s plain filter and the softest; bicubic (Catmull-Rom) is cleaner and sharper; Lanczos-3 is the sharpest and the slowest. Ringing along edges is held back in both. Pictures shown smaller than they are are not affected. Add a Sharpen effect to a clip for more bite.';
+
 export interface Comp {
   id: string;
   name: string;
@@ -144,6 +152,8 @@ export interface Comp {
   groups?: Group[];
   /** fill behind the comp's clips; none = transparent */
   background?: string;
+  /** how its clips are enlarged; unset: the project's */
+  resample?: Resample;
   /** song time the comp's 0 lines up with while it's edited on its own (audio, beat grid); default: its first use */
   audition?: number;
   color?: string;
@@ -236,6 +246,8 @@ export interface Project {
   fps: number;
   duration: number;
   background: string;
+  /** how clips are enlarged in the main composition (and in compositions that set none) */
+  resample?: Resample;
   tempo: TempoSection[];
   markers: Marker[];
   /** timeline rows of the main composition, bottom → top (compositing order) */

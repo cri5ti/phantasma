@@ -4,7 +4,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { trackedCommon } from '../comp/effects/track';
 import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, layerMatrix, mediaRect, MEDIA_PARAMS } from '../comp/common';
-import { sourceFrame } from '../comp/useEffects';
+import { sourceFrame } from '../render/sourceFrames';
 import { evalParams } from '../core/params';
 import { editEffect } from './effectActions';
 import { containerOf } from '../core/timeline';

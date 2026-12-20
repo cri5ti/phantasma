@@ -4,6 +4,8 @@
 //   /api/projects…           the manager's endpoints: list, new, rename, delete, tags (+ /api/icons for the page)
 //   /p/<name>/               the editor for a project; opening it first runs what the project lacks (analysis, media
 //                            scan) and shows their progress meanwhile
+//   /p/<name>/render         the render page: the project drawn by the editor's renderer, without the editor
+//                            (headless renders: scripts/render.mjs)
 //   /p/<name>/api/…          that project's endpoints (server/projectApi.ts), run in its scope (server/context.ts)
 //   /p/<name>/<file>         the project's files (footage, audio, _phantasma/…), from disk, with ranges
 //   /p/<name>/_lib/shaders/… the library shaders (mvgen/shaders)
@@ -86,6 +88,7 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
   const { root, projects, vite } = o;
   const MANAGER = path.join(root, 'server', 'manager.html');
   const EDITOR_HTML = path.join(root, 'src', 'editor', 'index.html');
+  const RENDER_HTML = path.join(root, 'src', 'editor', 'render.html');
   const PREFIX = /^\/p\/([^/?#]+)(\/.*)?$/;
   const safeName = (seg: string) => { try { return decodeURIComponent(seg); } catch { return ''; } };
   const projectUrl = (name: string) => `/p/${encodeURIComponent(name)}/`;
@@ -129,6 +132,12 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
         if (st.state !== 'ready') return res.end(preparingPage(current));
         // the editor app: its modules load from / (vite); the page's address makes it this project's editor
         return res.end(await vite.transformIndexHtml('/index.html', fs.readFileSync(EDITOR_HTML, 'utf8'), req.originalUrl));
+      }
+      // the render page: the project drawn by the editor's engine, without the editor (scripts/render.mjs drives it)
+      if (rest === '/render' && (req.method === 'GET' || req.method === 'HEAD')) {
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.end(await vite.transformIndexHtml('/render.html', fs.readFileSync(RENDER_HTML, 'utf8'), req.originalUrl));
       }
       if (rest === '/__prepare') { const s = api.prepare(false); return send(res, 200, { state: s.state, error: s.error, log: s.log.slice(-40) }); }
       if (rest.startsWith('/api/')) {

@@ -17,7 +17,10 @@
 // @param walk       number 0    0 1    0.01 group=Character label="Walking" hint="footstep bob and weight shift"
 // @param stepRate   number 1.8  0.5 4  0.05 static group=Character label="Step rate" hint="steps per second"
 // @param beat       number 0    0 1    0.01 group=Character label="Beat kick" hint="a knock on every beat"
-// @param shutter    number 180  0 720  1    group=Lens label="Shutter angle" hint="motion blur: 180 = film look, 0 = off"
+// @param shutter    number 180  0 3600 1    group=Lens label="Shutter angle" hint="motion blur: how long the shutter is open, as part of a frame in degrees. 180 = film look, 360 = the whole frame, 0 = off; 720+ smears several frames of shake together"
+// @param blurAmt    number 1    0 10   0.05 group=Lens label="Blur amount" hint="multiplies how far the picture travels while the shutter is open, without changing the shake itself or its timing: 1 = as filmed, 4 = four times the streak. Past ~1 the picture may run out at the edges (see Edges)"
+// @param shift      number 0    -360 360 1 group=Lens label="Shutter shift" hint="when the shutter opens: 0 = centred on the frame, negative = the blur trails behind the frame's moment, positive = it leads (no effect with the shutter off)"
+// @param samples    int    64   4 256        static group=Lens label="Max samples" hint="most moments averaged across the shutter. Fewer are used where the shake is small; past this the blur turns to fine noise instead of a smooth streak. Long blurs need more (render time grows with it)"
 // @param rolling    number 0    0 60   0.5  group=Lens label="Rolling shutter" hint="sensor readout, ms: fast moves skew and wobble (phones ~15–30)"
 // @param autocrop   bool   true             group=Frame label="Auto crop" hint="zoom in just enough that no edge ever shows (follows Amount and the travel)"
 // @param crop       number 0    0 50   0.5  group=Frame label="Extra crop" hint="zoom in by %"
@@ -75,6 +78,33 @@ void pose(float time, out float c[6]){
   }
 }
 
+// the poses sampled across the shutter (NK of them, 6 channels each, the middle one the frame's own)
+float P[90], tmp[6];
+int NK = 1;
+
+// the pose at shutter position s (-1 = opens, 1 = closes): a parabola through 3 poses, a Catmull-Rom spline through more.
+// Blur amount stretches it about the middle one
+void posture(float s, out float c[6]){
+  int mid = NK / 2;
+  if (NK < 3) { for (int i = 0; i < 6; i++) c[i] = P[i]; return; }
+  float x = (0.5 * s + 0.5) * float(NK - 1);
+  int j = clamp(int(floor(x)), 0, NK - 2);
+  float f = x - float(j);
+  int j0 = max(j - 1, 0), j3 = min(j + 2, NK - 1);
+  for (int i = 0; i < 6; i++) {
+    float r;
+    if (NK == 3) {
+      float a = P[i], b = P[12 + i], m = P[6 + i];
+      r = m + 0.5 * s * (b - a) + 0.5 * s * s * (a + b - 2.0 * m);
+    } else {
+      float p0 = P[j0 * 6 + i], p1 = P[j * 6 + i], p2 = P[(j + 1) * 6 + i], p3 = P[j3 * 6 + i];
+      r = p1 + 0.5 * f * (p2 - p0 + f * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + f * (3.0 * (p1 - p2) + p3 - p0)));
+    }
+    float m = P[mid * 6 + i];
+    c[i] = m + u_blurAmt * (r - m);
+  }
+}
+
 void main(){
   vec2 size = uRes / uPx, half_ = 0.5 * size;                       // the picture, stage px
   float amt = max(u_amount, 0.0), focal = 0.6 * length(size);
@@ -90,20 +120,25 @@ void main(){
     zoom *= max(1.0, max(need.x, need.y) + sin(tilt) * (half_.x + half_.y) / focal);
   }
 
-  float rowTime = uTime + (0.5 - vUv.y) * u_rolling * 0.001;       // the top row is read first
   float open = u_shutter / 360.0 / max(uFps, 1.0);                  // seconds the shutter is open
+  float lead = open > 0.0 ? u_shift / 360.0 / max(uFps, 1.0) : 0.0; // seconds the shutter's middle is off the frame's moment
+  float rowTime = uTime + lead + (0.5 - vUv.y) * u_rolling * 0.001; // the top row is read first
 
-  // the pose as the shutter opens, halfway and as it closes; in between it is interpolated
-  float a[6], m[6], b[6];
-  pose(rowTime, m);
-  if (open > 0.0) { pose(rowTime - 0.5 * open, a); pose(rowTime + 0.5 * open, b); }
-  else { a = m; b = m; }
+  // the poses across the shutter: 3 when it is short, more as it spans more of the shake (about 4 per cycle of the fastest part)
+  float rate = u_speed * max(max(u_tremor > 0.0 ? 1.93 * u_tremorRate : 0.0, u_sway > 0.0 ? 2.17 * u_swayRate : 0.0),
+                             max(u_jolts > 0.0 || u_beat > 0.0 ? 5.0 : 0.0, u_walk > 0.0 ? 3.0 * u_stepRate : 0.0));
+  NK = open > 0.0 ? clamp(2 * int(ceil(open * rate * 2.0)) + 1, 3, 15) : 1;
+  for (int j = 0; j < 15; j++) {
+    if (j >= NK) break;
+    pose(rowTime + (float(j) / float(max(NK - 1, 1)) - 0.5) * open, tmp);
+    for (int i = 0; i < 6; i++) P[j * 6 + i] = tmp[i];
+  }
 
   vec2 p = (vUv - 0.5) * size;
   // where this pixel looks in the picture at shutter position s (-1..1)
   #define LOOK(s, uv) { \
     float c[6]; \
-    for (int i = 0; i < 6; i++) c[i] = m[i] + 0.5 * (s) * (b[i] - a[i]) + 0.5 * (s) * (s) * (a[i] + b[i] - 2.0 * m[i]); \
+    posture(s, c); \
     vec2 q = p / zoom; \
     q /= 1.0 + dot(q, vec2(c[4], c[5])) * sin(tilt) / focal; \
     float an = c[2] * roll; \
@@ -114,17 +149,30 @@ void main(){
 
   // enough samples that the streak has no gaps
   int n = 1;
+  bool spread = false;                                              // more are wanted than allowed: scatter them instead
   if (open > 0.0) {
-    vec2 u0, u1, u2;
-    LOOK(-1.0, u0) LOOK(0.0, u1) LOOK(1.0, u2)
-    float streak = length((u1 - u0) * uRes) + length((u2 - u1) * uRes);
-    n = int(clamp(ceil(streak / 1.5) + 1.0, 1.0, 64.0));
+    float streak = 0.0;
+    vec2 prev;
+    LOOK(-1.0, prev)
+    for (int j = 1; j < 15; j++) {
+      if (j >= NK) break;
+      vec2 cur;
+      LOOK(2.0 * float(j) / float(NK - 1) - 1.0, cur)
+      streak += length((cur - prev) * uRes);
+      prev = cur;
+    }
+    float want = ceil(streak / 1.5) + 1.0, most = clamp(floor(u_samples), 4.0, 256.0);
+    n = int(clamp(want, 1.0, most));
+    spread = want > most;
   }
+  // a different offset in every pixel (interleaved gradient noise): what a cap leaves out shows as grain, not ghost copies
+  float jit = spread ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) : 0.5;
 
   vec4 sum = vec4(0.0);
-  for (int k = 0; k < n; k++) {
+  for (int k = 0; k < 256; k++) {
+    if (k >= n) break;
     vec2 uv;
-    LOOK((float(k) + 0.5) / float(n) * 2.0 - 1.0, uv)
+    LOOK((float(k) + jit) / float(n) * 2.0 - 1.0, uv)
     float seen = 1.0;
     if (u_edges < 0.5) uv = 1.0 - abs(mod(uv, 2.0) - 1.0);
     else if (u_edges < 1.5) uv = clamp(uv, 0.0, 1.0);

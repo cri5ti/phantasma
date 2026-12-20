@@ -38,6 +38,7 @@ const EffectMenu: React.FC<{ clips: Layer[] }> = ({ clips }) => {
       [
         { title: 'Colour', items: builtIn('color', 'tones', 'channels') },
         { title: 'Key & blur', items: builtIn('key', 'edgeblur') },
+        { title: 'Detail', items: builtIn('sharpen') },
         { title: 'Motion', items: builtIn('track', 'motionblur') },
       ],
       [{ title: 'Looks', hint: 'a starting grade: sets up the Color and Tones effects', items: Object.keys(GRADE_PRESETS).map((k) => ({ key: k, label: k, run: () => { applyLook(ids, k); close(); } })) }],

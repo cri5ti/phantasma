@@ -29,7 +29,8 @@ let st: MixState = { phase: 'idle', hash: null, known: false };
 const subs = new Set<() => void>();
 const set = (p: Partial<MixState>) => { st = { ...st, ...p }; subs.forEach((f) => f()); };
 export const mixState = () => st;
-export const useMix = () => useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => st);
+export const subscribeMix = (f: () => void) => { subs.add(f); return () => void subs.delete(f); };
+export const useMix = () => useSyncExternalStore(subscribeMix, () => st);
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 

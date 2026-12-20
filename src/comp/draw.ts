@@ -31,11 +31,6 @@ export interface Env {
   /** composition nesting depth (0 = the one being rendered) */
   depth?: number;
   /**
-   * Remotion frame (of the enclosing timeline) at this composition's local 0 — media clips of nested compositions
-   * are placed with it, so no Sequence nesting is needed
-   */
-  f0?: number;
-  /**
    * inside a time-remapped composition: how fast `t` runs against the video's clock (negative = backwards). Footage
    * then takes its source second from `t` itself instead of playing along in a Sequence
    */

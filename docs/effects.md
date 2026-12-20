@@ -20,6 +20,7 @@ Menu groups:
 
 - **Colour**: Color, Tones, Channels (and [Match shot](#match-shot) to set them from another clip).
 - **Key & blur**: Green screen, Edge blur.
+- **Detail**: Sharpen.
 - **Motion**: Motion track, Motion blur.
 - **Looks**: Teal & orange, Warm film, Cool night, Bleach bypass, Faded matte, Neon pop, Mono, Sepia.
 - **Stylize**: Chromatic aberration, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate, VHS / CRT, Vignette,
@@ -51,7 +52,7 @@ All three are keyframeable and audio-modulatable. **Look…** adds a Color and T
 - **Channels**: gain, lift and gamma for red, green and blue.
 
 Used alone, or after all pixel effects, colour effects run as an SVG filter on the clip. Before a key, edge blur or shader the
-same calculation runs on the GPU. Reordering changes only the order. The result is identical in the editor, the preview cache
+same calculation runs on the GPU. Reordering changes only the order. The result is identical in the editor, the frame cache
 and the final render. A neutral setting has no effect.
 
 ## Match shot
@@ -91,6 +92,26 @@ not fill the frame (a portrait video with fit *contain*, or a scaled or moved cl
 Sizes are in stage pixels. On generator clips the picture already fills the stage, so the effect softens the frame edges and
 fills transparent areas.
 
+## Sharpen
+
+An unsharp mask for footage that is shown larger than it is, such as 720p on a 4K canvas. It is a step of the effect stack
+like any other: effects above it work on the footage's own pixels, and at its place the picture is enlarged to the size it is
+shown at (with the project's **Scaling**) and sharpened there. Effects below it, such as Film grain or Glow, then run on the
+sharpened picture at the frame's resolution. So **Film grain above Sharpen** gets sharpened with the picture, and **Film grain
+below Sharpen** stays untouched, with grain as fine as the output's pixels. On a composition clip it needs *Precompose*, like
+other pixel effects.
+
+- **Amount**: how much detail is added back. 0.3 is subtle, 0.8 clear, above 1.5 crunchy.
+- **Radius**: the size of the detail it works on, in stage pixels. About 1 for fine texture, 2–3 for the edges of 720p footage
+  enlarged to 4K.
+- **Noise floor**: detail weaker than this is left alone, so grain and compression blocks are not sharpened along with the picture.
+- **Halo limit**: 0 lets edges overshoot into bright and dark outlines, 1 never takes a pixel past the range of its
+  surroundings, which steepens edges without halos.
+- **Luma only**: sharpen brightness only, so no colour fringes appear along edges.
+
+For footage that is enlarged, start with the project's **Scaling** setting (see [Scaling](edit.md#scaling)) and add
+Sharpen on top of it.
+
 ## Motion blur
 
 A camera shutter for clips that move. The clip's position, scale, rotation and 3D turns are sampled at several moments
@@ -122,7 +143,14 @@ settings, so the editor and the render match.
 - **Travel**: maximum movement sideways, up and down, in roll, in and out, and in perspective.
 - **Character**: amount of each kind of motion: *Sway* (slow drift), *Tremor* (hand jitter), *Jolts* (random knocks), *Walking*
   (footsteps), *Beat kick* (a knock on each beat). Rates are fixed per clip.
-- **Lens**: *Shutter angle* (motion blur; 180 is a film look, 0 is off), *Rolling shutter* (skew and wobble on fast moves).
+- **Lens**: *Shutter angle* (motion blur: how long the shutter is open as part of a frame time; 180 is a film look, 360 the
+  whole frame, 0 is off; up to 3600 for a blur of ten frames of shake), *Blur amount* (multiplies how far the picture
+  travels while the shutter is open, without changing the shake or its timing: 1 is as filmed, 4 is four times the streak),
+  *Shutter shift* (when it opens: negative trails behind the frame's moment, positive leads), *Max samples* (most moments
+  averaged, up to 256; fewer are used when the shake is small, and past the limit the blur turns to fine grain instead of
+  ghost copies — long or amplified blurs need more, and render slower), *Rolling shutter* (skew and wobble on fast moves).
+  A long shutter follows the shake's real path (more poses are sampled as it spans more of the motion). Blur amount above
+  about 1 can pull the picture past its edges, which *Edges* then fills; Auto crop does not account for it.
 - **Frame**: *Auto crop* zooms in until no edge shows. It follows *Amount*, so a modulated amount also modulates the zoom. For
   a fixed framing, turn it off and set *Extra crop*. *Edges* sets what is drawn when the picture runs out.
 

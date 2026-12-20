@@ -84,10 +84,13 @@ input[type='range'] { accent-color: var(--accent-2); min-width: 0; }
 @media (max-width: 1280px) { .stage-tab { padding: 0 8px; } .tb-ai span, .topbar .save { display: none; } }
 @media (max-width: 1000px) { .stage-tab:not(.on) span, .topbar .logo { display: none; } }
 .viewbtn-wrap { position: relative; display: inline-flex; }
-.view-panel { position: absolute; right: 0; top: calc(100% + 6px); width: 230px; z-index: 600; padding: 8px 10px 10px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 30px #000a; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.view-panel { position: absolute; right: 0; top: calc(100% + 6px); width: 260px; z-index: 600; padding: 8px 10px 10px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 30px #000a; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .view-panel .cat { color: var(--fg-dim); font-size: 10px; text-transform: uppercase; margin-top: 2px; }
 .vp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--fg-dim); }
-.vp-row.zoom button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 3px 0; }
+.vp-row.zoom input[type=range] { flex: 1; min-width: 0; }
+.vp-row.zoom button { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 3px 7px; }
+.vp-row .vp-est { margin-left: auto; font-size: 11px; }
+.vp-seg button { white-space: nowrap; }
 .vp-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 .vp-seg button { border: none; border-radius: 0; background: var(--bg-1); padding: 3px 10px; }
 .vp-seg button.on { background: var(--accent-2); color: #fff; }
@@ -593,9 +596,14 @@ body.resizing iframe, body.resizing video { pointer-events: none; }
 .pv-view.zoomed { cursor: grab; touch-action: none; }
 .pv-view.panning { cursor: grabbing; }
 .pv-zoom { position: relative; width: 100%; height: 100%; transform-origin: 0 0; }
-/* the preview's two players (editor/frameFlip.ts): one shown, one hidden while a scrub frame is being built on it */
-.pv-buf { position: absolute; inset: 0; }
-.pv-buf.back { opacity: 0; pointer-events: none; }
+/* the preview's picture (render/player.ts): letterboxed like the overlays' SVGs (xMidYMid meet) */
+.pv-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.preview:fullscreen { background: #000; padding: 0; }
+.preview .pv-problem { position: absolute; left: 12px; bottom: 10px; z-index: 5; max-width: 70%; padding: 3px 8px; font-size: 11px; color: #ffb3b3; background: #2a1414e6; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
+.preview .pv-buffering { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 5; padding: 3px 10px; font-size: 11px; color: var(--fg); background: #000b; border-radius: 4px; pointer-events: none; font-variant-numeric: tabular-nums; }
+.preview .pv-problem svg { width: 13px; height: 13px; flex: none; }
+.view-panel button.link { background: none; border: none; color: var(--fg-dim); padding: 2px 0; font-size: 11px; text-decoration: underline; }
+.view-panel button.link:hover { color: var(--fg); }
 .preview .zoom-btn { position: absolute; top: 12px; left: 12px; z-index: 5; height: 20px; padding: 0 6px; font-size: 10px; line-height: 20px; background: #000a; opacity: .7; }
 .preview .zoom-btn:hover { opacity: 1; }
 
@@ -824,7 +832,6 @@ body.ip-scrubbing, body.ip-scrubbing * { cursor: move !important; user-select: n
 .clip.rip { outline: 1.5px dashed #ffb070; outline-offset: -1px; }
 
 /* preview cache: cached frames drawn over the player (same letterboxed box as the composition) */
-.cache-overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; z-index: 3; }
 
 /* fade ramps + handles: the diagonal shows the opacity ramp; the small squares on the top edge drag the fade length
    (the full-height grips at the ends trim). Handles show on hover / selection, and always where a fade is set. */

@@ -12,5 +12,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["src", "server", "remotion.config.ts", "vite.config.ts"]
+  "include": ["src", "server", "vite.config.ts"]
 }

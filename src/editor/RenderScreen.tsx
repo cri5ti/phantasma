@@ -1,46 +1,32 @@
-// Render stage: presets (preview / draft / final / still), range, threads, CPU priority, live progress with ETA, outputs.
+// Render stage: presets (preview / draft / final), range, encoding, live progress with ETA, outputs. The export runs in
+// this page with the renderer the preview uses (render/export.ts): what the editor shows is what the file gets.
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { downloadPicks, streamedInTimeline } from './storyActions';
 import { exportTimeline } from './timelineExport';
 import { usePersist } from './usePersist';
-import { kickJobs } from './jobs';
 import { fmtTime, store, useStore, type Mode } from './store';
+import { exportVideo, PRESETS as EXPORT_PRESETS, type ExportPreset, type ExportProgress } from '../render/export';
+import { mixState } from './daw/mixdown';
+import { feedsVideo } from '../core/daw';
+import { getPlayer } from './previewCache';
 
 // ---- shared job state (topbar status + this screen) --------------------------------------------------
-interface Job {
+interface Job extends Partial<ExportProgress> {
   running: boolean;
   progress?: number;
-  phase?: string;
-  done?: number;
-  total?: number;
-  startedAt?: number;
-  renderStartedAt?: number;
-  finishedAt?: number;
-  out?: string;
-  error?: string;
-  summary?: string;
-  log?: string[];
   opts?: Record<string, any>;
 }
 let job: Job = { running: false };
+let abort: AbortController | null = null;
 const subs = new Set<() => void>();
-let timer: ReturnType<typeof setTimeout> | null = null;
+const changed = () => subs.forEach((f) => f());
 
-async function poll() {
-  try { job = await (await fetch('api/render')).json(); } catch { /* server restarting */ }
-  subs.forEach((f) => f());
-}
-function loop() {
-  if (timer || !subs.size) return;
-  timer = setTimeout(async () => { timer = null; await poll(); loop(); }, job.running ? 1000 : 8000);
-}
 export function useRenderJob(): Job {
   const [, force] = useState(0);
   useEffect(() => {
     const f = () => force((n) => n + 1);
     subs.add(f);
-    poll().then(loop);
     return () => { subs.delete(f); };
   }, []);
   return job;
@@ -54,14 +40,13 @@ export const fmtDur = (s: number) => {
 
 /** seconds remaining while rendering (null until there is a rate to extrapolate from) */
 export function etaSeconds(j: Job): number | null {
-  if (!j.running || j.phase !== 'rendering' || !j.done || !j.total || !j.renderStartedAt) return null;
-  const el = (Date.now() - j.renderStartedAt) / 1000;
-  if (el < 2) return null;
-  return ((j.total - j.done) / (j.done / el)) + 4; // + joining the chunks
+  if (!j.running || j.phase !== 'rendering' || !j.startedAt || (Date.now() - j.startedAt) < 2000) return null;
+  return j.eta ?? null;
 }
 
 // ---- starting a render ---------------------------------------------------------------------------------
-export async function startRender(opts: Record<string, unknown>) {
+export async function startRender(opts: { preset?: ExportPreset; from?: number; to?: number; mbps?: number; codec?: 'avc' | 'hevc'; still?: number }) {
+  if (job.running) return;
   const streamed = streamedInTimeline();
   if (streamed.length) {
     // renders read local files only - streamed stand-ins would be missing from the output
@@ -72,13 +57,27 @@ export async function startRender(opts: Record<string, unknown>) {
     }
   }
   await store.save();
-  const r = await fetch('api/render', { method: 'POST', body: JSON.stringify(opts) });
-  if (!r.ok) alert((await r.json()).error);
-  kickJobs();
-  await poll();
-  loop();
+  // the preview stops playing (the export wants the machine)
+  getPlayer().pause();
+  const s = store.state;
+  abort = new AbortController();
+  job = { running: true, phase: 'loading', opts, startedAt: Date.now() };
+  changed();
+  const end = await exportVideo({
+    project: s.project, media: s.media, ...opts, signal: abort.signal,
+    mixVersion: feedsVideo(s.project) ? mixState().hash : undefined,
+  }, (p) => {
+    job = { ...p, running: p.phase === 'loading' || p.phase === 'rendering' || p.phase === 'finishing', progress: p.total ? p.done / p.total : 0, opts };
+    changed();
+  });
+  job = { ...end, running: false, progress: end.total ? end.done / end.total : 0, opts };
+  abort = null;
+  changed();
 }
-export const cancelRender = () => fetch('api/render', { method: 'DELETE' }).then(poll);
+export const cancelRender = () => abort?.abort();
+
+// leaving the page mid-export loses it: say so
+window.addEventListener('beforeunload', (e) => { if (job.running) { e.preventDefault(); e.returnValue = ''; } });
 
 let returnMode: Mode = 'edit';
 export function openRender() {
@@ -93,7 +92,7 @@ export const RenderStatus: React.FC = () => {
   const j = useRenderJob();
   const eta = etaSeconds(j);
   if (!j.running) return null;
-  const label = j.phase === 'rendering' ? `${Math.round((j.progress ?? 0) * 100)}%${eta !== null ? ` · ETA ${fmtDur(eta)}` : ''}` : j.phase === 'still' ? 'still…' : `${j.phase ?? 'starting'}…`;
+  const label = j.phase === 'rendering' ? `${Math.round((j.progress ?? 0) * 100)}%${eta !== null ? ` · ETA ${fmtDur(eta)}` : ''}` : `${j.phase ?? 'starting'}…`;
   return (
     <button className="renderstat" onClick={openRender} title="rendering - click for details">
       <span className="prog"><span style={{ width: `${(j.progress ?? 0) * 100}%` }} /></span> {label}
@@ -102,20 +101,9 @@ export const RenderStatus: React.FC = () => {
 };
 
 // ---- screen ------------------------------------------------------------------------------------------------
-type Preset = 'preview' | 'draft' | 'final';
 type RangeMode = 'all' | 'ab' | 'custom' | 'playhead';
 
-const PRESETS: { id: Preset; name: string; desc: string }[] = [
-  { id: 'preview', name: 'Preview', desc: 'quarter-res generators, 960×540 output, proxies - to check timing and look fast' },
-  { id: 'draft', name: 'Draft', desc: 'half-res generators, full-size output, proxies' },
-  { id: 'final', name: 'Final', desc: 'full quality, original footage' },
-];
-const PRIORITIES = [
-  { id: 'idle', name: 'Low (idle)', desc: 'only uses CPU nobody else wants' },
-  { id: 'belownormal', name: 'Below normal', desc: 'the machine stays responsive' },
-  { id: 'normal', name: 'Normal', desc: '' },
-  { id: 'abovenormal', name: 'Above normal', desc: 'wins against other programs' },
-];
+const PRESETS: { id: ExportPreset; name: string; desc: string }[] = (['preview', 'draft', 'final'] as ExportPreset[]).map((id) => ({ id, name: EXPORT_PRESETS[id].name, desc: EXPORT_PRESETS[id].desc }));
 
 function parseTime(v: string): number | null {
   const s = v.trim();
@@ -133,16 +121,14 @@ export const RenderScreen: React.FC = () => {
   const project = useStore((s) => s.project);
   const inP = useStore((s) => s.inPoint);
   const outP = useStore((s) => s.outPoint);
-  const [preset, setPreset] = usePersist<Preset>('mv.render.preset', 'draft');
+  const [preset, setPreset] = usePersist<ExportPreset>('mv.render.preset', 'draft');
   const [rangeMode, setRangeMode] = usePersist<RangeMode>('mv.render.range', 'all');
-  const [threads, setThreads] = usePersist<number>('mv.render.threads', 4);
-  const [priority, setPriority] = usePersist<string>('mv.render.priority', 'belownormal');
-  const [crf, setCrf] = usePersist<string>('mv.render.crf', '');
+  const [codec, setCodec] = usePersist<'avc' | 'hevc'>('mv.render.codec', 'avc');
+  const [mbps, setMbps] = usePersist<string>('mv.render.mbps', '');
   const [from, setFrom] = useState('0:00');
   const [to, setTo] = useState(fmtTime(project.duration));
   const [pLen, setPLen] = usePersist<number>('mv.render.plen', 10);
   const [files, setFiles] = useState<{ dir: string; files: { name: string; path: string; size: number; mtime: number }[] }>({ dir: '', files: [] });
-  const cores = navigator.hardwareConcurrency || 8;
 
   useEffect(() => { const id = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(id); }, []);
   useEffect(() => {
@@ -170,19 +156,15 @@ export const RenderScreen: React.FC = () => {
   const a0 = range.from ?? 0, b0 = range.to ?? dur;
   const frames = Math.max(0, Math.round((b0 - a0) * project.fps));
   const invalid = !!rangeNote;
+  const pr = EXPORT_PRESETS[preset];
+  const outW = Math.round(project.width * pr.scale / 2) * 2, outH = Math.round(project.height * pr.scale / 2) * 2;
+  const autoMbps = (outW * outH * project.fps * pr.bpp) / 1e6;
 
-  const go = () => {
-    const opts: Record<string, unknown> = { procs: threads, priority, ...range };
-    if (preset === 'preview') opts.preview = true;
-    if (preset === 'draft') opts.draft = true;
-    if (crf.trim() && Number(crf) > 0) opts.crf = Number(crf);
-    startRender(opts);
-  };
+  const go = () => startRender({ preset, codec, mbps: Number(mbps) > 0 ? Number(mbps) : undefined, ...range });
 
   const eta = etaSeconds(j);
   const elapsed = j.startedAt ? ((j.running ? Date.now() : j.finishedAt ?? Date.now()) - j.startedAt) / 1000 : 0;
-  const fps = j.done && j.renderStartedAt ? j.done / (((j.running ? Date.now() : j.finishedAt ?? Date.now()) - j.renderStartedAt) / 1000) : 0;
-  const phaseLabel: Record<string, string> = { bundling: 'Bundling the project…', rendering: 'Rendering frames', joining: 'Joining chunks + audio…', still: 'Rendering still…', done: 'Finished', failed: 'Failed', cancelled: 'Cancelled' };
+  const phaseLabel: Record<string, string> = { loading: 'Loading footage, fonts and shaders…', rendering: 'Rendering frames', finishing: 'Finishing the file…', done: 'Finished', failed: 'Failed', cancelled: 'Cancelled' };
 
   return (
     <div className="renderscreen">
@@ -201,11 +183,6 @@ export const RenderScreen: React.FC = () => {
                 <b>{p.name}</b><span>{p.desc}</span>
               </button>
             ))}
-          </div>
-          <div className="row">
-            <label className="wide">CRF override</label>
-            <input style={{ width: 60 }} value={crf} disabled={running} placeholder={preset === 'preview' ? '30' : preset === 'draft' ? '26' : '16'} onChange={(e) => setCrf(e.target.value.replace(/[^\d]/g, ''))} title="x264 quality: lower = bigger and better. Blank = the preset's value" />
-            <span className="dim">blank = preset default</span>
           </div>
 
           <div className="isec-h static">Range</div>
@@ -228,29 +205,27 @@ export const RenderScreen: React.FC = () => {
           ) : null}
           <div className="hint">{rangeNote || `${fmtTime(a0)} → ${fmtTime(b0)} · ${(b0 - a0).toFixed(1)} s · ${frames} frames`}</div>
 
-          <div className="isec-h static">Resources</div>
+          <div className="isec-h static">Encoding</div>
           <div className="row">
-            <label className="wide">Threads</label>
-            <select value={threads} disabled={running} onChange={(e) => setThreads(Number(e.target.value))}>
-              {Array.from({ length: Math.max(8, cores) }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}{n === 4 ? ' (default)' : ''}</option>)}
+            <label className="wide">Codec</label>
+            <select value={codec} disabled={running} onChange={(e) => setCodec(e.target.value as 'avc' | 'hevc')}>
+              <option value="avc">H.264</option>
+              <option value="hevc">HEVC (H.265)</option>
             </select>
-            <span className="dim">this machine: {cores} logical cores</span>
+            <span className="dim">{outW}×{outH} · AAC 320 kbit/s</span>
           </div>
-          <div className="hint">Each thread renders one contiguous slice of the song in its own browser, then the slices are joined. More threads = faster but heavier; short ranges use fewer.</div>
           <div className="row">
-            <label className="wide">CPU priority</label>
-            <select value={priority} disabled={running} onChange={(e) => setPriority(e.target.value)}>
-              {PRIORITIES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-            <span className="dim">{PRIORITIES.find((p) => p.id === priority)?.desc}</span>
+            <label className="wide">Bitrate</label>
+            <input style={{ width: 60 }} value={mbps} disabled={running} placeholder={autoMbps.toFixed(0)} onChange={(e) => setMbps(e.target.value.replace(/[^\d.]/g, ''))} title="video bitrate in Mbit/s: higher = bigger and better. Blank = the preset's value for this size" />
+            <span className="dim">Mbit/s · blank = {autoMbps.toFixed(1)}</span>
           </div>
-          <div className="hint">Applies to the whole render (browsers, encoder). Set at start; it can't be changed on a running render.</div>
+          <div className="hint">Encoded on the GPU (WebCodecs) as the frames are drawn, the song muxed in, written into <code>out/</code> as it goes. Keep this tab open until it finishes.</div>
 
           <div className="render-go">
             {running
               ? <button className="accent" onClick={cancelRender}><L.X /> Cancel render</button>
               : <button className="accent" disabled={invalid || !frames} onClick={go}><L.Play /> Render {preset}{rangeMode === 'all' ? '' : ' (range)'}</button>}
-            <button disabled={running} onClick={() => startRender({ still: true, at: store.time, priority })} title="PNG of the frame under the playhead">Still at playhead</button>
+            <button disabled={running} onClick={() => startRender({ preset: 'final', still: store.time })} title="PNG of the frame under the playhead, full quality">Still at playhead</button>
           </div>
 
           <div className="isec-h static">Editing app</div>
@@ -272,11 +247,10 @@ export const RenderScreen: React.FC = () => {
                 {j.total ? <Stat k="frames" v={`${j.done ?? 0} / ${j.total}`} /> : null}
                 {j.running && j.phase === 'rendering' ? <Stat k="ETA" v={eta !== null ? `${fmtDur(eta)} (≈ ${new Date(Date.now() + eta * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : 'estimating…'} /> : null}
                 <Stat k="elapsed" v={fmtDur(elapsed)} />
-                {fps ? <Stat k="speed" v={`${fps.toFixed(1)} fps`} /> : null}
-                {j.opts ? <Stat k="threads / priority" v={`${j.opts.procs ?? 'auto'} / ${j.opts.priority ?? 'normal'}`} /> : null}
+                {j.fps ? <Stat k="speed" v={`${j.fps.toFixed(1)} fps (${(j.fps / project.fps).toFixed(2)}× real time)`} /> : null}
               </div>
             ) : null}
-            {j.phase === 'done' && j.summary ? <div className="hint">{j.summary}</div> : null}
+            {j.summary ? <div className="hint">{j.summary}</div> : null}
             {j.error ? <div className="err">{j.error}</div> : null}
             {j.out && !j.running ? <div className="hint"><L.CornerDownRight /> <code>{j.out}</code></div> : null}
           </div>
@@ -292,13 +266,6 @@ export const RenderScreen: React.FC = () => {
             ))}
             {!files.files.length ? <div className="hint">No renders in out/ yet.</div> : null}
           </div>
-
-          {j.log?.length ? (
-            <details className="rlog">
-              <summary>Log</summary>
-              <pre>{j.log.filter((l) => !/^Rendered \d+\/\d+$/.test(l)).slice(-60).join('\n')}</pre>
-            </details>
-          ) : null}
         </div>
       </div>
     </div>

@@ -4,28 +4,30 @@
 
 **Render** in the top bar opens the Render stage. **Back**, **Esc** or **Tab** returns to the previous stage.
 
-![Render stage after a six-second preview render: quality, range, threads, a finished progress card and the output list](screenshots/render.webp)
+The export draws every frame with the same renderer as the preview, so the file looks like what the editor shows. It runs
+in the editor's tab: frames are encoded on the GPU as they are drawn and written into `out/` as the file grows.
+
+![Render stage after a six-second preview render: quality, range, a finished progress card and the output list](screenshots/render.webp)
 
 ## Settings
 
 - **Quality**
-  - **Preview**: quarter-resolution generators, 960×540 output, proxies. For checking timing and look.
-  - **Draft**: half-resolution generators, full-size output, proxies.
-  - **Final**: full quality, original footage.
-- **CRF override**: the encoder's quality value. Blank uses the preset's default. Lower values give better quality and larger
-  files.
+  - **Preview**: half-size output, quarter-resolution generators, proxies. For checking timing and look.
+  - **Draft**: full-size output, half-resolution generators, proxies.
+  - **Final**: full quality: original footage, full-resolution generators and masks.
 - **Range**: the whole song, the **A → B** range set in [Edit](edit.md#a--b-range), a custom time range, or from the playhead.
-- **Threads**: each thread renders one slice of the range in its own browser; the slices are then joined. More threads
-  render faster and use more memory and CPU. Short ranges use fewer threads.
-- **CPU priority**: *Below normal* keeps the machine responsive. It is set when the render starts and cannot change while
-  the render runs.
+- **Codec**: H.264 (plays everywhere) or HEVC (smaller files at the same quality). The song is added as AAC.
+- **Bitrate**: video bitrate in Mbit/s. Blank uses the preset's value for the output size. Higher values give better quality
+  and larger files.
 
 ## Running
 
 - **Render** starts the render.
 - **Still at playhead** saves one frame as a picture.
 - The progress card shows frames done, estimated time left, elapsed time and speed. The top bar shows a small progress bar
-  while another stage is open. **Cancel** stops the render.
+  while another stage is open. **Cancel** stops the render and removes the unfinished file.
+- The preview stops playing while a render runs. Keep the tab open until the render finishes: closing or reloading it
+  stops the render.
 
 ![Render in progress: 28 of 180 frames at 26 frames per second](screenshots/render-running.webp)
 
@@ -34,14 +36,16 @@
 - Finished videos are listed under **Outputs** and stored in `<project>/out/`. The file name contains the project name, the
   quality and the time, for example `Paper_Lanterns-preview-2026-12-06-02-54.mp4`.
 - Clicking an output opens it in a new tab. The button beside it copies its full path.
-- **Log** shows the renderer's output, including the cause of a failure.
+- A failed render shows its cause on the progress card: a footage file that can't be read or decoded, a shader or skeleton
+  with errors. A final render never comes out silently without a part of the picture.
 
 ## Errors
 
-A shader that does not compile or a rig that fails to load stops a final render with an error. A render never completes with
-the failing layer missing.
+A shader that does not compile, a rig that fails to load or footage that can't be decoded stops a render with an error. A
+render never completes with the failing layer missing.
 
-The render uses the same code as the editor's player, so the output matches the preview apart from the quality settings.
+The render uses the same renderer as the editor's preview, so the output matches the preview apart from the quality
+settings (the preview's resolution, proxies).
 
 > [!TIP]
 > A range with **Preview** quality gives a quick check of a section before a **Final** render of the whole song.

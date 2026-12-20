@@ -6,7 +6,7 @@
 
 - **Import** (**+**, before the stages): see [Import](#import).
 - **Stages**: Plan, Lyrics, DAW, Media, Edit, Render. **Tab** switches between Plan and Edit.
-- **View** (eye icon): proxies, preview resolution, preview cache, zoom for the player and the timeline.
+- **View** (eye icon): proxies, preview resolution, frame cache, zoom for the player and the timeline.
 - **Undo, redo, history**: ⌘Z and ⇧⌘Z (Ctrl on Windows and Linux) step through the action list shown by **H**. See
   [History](history.md).
 - **AI log**: every request sent to a model, with prompt and response.
@@ -43,8 +43,10 @@ Changes are saved automatically. The label beside the project name shows `saved`
 ![View menu above the project inspector](screenshots/view-menu.webp)
 
 - **proxies**: use reduced-size copies of the footage in the preview.
-- **resolution**: generator resolution in the preview (¼, ½, full).
-- **cache**: preview cache, with the number of seconds to keep (see [Edit](edit.md#preview-cache)).
+- **resolution**: the preview's resolution (¼, ½, full): the whole picture is drawn at that size. Exports always draw at
+  their own quality.
+- **fill cache**: draw upcoming frames into the frame cache while idle, with the number of seconds to fill; **clear frame
+  cache** (see [Edit](edit.md#frame-cache)).
 - **Zoom · Player** and **Zoom · Timeline**: Out, In, Fit.
 
 ## Location in the URL

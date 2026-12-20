@@ -7,7 +7,7 @@
 // Coordinates: an SVG in stage units over the letterboxed player (getScreenCTM handles fit + zoom / pan); the drags are
 // worked out in the space before the project camera.
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { PlayerRef } from '@remotion/player';
+import type { Player as PlayerRef } from '../render/player';
 import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, mediaRect, MEDIA_PARAMS, VIDEO_PARAMS } from '../comp/common';
 import { trackedCommon } from '../comp/effects/track';
 import { baseAt, easeForKey, evalParams, isAnimated, setValue, type Values } from '../core/params';

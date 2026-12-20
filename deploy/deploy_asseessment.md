@@ -79,15 +79,14 @@ always-on one.
 
 | Piece | Today | Web choices |
 |---|---|---|
-| **Final render** | Remotion, up to 8 parallel headless Chrome processes, joined with ffmpeg ([render.mjs](../scripts/render.mjs)) | Keep it local, use a render VM or Remotion Lambda, or render in the browser |
-| **Preview cache** | Same pipeline, in the background ([previewCache.ts](../server/previewCache.ts)) | Drop it, or redo it client-side |
+| **Final render** | In the browser: WebGL + WebCodecs ([export.ts](../src/render/export.ts)), streamed to the server; the CLI drives a headless Chrome on the same page ([render.mjs](../scripts/render.mjs)) | Already client-side; the server only stores the file |
+| **Frame cache** | Client-side, WebP files stored on the server ([frameCacheApi.ts](../server/frameCacheApi.ts)) | Fine as is (per-user storage) |
 | **Proxies, thumbnails** | ffmpeg and ffprobe ([media.mjs](../scripts/media.mjs)) | WebCodecs or ffmpeg.wasm |
 | **Slow-motion copies** | RAFT through Python | GPU worker |
 | **Song analysis** | Python librosa ([analyze.py](../analyze/analyze.py)) | CPU server, or port to JS (the DAW mix is already analysed in the browser) |
 
-In-browser rendering isn't a drop-in swap. [MV.tsx](../src/comp/MV.tsx) uses `OffthreadVideo`, which Remotion's web
-renderer doesn't support (it wants `<Video>` from `@remotion/media`). Keying ([useKeyer.ts](../src/comp/useKeyer.ts))
-depends on it too. The web renderer also supports only a subset of HTML, so output fidelity would need testing.
+(Updated December 2026: Remotion was replaced by the in-browser renderer in [src/render/](../src/render/), so rendering
+no longer needs server compute or a Remotion licence.)
 
 ### External services
 
@@ -105,9 +104,7 @@ depends on it too. The web renderer also supports only a subset of HTML, so outp
    other's saves.
 3. **Dev server only.** The API doesn't exist in a production build.
 4. **Non-commercial models.** Fine for personal use; a public or paid service would need replacements.
-5. **Remotion licence.** Free for individuals and companies of up to 3 employees; beyond that a company licence is
-   needed. How it treats a hosted app that renders for other users is unconfirmed.
-6. **Loose Python setup.** Several virtual environments with manual setup, and [lyrics.ts](../server/lyrics.ts) calls
+5. **Loose Python setup.** Several virtual environments with manual setup, and [lyrics.ts](../server/lyrics.ts) calls
    whatever `python` is on the PATH.
 
 ## Suggested first step
@@ -122,15 +119,11 @@ A, C and D all build on this, so the choice between them can wait.
 ## To check before deciding
 
 - Who is it for: only you, a few trusted people, or the public? This decides most of the above.
-- Remotion licence terms for a hosted app.
 - Licences marked * in the model table, and the Demucs weights.
 - Pexels / Pixabay terms for a multi-user service.
 - Desktop Safari support for folder access, and permission persistence.
-- A test render with Remotion's web renderer, if B is of interest.
 - A test of the GPU scripts on Linux, if C or D with hosted models is of interest.
 
 ## Sources
 
-- [Remotion pricing](https://www.remotion.dev/docs/license/pricing)
-- [Remotion client-side rendering limitations](https://www.remotion.dev/docs/client-side-rendering/limitations)
 - [showDirectoryPicker browser support](https://caniuse.com/mdn-api_window_showdirectorypicker)

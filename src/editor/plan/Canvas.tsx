@@ -11,7 +11,7 @@
 //   selected, the space inside a frame is like the board's own (drag = box-select)
 // One component serves every board (`boardId`); `embedded` is the lyrics drawer, which shows the default board.
 import * as L from 'lucide-react';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { uid } from '../../core/project';
 import { cardLabel, edges } from '../../core/lyricBoard';
@@ -61,6 +61,30 @@ import './gen/gen.css';
 // stable fallback: a fresh [] per selector call makes useSyncExternalStore loop forever
 const NO_ITEMS: BoardItem[] = [];
 const useSyncLx = <T,>(f: (s: ReturnType<typeof lx.get>) => T): T => useSyncExternalStore(lx.subscribe, () => f(lx.get()));
+
+/** `list` again, or the one handed out last time when it holds the same things (so what is memoised on it stays put) */
+function useSame<T>(list: T[]): T[] {
+  const last = useRef(list);
+  if (last.current !== list && !(last.current.length === list.length && last.current.every((x, i) => x === list[i]))) last.current = list;
+  return last.current;
+}
+function useSameSet<T>(set: Set<T>): Set<T> {
+  const last = useRef(set);
+  if (last.current !== set && !(last.current.size === set.size && [...set].every((x) => last.current.has(x)))) last.current = set;
+  return last.current;
+}
+
+/** a reference as the card it shows: the same object while neither changes (what a memoised card is compared by) */
+const shown = new WeakMap<BoardItem, WeakMap<BoardItem, BoardItem>>();
+function shownMemo(ref: BoardItem, card: BoardItem): BoardItem {
+  let m = shown.get(ref);
+  if (!m) shown.set(ref, (m = new WeakMap()));
+  let v = m.get(card);
+  if (!v) m.set(card, (v = asShown(ref, card)));
+  return v;
+}
+const labelSets = new WeakMap<BoardItem[], Set<string>>();
+const labelsMemo = (cards: BoardItem[]) => { let v = labelSets.get(cards); if (!v) labelSets.set(cards, (v = labelsOf(cards))); return v; };
 
 const GAP = GRID;
 /** a card with nothing written in it: no words, no title, no picture */
@@ -200,7 +224,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const refNo = useMemo(() => refNumbers(project), [project.storyboard?.board, project.plan]);
   const byId = useMemo(() => new Map(board.map((b) => [b.id, b])), [board]);
   /** what a [[mention]] on this board can point at */
-  const labels = useMemo(() => labelsOf(board), [board]);
+  const labels = useSameSet(useMemo(() => labelsOf(board), [board]));
   /** member id → the group or frame it is directly in */
   const held = useMemo(() => holderMap(board), [board]);
   const framed = useMemo(() => frameMap(board), [board]);
@@ -279,6 +303,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     return m;
   };
   const [tick, setTick] = useState(0);
+  const bump = useCallback(() => setTick((n) => n + 1), []);
   useLayoutEffect(() => {
     const m = measure();
     setRects((o) => (o.size === m.size && [...m].every(([k, v]) => { const q = o.get(k); return q && same(q, v) && same(q.vis, v.vis); }) ? o : m));
@@ -293,14 +318,15 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     setView({ z, x: pad - x0 * z + (el.clientWidth - pad * 2 - (x1 - x0) * z) / 2, y: pad - y0 * z });
   };
 
-  /** zoom about the middle of the canvas */
-  const zoomBy = (f: number) => {
+  /** zoom about the middle of the canvas: by a factor, or to a zoom */
+  const zoomWith = (to: (z: number) => number) => {
     const el = ref.current;
     if (!el) return;
     const mx = el.clientWidth / 2, my = el.clientHeight / 2;
-    setView((v) => { const z = Math.max(0.1, Math.min(4, v.z * f)); return { z, x: mx - ((mx - v.x) / v.z) * z, y: my - ((my - v.y) / v.z) * z }; });
+    setView((v) => { const z = Math.max(0.1, Math.min(4, to(v.z))); return { z, x: mx - ((mx - v.x) / v.z) * z, y: my - ((my - v.y) / v.z) * z }; });
   };
-  useZoomTarget(!embedded, { label: 'board', zoomIn: () => zoomBy(1.4), zoomOut: () => zoomBy(1 / 1.4), fit: () => fit() });
+  const zoomBy = (f: number) => zoomWith((z) => z * f);
+  useZoomTarget(!embedded, { label: 'board', value: view.z, min: 0.1, max: 4, set: (z) => zoomWith(() => z), fit: () => fit() });
 
   /** Re-layout `groups`; for a selection the layout starts at the selection's top-left and the view stays put. */
   const arrange = (groups: BoardItem[][], label: string, inPlace: boolean) => {
@@ -478,6 +504,17 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     board.forEach((b) => cardTags(b).forEach((t) => m.set(t, (m.get(t) ?? 0) + 1)));
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   }, [board]);
+  const tagNames = useSame(allTags.map(([t]) => t));
+  /** a function that stays the same between renders (and so lets a card that did not change skip its render) but always
+   *  runs the latest one: the cards are memoised, and what they were handed may have read the board as it was */
+  const fns = useRef(new Map<string, { cur: (...a: never[]) => unknown; stable: (...a: never[]) => unknown }>());
+  const stab = <F extends (...a: never[]) => unknown>(key: string, f: F): F => {
+    let e = fns.current.get(key);
+    if (!e) { const o: { cur: F; stable: F } = { cur: f, stable: ((...a: never[]) => o.cur(...a)) as F }; fns.current.set(key, (e = o)); }
+    e.cur = f;
+    return e.stable as F;
+  };
+  useEffect(() => { const ids = new Set(board.map((b) => b.id)); for (const k of fns.current.keys()) if (!ids.has(k.slice(0, k.indexOf(':')))) fns.current.delete(k); }, [board]);
   const matches = (b: BoardItem) => {
     if (isBox(b) || b.kind === 'ref') return true;
     const t = cardTags(b);
@@ -1560,7 +1597,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const mainOf = (id: string) => {
     const bid = cardBlock.get(id), st = bid ? blocks.get(bid) : undefined, c = st?.cards.get(id);
     if (!st?.sec || !c) return undefined;
-    const toggle = (a: Asset) => (c.on.has(a.src) ? unmark(boardId, st.block.id, a) : void makeMain(boardId, st.block.id, a).catch((e) => flash(`not put on the timeline: ${e?.message ?? e}`)));
+    const toggle = stab(`${id}:main`, (a: Asset) => (c.on.has(a.src) ? unmark(boardId, st.block.id, a) : void makeMain(boardId, st.block.id, a).catch((e) => flash(`not put on the timeline: ${e?.message ?? e}`))));
     return { assets: c.assets, on: c.on, color: sectionColor(st.sec), toggle };
   };
   const blockInfo = (f: BoardItem) => {
@@ -1580,15 +1617,16 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           onDown={(e) => onCardDown(e, b)} onContext={(e) => openMenu(e, b)} onGo={() => b.ref && goToSource(b.ref)} />;
       }
       // the whole source card, outlined; what is typed into it is written to the source
-      const shown = asShown(b, t.card);
+      const shown = shownMemo(b, t.card);
       return (
-        <CardLabels.Provider key={b.id} value={labelsOf(boardCards(project, t.board))}>
+        <CardLabels.Provider key={b.id} value={t.board === boardId ? labels : labelsMemo(boardCards(project, t.board))}>
         <CardView b={shown} isRef main={mainOf(b.id)} judge={t.board === TIMELINE ? undefined : { board: t.board, id: t.card.id }} media={shown.kind === 'media' ? media.find((x) => x.id === shown.media) : undefined}
-          selected={sel.has(b.id)} dim={false} editing={editing === b.id} allTags={allTags.map(([q]) => q)} inGroup={inGroup}
-          onDown={(e) => onCardDown(e, b)} onEdit={(on) => setEditing(on ? b.id : null)}
-          onPatch={(fn) => editBoard(t.board, (d) => { const x = d.board.find((q) => q.id === t.card.id); if (x) fn(x as BoardItem); })}
-          onResize={(e, edge) => onResize(e, b, edge)} onContext={(e) => openMenu(e, b)} onImageMenu={(e, src) => openMenu(e, b, src)} onPatchOwn={(fn) => editItem(b.id, fn)}
-          onLoad={() => setTick((n) => n + 1)} onImage={setZoomImg} />
+          selected={sel.has(b.id)} dim={false} editing={editing === b.id} allTags={tagNames} inGroup={inGroup}
+          onDown={stab(`${b.id}:down`, (e: React.MouseEvent) => onCardDown(e, b))} onEdit={stab(`${b.id}:edit`, (on: boolean) => setEditing(on ? b.id : null))}
+          onPatch={stab(`${b.id}:patch`, (fn: (x: BoardItem) => void) => editBoard(t.board, (d) => { const x = d.board.find((q) => q.id === t.card.id); if (x) fn(x as BoardItem); }))}
+          onResize={stab(`${b.id}:size`, (e: React.MouseEvent, edge: Edge) => onResize(e, b, edge))} onContext={stab(`${b.id}:menu`, (e: React.MouseEvent) => openMenu(e, b))}
+          onImageMenu={stab(`${b.id}:imgmenu`, (e: React.MouseEvent, src: string) => openMenu(e, b, src))} onPatchOwn={stab(`${b.id}:own`, (fn: (x: BoardItem) => void) => editItem(b.id, fn))}
+          onLoad={bump} onImage={setZoomImg} />
         </CardLabels.Provider>
       );
     }
@@ -1602,17 +1640,17 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       selected={sel.has(b.id)}
       dim={!matches(b)}
       editing={editing === b.id}
-      allTags={allTags.map(([t]) => t)}
+      allTags={tagNames}
       inGroup={inGroup}
-      onDown={(e) => onCardDown(e, b)}
-      onEdit={(on) => setEditing(on ? b.id : null)}
-      onPatch={(fn) => editItem(b.id, fn, tallKey(b.id))}
-      onResize={(e, edge) => onResize(e, b, edge)}
-      onContext={(e) => openMenu(e, b)}
-      onImageMenu={(e, src) => openMenu(e, b, src)}
-      onLoad={() => setTick((n) => n + 1)}
+      onDown={stab(`${b.id}:down`, (e: React.MouseEvent) => onCardDown(e, b))}
+      onEdit={stab(`${b.id}:edit`, (on: boolean) => setEditing(on ? b.id : null))}
+      onPatch={stab(`${b.id}:patch`, (fn: (x: BoardItem) => void) => editItem(b.id, fn, tallKey(b.id)))}
+      onResize={stab(`${b.id}:size`, (e: React.MouseEvent, edge: Edge) => onResize(e, b, edge))}
+      onContext={stab(`${b.id}:menu`, (e: React.MouseEvent) => openMenu(e, b))}
+      onImageMenu={stab(`${b.id}:imgmenu`, (e: React.MouseEvent, src: string) => openMenu(e, b, src))}
+      onLoad={bump}
       onImage={setZoomImg}
-      page={b.page && boardExists(project, b.page) ? { count: boardCards(project, b.page).length, open: () => pl.open(b.page!) } : undefined}
+      page={b.page && boardExists(project, b.page) ? { count: boardCards(project, b.page).length, open: stab(`${b.id}:page`, () => pl.open(b.page!)) } : undefined}
       judge={{ board: boardId, id: b.id }}
       main={mainOf(b.id)}
     />
@@ -1649,7 +1687,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       selected={false}
       dim={false}
       editing={editing === h.id}
-      allTags={allTags.map(([t]) => t)}
+      allTags={tagNames}
       onDown={(e) => e.stopPropagation()}
       onEdit={(on) => setEditing(on ? h.id : null)}
       onPatch={(fn) => editBoard(owner!.board, (d) => { const x = d.board.find((q) => q.id === h.id); if (x) fn(x as BoardItem); })}

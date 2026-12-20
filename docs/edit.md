@@ -113,7 +113,12 @@ Without a selection the inspector shows the project:
 ![Project inspector](screenshots/edit-project.webp)
 
 - **Output**: size (1920×1080, 3840×2160, 1080×1920, 1080×1080, 1280×720), FPS (24, 25, 30, 50, 60), duration, background
-  colour.
+  colour and **Scaling**.
+  <a id="scaling"></a>**Scaling** is how footage and pictures are enlarged when the canvas is bigger than they are (720p on a 4K
+  canvas): *Bilinear* is the GPU's plain filter and the softest, *Bicubic* (the default) is cleaner and sharper, *Lanczos* is
+  the sharpest and the slowest. Ringing along edges is held back in both. Shrinking is not affected. A composition has its own
+  **Scaling** in its inspector (default: the project's). For more bite on enlarged footage, add the
+  [Sharpen](effects.md#sharpen) effect to the clip.
 - **Tags**: up to nine, each with a number, colour and label.
 - **Camera**: pan, focus depth, zoom, roll ([Camera, 3D and character layers](camera-and-3d.md#camera)).
 - **Markers**.
@@ -239,17 +244,26 @@ The checks:
   them: from *Show early* before the first word until *Hold after* the last, cut by the next line and by the clip's
   own ends. The finding says which of these cut it short. The first 30 are listed.
 
-## Preview cache
+## Frame cache
 
-View → **cache** (off by default) renders the next 5 to 60 seconds from the playhead in the background while playback is
-paused. The frames come from the real renderer at draft quality and are stored in `_phantasma/pcache/`. Cached ranges
-play at full speed and appear as a green bar on the ruler.
+Every frame the preview draws is kept: scrubbing over it again or playing through it shows the stored picture instead of
+drawing it again. Cached frames appear as a green bar on the ruler. They are stored in memory and in `_phantasma/fcache/`,
+so they survive a reload.
 
-- With an A/B range set, nothing outside the range is cached. Seconds run from the playhead (from A if it lies outside) and
-  wrap from B to A. Selecting **A/B** instead of seconds caches the whole range (10 s when no range is set).
-- Edits remove the affected frames from the bar. They are re-rendered at the next pause.
-- The folder is limited to about three times the selected duration, at most 5000 frames.
-- The cache is useful for timelines with shaders, trails or many layers.
+- A frame stays cached until something it shows changes: an edit drops only the frames it affects from the bar.
+- The cache belongs to the preview's settings: a different **resolution** or **proxies** setting draws (and caches) again.
+- While a clip's key is being looked at, or a clip is isolated, nothing is cached.
+- View → **fill cache** (off by default) draws the next 5 to 60 seconds from the playhead into the cache while the editor
+  is idle, so heavy timelines (shaders, trails, many layers) then play at full speed. With an A/B range set, nothing outside
+  the range is filled. Seconds run from the playhead (from A if it lies outside) and wrap from B to A. Selecting **A/B**
+  instead of seconds fills the whole range (10 s when no range is set).
+- View → **clear frame cache** forgets every cached frame. The folder keeps at most about 2 GB; the oldest frames go first.
+
+## Playback
+
+The preview plays along with the song: frames are drawn a few ahead, and a frame that isn't ready in time is skipped
+rather than holding up the sound. While paused, a seek always shows a whole frame: every clip at the same moment. A
+footage file that can't be decoded shows a note in the preview's corner.
 
 ## A / B range
 

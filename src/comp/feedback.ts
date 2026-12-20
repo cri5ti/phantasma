@@ -3,7 +3,7 @@
 // then the new frame is laid on top:   hist_n = T(buf_{n-1}),   buf_n = hist_n ⊕ frame_n
 // One generator draw per frame instead of N.
 //
-// Staying exact when frames arrive out of order (scrubbing, Remotion's parallel tabs render strided frames):
+// Staying exact when frames arrive out of order (scrubbing, the frame cache filling ahead, a preview jumping):
 //   · next frame, or a frame a little ahead → catch up from the stored state (simulating the frames in between)
 //   · anything else → warm up from scratch over the last K frames, K = frames until the decay makes older
 //     contributions invisible (< 1/256), capped by `warm`

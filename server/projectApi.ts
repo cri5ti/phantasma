@@ -8,6 +8,7 @@ import { listShaders } from './shaderLib';
 import { storyApi } from './storyApi';
 import { morphApi } from './morphApi';
 import { importApi } from './importApi';
+import { exportApi } from './exportApi';
 import { generating } from './generateApi';
 import { jobs, jobsApi } from './jobs';
 
@@ -17,25 +18,6 @@ export const PROJECT_FILE = 'mv.project.json';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
-interface RenderJob {
-  proc: ChildProcess | null;
-  running: boolean;
-  progress: number;
-  log: string[];
-  out?: string;
-  error?: string;
-  startedAt: number;
-  /** bundling | rendering | joining | still | done | cancelled */
-  phase?: string;
-  /** frames rendered / to render, and when the first frame landed (for the ETA) */
-  done?: number;
-  total?: number;
-  renderStartedAt?: number;
-  finishedAt?: number;
-  summary?: string;
-  opts?: Record<string, unknown>;
-  cancelled?: boolean;
-}
 
 /** what opening a project needs first: the song's analysis, the media scan (both only when missing) */
 export interface PrepState {
@@ -78,66 +60,10 @@ export function projectApi(root: string, project: string) {
   const story = storyApi(root, project);
   const morph = morphApi(root, project);
   const importer = importApi(root, project);
+  const exporter = exportApi(project);
 
-  // ---- render ------------------------------------------------------------------------------------------------------
-  let job: RenderJob | null = null;
-  /** stop the running render (it spawns headless browsers + ffmpeg: on Windows the whole tree goes, not just node) */
-  function killRender() {
-    const pid = job?.proc?.pid;
-    if (job) job.cancelled = true;
-    if (pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F']);
-    else job?.proc?.kill();
-  }
+  // ---- render: exports run in the page (src/render/export.ts) and stream into out/ (exportApi.ts) ----
 
-  function startRender(opts: Record<string, any>) {
-    const args = [path.join(root, 'scripts', 'render.mjs'), project];
-    if (opts.draft) args.push('--draft');
-    if (opts.preview) args.push('--preview');
-    if (opts.procs) args.push('--procs', String(opts.procs));
-    if (opts.priority) args.push('--priority', String(opts.priority));
-    if (opts.crf) args.push('--crf', String(opts.crf));
-    if (opts.from != null) args.push('--from', String(opts.from));
-    if (opts.to != null) args.push('--to', String(opts.to));
-    if (opts.still) args.push('--still', '--at', String(opts.at ?? 0));
-    const proc = spawn(process.execPath, args, { cwd: root });
-    const j: RenderJob = { proc, running: true, progress: 0, log: [], startedAt: Date.now(), opts, phase: opts.still ? 'still' : 'bundling' };
-    job = j;
-    // the Jobs panel follows (and can stop) the render too
-    const tr = jobs.track({ kind: 'render', title: opts.still ? 'Render still' : `Render${opts.preview ? ' preview' : opts.draft ? ' draft' : ''}`, cancel: () => killRender() });
-    tr.update({ detail: j.phase });
-    const onData = (d: Buffer) => {
-      for (const line of d.toString().split(/\r?\n/)) {
-        const clean = line.replace(/\x1b\[[0-9;]*m/g, '').trim();
-        if (!clean) continue;
-        const m = clean.match(/Rendered (\d+)\/(\d+)/) || clean.match(/Encoded (\d+)\/(\d+)/);
-        if (m) {
-          j.progress = Number(m[1]) / Number(m[2]);
-          j.done = Number(m[1]);
-          j.total = Number(m[2]);
-          if (j.done > 0 && !j.renderStartedAt) j.renderStartedAt = Date.now();
-          tr.update({ done: j.done, total: j.total, detail: j.phase });
-        }
-        const ph = clean.match(/^phase: (\w+)$/);
-        if (ph) { j.phase = ph[1]; tr.update({ detail: j.phase }); }
-        const sm = clean.match(/^\d+ frames in \d+s .*/);
-        if (sm) j.summary = sm[0];
-        const w = clean.match(/^wrote (.+)$/);
-        if (w) j.out = w[1];
-        j.log.push(clean);
-        if (j.log.length > 400) j.log.splice(0, 200);
-      }
-    };
-    proc.stdout.on('data', onData);
-    proc.stderr.on('data', onData);
-    proc.on('exit', (code) => {
-      j.running = false;
-      j.proc = null;
-      j.finishedAt = Date.now();
-      if (code !== 0 && !j.cancelled) j.error = `render exited with code ${code}`;
-      j.phase = j.cancelled ? 'cancelled' : code === 0 ? 'done' : 'failed';
-      tr.finish(code !== 0 && !j.cancelled ? j.error : undefined);
-    });
-  }
 
   // ---- opening: analysis + media scan ------------------------------------------------------------------------------
   let prep: PrepState | null = null;
@@ -178,6 +104,7 @@ export function projectApi(root: string, project: string) {
     if (await story(req, res, u, json, send)) return true;
     if (await morph(req, res, u, json, send)) return true;
     if (await importer(req, res, u, json, send)) return true;
+    if (await exporter(req, res, u, json, send)) return true;
     if (url === '/api/info') {
       const audio = fs.readdirSync(project).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
       send(res, 200, { dir: project, name: path.basename(project), audio, hasProject: fs.existsSync(FILE) });
@@ -307,12 +234,6 @@ export function projectApi(root: string, project: string) {
       send(res, 200, fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { media: [] });
       return true;
     }
-    if (url === '/api/render' && req.method === 'GET') {
-      if (!job) { send(res, 200, { running: false }); return true; }
-      const { proc, ...rest } = job;
-      send(res, 200, { ...rest, log: rest.log.slice(-200) });
-      return true;
-    }
     if (url === '/api/render/files' && req.method === 'GET') {
       const dir = path.join(project, 'out');
       const files = fs.existsSync(dir)
@@ -324,27 +245,16 @@ export function projectApi(root: string, project: string) {
       send(res, 200, { dir, files });
       return true;
     }
-    if (url === '/api/render' && req.method === 'POST') {
-      if (job?.running) { send(res, 409, { error: 'render already running' }); return true; }
-      startRender(await json());
-      send(res, 200, { ok: true });
-      return true;
-    }
-    if (url === '/api/render' && req.method === 'DELETE') {
-      killRender();
-      send(res, 200, { ok: true });
-      return true;
-    }
     return false;
   }
 
   return {
     handle,
     prepare,
-    /** something is running for this project (a render, a job, a generation): it can't be renamed now */
-    busy: () => !!job?.running || prep?.state === 'running' || jobs.busy(project) || generating(project),
-    /** the server lets go of the project (after a rename): stop its render */
-    dispose: () => { if (job?.running) killRender(); },
+    /** something is running for this project (a job, a generation): it can't be renamed now */
+    busy: () => prep?.state === 'running' || jobs.busy(project) || generating(project),
+    /** the server lets go of the project (after a rename): nothing of its own to stop (exports run in the page) */
+    dispose: () => undefined,
   };
 }
 

@@ -9,7 +9,7 @@ import { cardLabel } from '../../core/lyricBoard';
 import { boardCards, cardFiles, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isAudioSrc, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, stillOf, wOf } from '../../core/plan';
 import { namesOf, type Found, type Handle, type Names, type Place } from '../../core/planNames';
 import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, isBuiltin } from '../../core/skills';
-import type { BoardItem, MediaItem } from '../../core/types';
+import type { BoardItem, MediaItem, Project } from '../../core/types';
 import { mediaRef } from '../../core/storyboard';
 import { RefThumb } from '../stock';
 import { pasteDawBlocks } from '../daw/clipboard';
@@ -80,15 +80,31 @@ const Pic: React.FC<React.ImgHTMLAttributes<HTMLImageElement> & { src: string }>
   return <img {...p} src={n ? `${src}${src.includes('?') ? '&' : '?'}r=${n}` : src} onError={(e) => { if (n < 4) setTimeout(() => setN(n + 1), 600 * (n + 1)); onError?.(e); }} />;
 };
 
+/** the same boards as far as a name can tell: moving or resizing a card (which is most of what is done on a board) changes
+ *  none of what `@names` depend on, so it must not rebuild them or wake everything that reads them */
+const LAYOUT = new Set(['x', 'y', 'w', 'h', 'textSize']);
+/** (immer keeps what an edit did not touch, so comparing each field by identity is enough) */
+const sameFields = (a: object, b: object, skip?: Set<string>, but?: string): boolean => {
+  if (a === b) return true;
+  const ka = Object.keys(a).filter((k) => !skip?.has(k)), kb = Object.keys(b).filter((k) => !skip?.has(k));
+  return ka.length === kb.length && ka.every((k) => k in b && (k === but || Object.is((a as never)[k], (b as never)[k])));
+};
+const sameCards = (a: BoardItem[] | undefined, b: BoardItem[] | undefined): boolean =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((c, i) => sameFields(c, b[i], LAYOUT)));
+const sameBoards = (a: Project['plan'], b: Project['plan']): boolean =>
+  a === b || (!!a && !!b && sameFields(a, b, undefined, 'boards') && sameCards(a.timeline?.board, b.timeline?.board) && a.boards.length === b.boards.length
+    && a.boards.every((x, i) => x === b.boards[i] || (sameFields(x, b.boards[i], undefined, 'board') && sameCards(x.board, b.boards[i].board))));
+
 let namesCache: { main: unknown; plan: unknown; names: Names } | undefined;
-/** the project's named cards (title `@name`), recomputed when the boards change (once, for all that ask) */
+/** the project's named cards (title `@name`), rebuilt when the boards change in a way that matters to them (once, for all that ask) */
+export function namesNow(): Names {
+  const { storyboard, plan } = store.state.project;
+  const main = storyboard?.board;
+  if (!namesCache || !(sameCards(namesCache.main as BoardItem[] | undefined, main) && sameBoards(namesCache.plan as Project['plan'], plan))) namesCache = { main, plan, names: namesOf(store.state.project) };
+  return namesCache.names;
+}
 export function useNames(): Names {
-  const main = useStore((s) => s.project.storyboard?.board);
-  const plan = useStore((s) => s.project.plan);
-  return useMemo(() => {
-    if (!namesCache || namesCache.main !== main || namesCache.plan !== plan) namesCache = { main, plan, names: namesOf(store.state.project) };
-    return namesCache.names;
-  }, [main, plan]);
+  return useStore(() => namesNow());
 }
 
 /** where the words inside are read from, for their `@names`; unset: the open board */
@@ -602,7 +618,7 @@ const MainButton: React.FC<{ main: BlockAssets; asset?: Asset }> = ({ main, asse
 export const showImage = (id: string, src: string) => window.dispatchEvent(new CustomEvent('mv-card-pick', { detail: { id, src } }));
 
 /** A card is a title (optional), text and pictures: the first picture big, the rest as thumbnails to switch between. A card with nothing but pictures is just the picture. Everything else is in the right-click menu. */
-export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge, main }) => {
+const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge, main }) => {
   const thumb = media?.thumb ? media.thumb.split('/').map(encodeURIComponent).join('/') : null;
   const imgs = cardImages(b);
   const files = cardFiles(b);
@@ -677,6 +693,26 @@ export const CardView: React.FC<CardProps> = ({ b, media, selected, dim, editing
     </NameScope.Provider>
   );
 };
+
+const sameMain = (a?: BlockAssets, b?: BlockAssets) =>
+  a === b || (!!a && !!b && a.color === b.color && a.on.size === b.on.size && [...a.on].every((s) => b.on.has(s))
+    && a.assets.length === b.assets.length && a.assets.every((x, i) => x.src === b.assets[i].src && x.media === b.assets[i].media && x.at.id === b.assets[i].at.id && x.at.board === b.assets[i].at.board));
+
+/** A card that none of what it shows has changed in is not drawn again (a board of cards, one of them being dragged, drew every card at every move).
+ *  The functions it is handed are not compared: the board hands out ones that stay the same and run the latest. */
+export const CardView = React.memo(CardViewBase, (p, n) => {
+  const pk = Object.keys(p) as (keyof CardProps)[], nk = Object.keys(n) as (keyof CardProps)[];
+  if (pk.length !== nk.length) return false;
+  for (const k of nk) {
+    const a = p[k], b = n[k];
+    if (typeof b === 'function' && typeof a === 'function') continue;
+    if (k === 'page') { const x = a as CardProps['page'], y = b as CardProps['page']; if (!!x !== !!y || x?.count !== y?.count) return false; }
+    else if (k === 'judge') { const x = a as CardProps['judge'], y = b as CardProps['judge']; if (x?.board !== y?.board || x?.id !== y?.id) return false; }
+    else if (k === 'main') { if (!sameMain(a as CardProps['main'], b as CardProps['main'])) return false; }
+    else if (!Object.is(a, b)) return false;
+  }
+  return true;
+});
 
 /** A reference shown as a small numbered dot (`?` when the card it stood for is gone). Double-click goes to the source. */
 export const RefDot: React.FC<{ b: BoardItem; no: number; missing: boolean; title: string; selected: boolean; inGroup?: boolean; onDown: (e: React.MouseEvent) => void; onContext: (e: React.MouseEvent) => void; onGo: () => void }> = ({ b, no, missing, title, selected, inGroup, onDown, onContext, onGo }) => (

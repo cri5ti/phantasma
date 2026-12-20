@@ -13,7 +13,6 @@ import { engine } from './engine';
 import { FxRack } from './Fx';
 import { Knob, fmtValue } from './Knob';
 import { tip } from '../Tooltip';
-import { useZoomTarget } from '../viewZoom';
 import { alignBest, lyricsTools } from '../lyricsActions';
 import { detachLyrics, followLyrics, transcribeTrack } from './lyrics';
 import { toggleHistory } from '../history/HistoryPanel';
@@ -486,7 +485,6 @@ function useKeys() {
 
 export const DawScreen: React.FC = () => {
   useKeys();
-  useZoomTarget(true, { label: 'arrangement', zoomIn: () => zoomAt(1.5, viewWidth() / 2), zoomOut: () => zoomAt(1 / 1.5, viewWidth() / 2), fit: () => zoomFit(viewWidth()) });
   const sideOff = useStore((s) => s.sideOff);
   const daw = useStore((s) => s.project.daw);
   const [files, setFiles] = useState<DawFiles | null>(null);

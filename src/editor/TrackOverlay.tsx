@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { PlayerRef } from '@remotion/player';
+import type { Player as PlayerRef } from '../render/player';
 import { CAMERA_PARAMS, cameraMatrix, cameraState } from '../comp/common';
 import { pictureToStage, sourceView, stageToPicture } from '../comp/effects/track';
 import { evalParams } from '../core/params';

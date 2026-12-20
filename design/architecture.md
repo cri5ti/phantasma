@@ -1,7 +1,8 @@
 # phantasma — system architecture
 
-A music-video generator. A **project** is a folder with a song and footage; one editor app edits it, one Remotion
-composition renders it. Everything the app knows about a project is plain JSON on disk.
+A music-video generator. A **project** is a folder with a song and footage; one editor app edits it, one renderer
+(`src/render/`: WebGL + WebCodecs, in the browser) draws it for the preview and the export alike. Everything the app
+knows about a project is plain JSON on disk.
 
 This document is the map: what the parts are, how they talk, and the rules to follow when changing them.
 Feature specs live next to it (`lyrics.md`); user-facing usage is in [`docs/`](../docs/README.md) (the root `README.md` is the overview).
@@ -17,7 +18,7 @@ The editor has a top-bar **mode** (`Mode` in `src/editor/store.ts`). Each stage 
 | `plan` | Idea boards (multiple), image paste into `ideas/`, inline `#tags`, references → shot prompts, blocking timeline | `src/editor/plan/*`, `src/core/plan.ts`, `server/planApi.ts`, `design/plan.md` |
 | `story` | Storyboard: brief, AI shot list, stock footage search, idea board (the Plan stage's default board) | `src/editor/{StoryPanel,Board,StoryOverlay,storyActions}.ts*`, `src/core/storyboard.ts`, `server/{ai,storyApi,stock}.ts` |
 | `edit` | Track timeline + Media panel: clips (footage, generators, compositions), masks, keyframes, audio modulation | `src/editor/{App,Timeline,MediaPanel,Inspector,tracks,dopesheet}.ts*`, `src/core/{timeline,params,tempo}.ts`, `src/comp/*`, `src/gen/*` |
-| `find` / `render` | Footage browser, render queue | `FindScreen.tsx`, `RenderScreen.tsx`, `scripts/render.mjs` |
+| `find` / `render` | Footage browser, export | `FindScreen.tsx`, `RenderScreen.tsx`, `src/render/export.ts`, `scripts/render.mjs` |
 
 Data flows one way along the stages: **lyrics sheet → storyboard brief → layers → render**. The sheet writes
 `storyboard.brief.lyrics` (derived text), so the storyboard planner needs no knowledge of the sheet.
@@ -32,16 +33,19 @@ npm start -- [projectsRoot]           scripts/start.mjs
             ├─ /                      project manager page (server/manager.html)
             ├─ /api/projects…         list · new · rename · tags            (server/projects.ts)
             ├─ /p/<name>/             the editor page; on open: analyse audio + build proxies, if missing (as jobs)
+            ├─ /p/<name>/render       the render page: the renderer without the editor (headless renders, scripts/render.mjs)
             ├─ /p/<name>/<file>       the project's files (footage, _phantasma/…), ranges, no dotfiles
             └─ /p/<name>/api/*        one server/projectApi.ts per opened project, run in its scope (server/context.ts)
-                 ├─ project file read/write, backups, shaders, rigs, DAW files, media, render   (projectApi.ts)
+                 ├─ project file read/write, backups, shaders, rigs, DAW files, media, outputs   (projectApi.ts)
+                 ├─ server/exportApi.ts     /api/export/*  an export streamed into out/ as the page encodes it
+                 ├─ server/frameCacheApi.ts /api/fcache/*  the preview's frame cache on disk (_phantasma/fcache/)
                  ├─ server/jobs.ts      /api/jobs  one registry for the process (shared GPU lane), filtered per project
                  └─ server/storyApi.ts  →  /api/story  /api/stock  /api/ai  /api/media
                  ├─ server/planApi.ts    /api/plan/*    image upload into <project>/ideas/
                  ├─ server/lyrics.ts     /api/lyrics/*  transcribe · separate · refine (jobs)
                  └─ server/sheetApi.ts   /api/sheet/*   versions (parent-linked graph) · idea-board card generation · chat tool loop · meaning analysis · cmudict
 
-npm run render -- <projectDir>        scripts/render.mjs  → Remotion (src/remotion/Root.tsx → src/comp/MV.tsx)
+npm run render -- <projectDir>        scripts/render.mjs  → this server + headless Chrome on /p/<name>/render (src/render/export.ts)
 npm run analyze / media               scripts/analyze.mjs, scripts/media.mjs (+ analyze/*.py)
 ```
 
@@ -71,8 +75,9 @@ morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/seg
   lyrics/versions/<id>.json    saved sheet versions (user content: commit-worthy, NOT regenerable)
   lyrics/chat.json             lyrics chat thread
   _phantasma/                      generated / regenerable: analysis.json, proxies, thumbs, backups/, ai-log/,
-                               lyrics/ (transcript, vocals stem), lyrics-analysis.json (AI meaning cache)
-  out/                         renders
+                               lyrics/ (transcript, vocals stem), lyrics-analysis.json (AI meaning cache),
+                               fcache/ (the preview's rendered frames)
+  out/                         renders (exports)
   .env                         API keys (never commit; never print)
 ```
 
@@ -94,20 +99,47 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 
 ## 5. Rendering model
 
-- `src/comp/MV.tsx` renders a `Project` at a given frame: the clips of a composition in stacking order
-  (`core/timeline.ts`: tracks bottom → top, later start on top within a track) → generators (`src/gen/registry.ts`)
-  drawn to canvas or WebGL, footage in Remotion Sequences, composited with blend modes, masks, clip-to-below, filters.
-- Compositions nest: a `comp` clip renders the comp's stack on its local clock (t − start + in-point). Audio, tempo
-  and lyrics are handed down as *shifted views* (`AudioData.shifted`, `Tempo.shifted`, `shiftLyrics`) so everything
-  inside reads local time but reacts to the song where it plays. Nested footage is placed with a frame base
-  (`Env.f0`), not nested Sequences. Old projects (no tracks) are normalised on the fly (`normalizeProject`, an
-  order-safe packing), in the renderer and on editor load.
+One renderer, `src/render/`, draws every picture: the editor's preview, its frame cache, exports and command-line
+renders. What the preview shows is what the file gets.
+
+- `engine.ts` (`Engine`) draws a `Project` (or one composition) at a frame onto a canvas. Before drawing it loads
+  everything the frame shows — the song's analysis, fonts, shaders, skeletons, morphs, pictures and the decoded footage
+  frame of every clip at that moment — then draws in one go: a frame is always one whole moment. `strict` (exports):
+  anything missing or failing stops the render instead of drawing without it (`problems.ts`).
+- `frame.ts` is the drawing: the clips of a composition in stacking order (`core/timeline.ts`: tracks bottom → top,
+  later start on top within a track). Each clip becomes a picture — a decoded footage frame, a still, a generator's
+  canvas (`src/gen/registry.ts`, trails, effects and masks drawn in), the output of its pixel effects (`comp/effects`),
+  a nested composition's buffer — gets its look (colour effects, tint, the look filters: `look.ts`) and is placed and
+  blended onto the frame by the compositor.
+- `gl.ts` (`Compositor`): one WebGL2 context, premultiplied RGBA in 16-bit float buffers. A clip is composited in one
+  full-screen pass: each output pixel finds its source through the inverse of the clip's placement (a 3 × 3 homography
+  from `core/xform.ts`, so 3D turns are perspective-correct), takes opacity and mask (masks live before the camera) and
+  is blended with the W3C formulas (the same maths as CSS `mix-blend-mode`, so projects look as they did).
+- Footage: `video/decode.worker.ts` demuxes (mediabunny) and decodes (WebCodecs) off the main thread, one forward
+  cursor per file, so playback and exports decode each packet once; `video/frames.ts` hands frames out and keeps the
+  last few per file. Which source second a clip shows is `core/remap.ts` `sourceTime` (in-point, speed, loop, hold,
+  time remap) — the same for every clip, with optical-flow copies and proxies swapped in by `videoAt`.
+- Colour: video goes through the browser's own colour conversion (texture upload of the VideoFrame) and comes back
+  out through its encoder's inverse, so an export decodes to what the preview showed.
+- Compositions nest: a `comp` clip draws the comp's stack on its local clock (t − start + in-point) into a buffer.
+  Audio, tempo and lyrics are handed down as *shifted views* (`AudioData.shifted`, `Tempo.shifted`, `shiftLyrics`) so
+  everything inside reads local time but reacts to the song where it plays. Old projects (no tracks) are normalised
+  on the fly (`normalizeProject`), in the renderer and on editor load.
 - Parameters are evaluated per frame by `src/core/params.ts` from keyframes + modulation sources (audio scalars,
   tempo phase, LFO …). Audio features come from `AudioData` (`src/core/audio.ts`): per-frame scalars `rms bass mid high
   onset centroid` and a spectrum, from `_phantasma/analysis.json` + binary.
 - **Determinism is a hard rule.** A frame must depend only on (project, frame number). Particles are closed-form per
-  particle; feedback trails warm up from stored state or replay a window. Anything stateful must be scrub- and
-  parallel-render-safe. `scripts/render.mjs` renders contiguous chunks in parallel processes for that reason.
+  particle; feedback trails warm up from stored state or replay a window. Anything stateful must be scrub-safe: the
+  preview jumps around and caches frames by content.
+- The preview (`player.ts`, wired up in `src/editor/previewCache.ts`): paused, a seek draws one frame (newest request
+  wins); playing, frames are made a few ahead on the song's clock (`song.ts`, Web Audio) and the newest ready one is
+  shown each refresh — late frames are skipped, the sound never waits. Resolution ¼ / ½ / full draws the whole picture
+  at that size. Every frame drawn is kept in the frame cache (`frameCache.ts`: memory + WebP files in
+  `_phantasma/fcache/`, encoded by `video/cache.worker.ts`) under a content key (`frameHash.ts`): an edit only redraws
+  the frames it touches. The background fill draws the next seconds into the cache while idle.
+- Export (`export.ts`): its own `Engine` at the preset's quality, frames handed to `video/encode.worker.ts` (WebCodecs
+  H.264 / HEVC + AAC, muxed by mediabunny) and streamed into `out/` through `/api/export/*` as the file grows. The
+  render page (`src/editor/render.tsx`, `/p/<name>/render`) runs the same export for `scripts/render.mjs`.
 - Adding a generator: write a `GenDef` (params + draw) and append it to `src/gen/registry.ts`; the editor UI is
   generated from its param definitions.
 
@@ -163,14 +195,15 @@ Pure logic that both the editor and renderer need lives in `src/core` and has **
 | New timeline lane in the lyrics stage | `src/editor/lyrics/VTimeline.tsx` (`LANES`), `state.ts` (`Lane`) |
 | Project schema change | `src/core/types.ts`; keep old projects loading (default/migrate on read) |
 | Timeline model (tracks, stacking, comps) | `src/core/timeline.ts` (pure), `src/editor/tracks.ts` (editing actions), `Timeline.tsx` |
-| Optical flow (smooth slow motion) | `analyze/flow.py` (RAFT, bakes `_phantasma/flow/<id>-x<N>.mp4`), `server/flowApi.ts` (jobs), `src/editor/flowActions.ts`, layer param `flow` (`comp/common.ts`), file swap in `MediaLayer` |
-| Preview cache (green bar) | `server/previewCache.ts` (background `renderFrames` → `_phantasma/pcache/f<frame>-<hash>.jpg`), `src/editor/previewCache.ts` (per-frame content hash, fill / prefetch, `MV skip`) |
-| Clip effects | `src/comp/effects/` (registry + pipeline; add a built-in there), `src/core/effects.ts` (data, tolerant reads), `useEffects.ts` (footage canvas), `src/editor/{EffectsPanel,EffectChoices,effectActions}`; keyframe paths `e.<effectId>.<key>` (`dopesheet.ts`) |
-| Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math), `ColorDef` in `MV.tsx` (SVG filter), `comp/effects/grade.ts` (the same on the GPU) |
-| Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` (`server/projectApi.ts`) + `/_lib/shaders/` (`server/app.ts`); a render gets the library as the `shaderLib` prop (`server/shaderLib.ts`, `scripts/lib.mjs`) |
-| Transitions | `src/core/transitions.ts` (model, windows), `src/comp/transDefs.ts` (names / params), `MV.tsx` `Stack` + `ShaderTransition`, `src/comp/tap.ts` (clips hand their picture to the shader) |
+| Optical flow (smooth slow motion) | `analyze/flow.py` (RAFT, bakes `_phantasma/flow/<id>-x<N>.mp4`), `server/flowApi.ts` (jobs), `src/editor/flowActions.ts`, layer param `flow` (`comp/common.ts`), file swap in `videoAt` (`render/frame.ts`) |
+| Renderer (preview + export) | `src/render/` — `engine.ts` (loading + one frame), `frame.ts` (the stack, clips, transitions, comps), `gl.ts` (compositor: blend modes, placement, look passes, blur), `look.ts`, `video/` (decode / encode / cache workers), `export.ts`, `player.ts`, `song.ts`; render page `src/editor/render.tsx` |
+| Preview + frame cache (green bar) | `src/editor/previewCache.ts` (the player, scene + timing from the store, fill window), `src/render/{frameCache,frameHash}.ts` (memory + disk, content keys: bump `RENDER_VERSION` when the renderer draws differently), `server/frameCacheApi.ts` |
+| Clip effects | `src/comp/effects/` (registry + pipeline; add a built-in there), `src/core/effects.ts` (data, tolerant reads), `src/render/frame.ts` (where clips run them), `src/editor/{EffectsPanel,EffectChoices,effectActions}`; keyframe paths `e.<effectId>.<key>` (`dopesheet.ts`) |
+| Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math), `src/render/look.ts` + `gl.ts` LOOK (the compositor's pass), `comp/effects/grade.ts` (the same on the GPU, before a pixel effect) |
+| Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` (`server/projectApi.ts`) + `/_lib/shaders/` (`server/app.ts`); the render page fetches them like the editor |
+| Transitions | `src/core/transitions.ts` (model, windows), `src/comp/transDefs.ts` (names / params), `src/render/frame.ts` `drawStack` + `drawShaderTransition` (both clips drawn on their own, then the shader) |
 | Add dropdowns | `src/editor/PickMenu.tsx` (+ effect, + Generator, transition picker) |
-| DAW mix → video (bounce, analysis, hookup) | `src/editor/daw/mixdown.ts` (watch → chunked offline render → `PUT /api/daw/out` → JS analysis), `src/core/mixAnalysis.ts` (port of `analyze.py`'s features), `songFile` / `analysisDir` / `feedsVideo` in `src/core/daw.ts` (used by `MV.tsx`; mirrored in `scripts/render.mjs`) |
+| DAW mix → video (bounce, analysis, hookup) | `src/editor/daw/mixdown.ts` (watch → chunked offline render → `PUT /api/daw/out` → JS analysis), `src/core/mixAnalysis.ts` (port of `analyze.py`'s features), `songFile` / `analysisDir` / `feedsVideo` in `src/core/daw.ts` (used by `src/render/engine.ts` and `export.ts`) |
 | History (actions, snapshots, scopes) | `design/history.md` — `src/core/history.ts`, `src/editor/history/*`, `store.edit` (the action log), `server/historyApi.ts` |
 | Tooltips | `src/editor/Tooltip.tsx`: `TooltipHost` upgrades every `title` (convention: `short text (Key) — detail`); `tip(text, detail, keys)` for explicit ones |
 | DAW stage (stems, blocks, mixer, fx) | `src/core/daw.ts` (pure: silence → blocks, tempo estimate, split/carve, grid + snap, fx defaults), `src/editor/daw/engine.ts` (decode, peaks, strips, scheduling), `effects.ts` (Web Audio graphs, any `BaseAudioContext`), `state.ts` (UI state + session edits), `Arrange.tsx` (canvas + hit-testing), `Fx.tsx` |

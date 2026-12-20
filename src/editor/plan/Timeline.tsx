@@ -16,7 +16,6 @@ import { CueEditor, cueMeasure } from '../CueEditor';
 import { store, useStore } from '../store';
 import { EnvStrips, stemsHeight, WAVE_H } from '../tlEnv';
 import { tip } from '../Tooltip';
-import { useZoomTarget } from '../viewZoom';
 import { labelSection, mergeSection, moveBoundary, sectionsToBoard, splitSection } from './actions';
 import { blockCards } from './blocks';
 import { Img } from './Card';
@@ -293,7 +292,6 @@ export const PlanTimeline: React.FC<{ boardId: string }> = ({ boardId }) => {
   const tlFocus = usePlan((s) => s.tlFocus);
   useEffect(() => { if (!tlFocus) return; pl.set({ tlFocus: null }); focusSection(tlFocus.id); }, [tlFocus?.n]);
 
-  useZoomTarget(true, { label: 'plan timeline', zoomIn: () => setZoom(z * 1.4), zoomOut: () => setZoom(z / 1.4), fit: () => setZoom(null) });
 
   // ---- playback: the editor's player plays the song; the playhead, the clock and the view follow it ----------------
   const playing = useStore((s) => s.playing);

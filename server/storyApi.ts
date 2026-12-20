@@ -2,7 +2,7 @@
 import { flowApi } from './flowApi';
 import { trackApi } from './trackApi';
 import { jobs } from './jobs';
-import { previewCacheApi } from './previewCache';
+import { frameCacheApi } from './frameCacheApi';
 import { acceptIntoFootage, DEFAULT_MEDIA_FOLDERS, mediaFolders, mediaOnDisk, projectFolders, stockDir } from './mediaFolders';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -71,7 +71,7 @@ export function storyApi(root: string, project: string) {
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
   const track = trackApi(root, project);
-  const pcache = previewCacheApi(root, project);
+  const fcache = frameCacheApi(project, '_phantasma');
 
   return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
@@ -79,7 +79,7 @@ export function storyApi(root: string, project: string) {
     if (p === '/api/timelines' || p.startsWith('/api/timelines/')) return timelines(req, res, url, body, send);
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
     if (p === '/api/track') return track(req, res, url, body, send);
-    if (p.startsWith('/api/pcache/')) return pcache(req, res, url, body, send);
+    if (p.startsWith('/api/fcache/')) return fcache(req, res, url, send);
     if (p.startsWith('/api/generate/')) return generate(req, res, url, body, send);
     if (p === '/api/skills' || p.startsWith('/api/skills/')) return skills(req, res, url, body, send);
     if (p.startsWith('/api/plan/ai/')) return ideasChat(req, res, url, body, send);
