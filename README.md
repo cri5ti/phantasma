@@ -8,7 +8,7 @@
 Phantasma is a music video editor that runs locally in the browser. It covers writing lyrics, arranging the audio,
 planning shots, collecting footage, editing and rendering.
 
-![The phantasma editor: media on the left, the preview in the middle, properties on the right and the timeline below](docs/screenshots/editor.webp)
+![The phantasma editor: media on the left, the preview in the middle, a clip's properties on the right and the timeline below](docs/screenshots/editor.webp)
 
 A project is a folder that holds the song, the footage and a JSON file with the edit. Each stage is a tab at the top of the
 editor. Editing and rendering run on the local machine, and the render matches the editor's preview. Data leaves the machine
@@ -19,6 +19,7 @@ only for the AI features, transcription and stock search that are enabled by the
 Music videos made with phantasma, from the [Alt Delight](https://www.youtube.com/@altdelight) channel:
 
 <p align="center">
+  <a href="https://www.youtube.com/watch?v=cJEneNS0T2Y"><img src="docs/examples/cJEneNS0T2Y.webp" width="400" alt="Terrible Liar on YouTube"></a>
   <a href="https://www.youtube.com/watch?v=xDq_yqjfIJ4"><img src="docs/examples/xDq_yqjfIJ4.webp" width="400" alt="A Little Less Grown-Up on YouTube"></a>
   <a href="https://www.youtube.com/watch?v=Q5BEcgbGk4g"><img src="docs/examples/Q5BEcgbGk4g.webp" width="400" alt="End of the World on YouTube"></a>
   <a href="https://www.youtube.com/watch?v=ze5qYAlu7pE"><img src="docs/examples/ze5qYAlu7pE.webp" width="400" alt="Midnight Train on YouTube"></a>
@@ -41,10 +42,13 @@ More videos: subscribe to [Alt Delight on YouTube](https://www.youtube.com/@altd
 
 ## Plan
 
-![The Plan stage: frames of cards with pictures and tags above a timeline of the song](docs/screenshots/plan.webp)
+![The Plan stage: reference sheets on a board above a timeline of the song cut into sections](docs/screenshots/plan.webp)
 
 - A canvas of cards with text, pictures, `#tags` and `@name` references, arranged in frames, groups and pages.
-- A blocking timeline under the song's waveform.
+- A timeline of song sections under the waveform, with cues. Sections go onto a board as blocks, each holding candidate
+  pictures and clips, and one of them can be made the "main" that goes onto the Edit timeline.
+- Splitting a picture grid into cards, and audio cards from DAW blocks.
+- An AI chat that can act on the plan: block out the song, add cues, build boards and cards. Each action is an undo step.
 - Text, picture and video generation through several services, or the built-in mock without accounts.
 - Reusable prompt-writing instructions as skills.
 
@@ -52,7 +56,7 @@ Details: [Plan](docs/plan.md), [Generation](docs/generate.md), [Skills](docs/ski
 
 ## Lyrics
 
-![The Lyrics stage: blocks and lines next to a timeline in bars with layers and an energy curve](docs/screenshots/lyrics.webp)
+![The Lyrics stage: the sheet next to a timeline in bars with layer columns, and the AI chat](docs/screenshots/lyrics.webp)
 
 - Verses and choruses laid out in bars at a planned tempo, before the song exists.
 - Syllable counts and rhyme analysis, arrangement layers, and an energy curve.
@@ -63,7 +67,7 @@ Details: [Lyrics](docs/lyrics.md).
 
 ## DAW
 
-![The DAW: six stem tracks with blocks and an equaliser open on the drums](docs/screenshots/daw.webp)
+![The DAW: twelve tracks of blocks, with the drum track selected](docs/screenshots/daw.webp)
 
 - Each stem becomes a track cut into blocks at its silences. The tempo is detected from the drums.
 - Move, trim, split and loop blocks. EQ, compression, delay and reverb per track.
@@ -73,9 +77,9 @@ Details: [DAW](docs/daw.md).
 
 ## Media
 
-![The Media stage: footage, pictures and compositions](docs/screenshots/media.webp)
+![The Media stage: generated clips with their usage counts, and the composition](docs/screenshots/media.webp)
 
-- Library of pictures, videos and compositions from the project's media folders.
+- Library of pictures, videos and compositions from the project's media folders, with where each clip is used.
 - Splitting a picture into tiles.
 - Stock footage search with recorded attribution.
 
@@ -86,13 +90,19 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 ![The Edit stage with the clip inspector open](docs/screenshots/edit-clip-inspector.webp)
 
 - Tracks and clips, nested compositions, blend modes, masks, fades and cross fades.
-- Stackable effects: colour grading, green screen, edge blur and a library of shader effects.
-- Transitions: cross fades, morphs and shader transitions.
+- Stackable effects: colour grading, match shot, green screen, edge blur, sharpen, motion blur and a library of shader
+  effects.
+- Transitions: cross fades, morphs, shader transitions and a smooth cut that hides a jump cut with GPU optical flow.
+- Path masks drawn with curve points and keyframed, and motion tracking of an outline that a layer can follow.
+- Analyzers that flag blank screens, clips that leave an edge uncovered, loops that restart, frame rate mismatches and
+  lyrics that are on screen too briefly.
 - Keyframes on nearly every setting, with dopesheet and graph editors, and time remapping.
 - Audio-driven animation: settings can follow loudness, frequency bands, onsets, beats and bars.
 - Visualizers, particles, GLSL shader generators and word-timed lyrics.
 - 3D card rotation, camera parallax, cut-out character rigs and mesh deformation.
 - GLSL files in the project, reloaded on save.
+
+![The transition panel of a smooth cut](docs/screenshots/edit-smooth-cut.webp)
 
 ![Five frames of a moon turning into a lantern](docs/screenshots/frames-morph.webp)
 
@@ -108,11 +118,12 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 
 ## Render
 
-![The Render stage: quality presets, range and the output list](docs/screenshots/render.webp)
+![The Render stage: quality presets, range, encoding, export for DaVinci Resolve and the output list](docs/screenshots/render.webp)
 
-- Preview, Draft and Final quality.
-- Whole song, the A to B range, a custom range or from the playhead.
-- Parallel rendering in slices, and single-frame stills.
+- Preview, Draft and Final quality, H.264 or HEVC, from the browser's WebGL renderer and the GPU's video encoder: the
+  render uses the editor's own engine, so it matches the preview. It also runs from the command line.
+- Whole song, the A to B range, a custom range or from the playhead, and single-frame stills.
+- Export of the timeline, or of a composition, as FCPXML for DaVinci Resolve or Final Cut.
 
 Details: [Render](docs/render.md).
 
@@ -120,7 +131,8 @@ Details: [Render](docs/render.md).
 
 ![The project manager](docs/screenshots/manager.webp)
 
-- The project manager lists, creates and opens projects ([Project manager](docs/project-manager.md)).
+- One server serves every project folder, each at its own address. The project manager lists, creates, renames, deletes
+  and opens projects ([Project manager](docs/project-manager.md)).
 - History records every edit and keeps named snapshots with fork and diff ([History](docs/history.md)).
 
 ## Quick start

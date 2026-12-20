@@ -10,6 +10,7 @@ import { exportVideo, PRESETS as EXPORT_PRESETS, type ExportPreset, type ExportP
 import { mixState } from './daw/mixdown';
 import { feedsVideo } from '../core/daw';
 import { getPlayer } from './previewCache';
+import { chime } from './chime';
 
 // ---- shared job state (topbar status + this screen) --------------------------------------------------
 interface Job extends Partial<ExportProgress> {
@@ -73,6 +74,7 @@ export async function startRender(opts: { preset?: ExportPreset; from?: number; 
   job = { ...end, running: false, progress: end.total ? end.done / end.total : 0, opts };
   abort = null;
   changed();
+  if (end.phase === 'done') chime(Date.now() - (end.startedAt ?? Date.now()));
 }
 export const cancelRender = () => abort?.abort();
 

@@ -6,7 +6,7 @@ The Lyrics stage holds the lyric sheet: song structure in bars at a planned temp
 layers and an energy curve. The sheet can be written before a recording exists and aligned to the recording afterwards.
 Design notes: [design/lyrics.md](../design/lyrics.md).
 
-![Lyrics stage with blocks and lines on the left and a vertical bar timeline with layer columns and an energy curve on the right](screenshots/lyrics.webp)
+![Lyrics stage with the sheet on the left, a vertical bar timeline with layer columns in the middle and the AI chat on the right](screenshots/lyrics.webp)
 
 ## Header
 

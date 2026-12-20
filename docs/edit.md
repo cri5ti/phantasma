@@ -6,7 +6,7 @@ The Edit stage is the video timeline. Related pages: [Animation](animation.md), 
 [Effects](effects.md), [Green screen](green-screen.md), [Generators](generators.md), [Morphing](morphing.md),
 [Time remapping](time-remap.md), [Compositions](compositions.md), [Camera, 3D and character layers](camera-and-3d.md).
 
-![Edit stage with the Media panel, player, inspector and timeline](screenshots/editor.webp)
+![Edit stage inside a composition: the Media panel, the player, a clip's inspector with smooth cut transitions and a Channels effect, and the timeline](screenshots/editor.webp)
 
 ## Layout
 
@@ -184,6 +184,8 @@ tools take over the player, and the button gives it back:
 A short how-to appears the first time the mask controls are shown; close it with × and it stays away (it is remembered
 by the browser, under `mv.tip.mask` in local storage).
 
+![A path mask with curve points drawn round a face, and its shape settings in the inspector](screenshots/edit-path-mask.webp)
+
 ### Animating a path
 
 Each shape has a **Path** row with the usual keyframe buttons (previous key, ◇ add / remove at the playhead, next key, easing
@@ -216,6 +218,8 @@ and the playhead moves to the moment. Checks run a moment after you stop editing
   ones again.
 - The eye on a section turns that check off (remembered on this machine); switched-off checks are listed at the bottom
   of the list to turn back on.
+
+![The analyzers list with one finding: a clip faded out the whole time, marked on the timeline](screenshots/edit-analyzers.webp)
 
 The checks:
 

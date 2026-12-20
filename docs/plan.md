@@ -5,7 +5,7 @@
 Plan is a canvas of cards with a timeline beneath it. Cards hold ideas, references and prompts. The timeline blocks the
 song out into sections, and each section can be put on a board to plan around it.
 
-![Plan stage with two frames of cards, a moodboard in the side panel and the timeline below](screenshots/plan.webp)
+![Plan stage: a board of character and location reference sheets, the boards list on the left and the song as sections on the timeline below](screenshots/plan.webp)
 
 Related pages: [Generation](generate.md), [Skills](skills.md). Design notes: [design/plan.md](../design/plan.md).
 
@@ -133,6 +133,8 @@ The strip at the bottom is the whole song, cut into sections. It starts as one s
 - Background layers: **Wave** (song waveform), **DAW** (stems), **Lyrics** (lines).
 - The sections also show on the Edit timeline as the **P** layer (the layer ticks in the ruler header).
 
+![A board with one block per song section: each block has the section's script, candidate pictures and clips](screenshots/plan-sections.webp)
+
 ## AI panel
 
 - Chat that receives the board as context. **Ideas** proposes cards. **Images** drives local image generation.
@@ -166,6 +168,8 @@ Examples:
   picture made of several into one card per picture (the grid is found from the gutters, or give rows × cols), then
   titles and describes them (new text never removes a card's picture). "Cut out the character on the left" crops regions into new cards. The source card is
   never changed; new cards go next to it, or below what is already there.
+
+![The Ideas chat with act ticked: a request to build the reference cards, the answer, and the list of what it did](screenshots/plan-ai.webp)
 
 What it did is listed under its answer. Every action is its own undo step (**Ctrl+Z**), labelled "AI · …" in the
 history. Untick **act** for brainstorming only; while a skill is running the chat does not act.

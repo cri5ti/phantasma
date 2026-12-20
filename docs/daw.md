@@ -13,7 +13,7 @@ Stems and zips of stems can also be dropped anywhere in the editor or added with
 
 The session is saved in `mv.project.json` and is undoable. Audio is processed locally with Web Audio.
 
-![DAW with six tracks, the drum track selected, EQ and compressor in the inspector and the whole song as a strip below](screenshots/daw.webp)
+![DAW with twelve stem tracks, the drum track selected and its volume, pan, effects and block detection in the inspector](screenshots/daw.webp)
 
 ## Header
 
