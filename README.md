@@ -77,7 +77,7 @@ Details: [DAW](docs/daw.md).
 
 ## Media
 
-![The Media stage: generated clips with their usage counts, and the composition](docs/screenshots/media.webp)
+![The Media stage in details mode: the composition and a table of clips with size, duration, frame rate and a footage-use bar showing which part of each is on the timeline](docs/screenshots/media.webp)
 
 - Library of pictures, videos and compositions from the project's media folders, with where each clip is used.
 - Splitting a picture into tiles.

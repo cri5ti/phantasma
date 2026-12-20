@@ -5,7 +5,7 @@
 The Media stage lists the footage in the project's media folders and the compositions of the project. The same panel is
 available in [Edit](edit.md) on the left of the player.
 
-![Media library: the composition, the timeline and twenty generated clips with their durations and usage counts](screenshots/media.webp)
+![Media library in details mode: the composition, the timeline and twenty generated clips with size, duration, frame rate and footage use](screenshots/media.webp)
 
 ## Library
 
