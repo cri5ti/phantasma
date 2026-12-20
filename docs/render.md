@@ -7,7 +7,7 @@
 The export draws every frame with the same renderer as the preview, so the file looks like what the editor shows. It runs
 in the editor's tab: frames are encoded on the GPU as they are drawn and written into `out/` as the file grows.
 
-![Render stage after a six-second preview render: quality, range, a finished progress card and the output list](screenshots/render.webp)
+![Render stage: quality presets, range, encoding, the Resolve export and the list of rendered files](screenshots/render.webp)
 
 ## Settings
 
@@ -28,6 +28,8 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
   while another stage is open. **Cancel** stops the render and removes the unfinished file.
 - The preview stops playing while a render runs. Keep the tab open until the render finishes: closing or reloading it
   stops the render.
+- A soft two-note chime plays when a render finishes after 5 seconds or more. Generations, analyses and other background
+  jobs chime the same way. To turn it off, run `localStorage['mv.chime'] = '0'` in the browser console.
 
 ![Render in progress: 28 of 180 frames at 26 frames per second](screenshots/render-running.webp)
 
@@ -38,6 +40,12 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
 - Clicking an output opens it in a new tab. The button beside it copies its full path.
 - A failed render shows its cause on the progress card: a footage file that can't be read or decoded, a shader or skeleton
   with errors. A final render never comes out silently without a part of the picture.
+
+## Editing app
+
+**Export timeline for DaVinci Resolve** writes the main timeline as FCPXML to `timelines/<project>.fcpxml`, for
+Resolve (File ▸ Import ▸ Timeline) or Final Cut. What it keeps and drops is listed under
+[FCPXML export](compositions.md#fcpxml-export).
 
 ## Errors
 

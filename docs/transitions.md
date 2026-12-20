@@ -27,6 +27,8 @@ on both sides of the cut. The flow is estimated on the graphics card for every f
 to be analysed beforehand and the preview and the render agree. A browser without float render targets, and cuts that
 touch a composition clip, cross fade instead.
 
+![The transition panel for a smooth cut: length, before and after the cut, alignment, easing, warp and smoothness](screenshots/edit-smooth-cut.webp)
+
 - **Length**: short. A new smooth cut starts at 0.3 s (0.15 s each side), 0.2–0.5 s usually hides a jump best. The
   outgoing clip plays on past the cut and the incoming one starts early, so both need that much footage as handles.
 - **Warp**: how much of the motion is followed. 0 is a plain cross fade.

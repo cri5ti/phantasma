@@ -13,28 +13,28 @@ are in [design/](../design/).
 ## Setup
 
 - [Getting started](getting-started.md): requirements, installation, project folders, API keys, local AI tools, command line
-- [Project manager](project-manager.md): listing, filtering and opening projects
+- [Project manager](project-manager.md): listing, filtering, creating and opening projects
 - [Interface](interface.md): top bar, view menu, panels, save state
 
 ## Stages
 
-- [Plan](plan.md): boards of cards, frames, pages, a timeline of sections
+- [Plan](plan.md): boards of cards, frames, pages, a timeline of sections, an AI that can act on the plan
   - [Generation](generate.md): text, picture and video generation from cards
   - [Skills](skills.md): reusable prompt-writing instructions
 - [Lyrics](lyrics.md): sheet, bar timeline, analysis, word timing, AI chat, export
 - [DAW](daw.md): stems, blocks, mixing, effects, mix to video
 - [Media](media.md): library, tile splitting, stock footage
-- [Edit](edit.md): player, timeline, tracks, clips, inspector, tempo map
+- [Edit](edit.md): player, timeline, tracks, clips, inspector, tempo map, masks, analyzers
   - [Animation](animation.md): keyframes, dopesheet, graph, easings, audio modulation
-  - [Transitions](transitions.md): cross fades, shader transitions, timing
-  - [Effects](effects.md): colour, edge blur, handheld camera, shader effects
+  - [Transitions](transitions.md): cross fades, smooth cut, shader transitions, timing
+  - [Effects](effects.md): colour, match shot, edge blur, sharpen, motion blur, handheld camera, motion track, shader effects
   - [Green screen](green-screen.md)
   - [Generators](generators.md): visualizers, particles, text, lyrics, trails, fills
   - [Morphing](morphing.md): point meshes, layers, mattes, flow
   - [Time remapping](time-remap.md): speed, holds, reverse, optical flow
   - [Compositions](compositions.md): nesting, FCPXML import / export
   - [Camera, 3D and character layers](camera-and-3d.md): camera, transform handles, 3D cards, rigs, mesh deform
-- [Render](render.md): quality presets, ranges, output
+- [Render](render.md): quality presets, ranges, output, export to DaVinci Resolve
 - [History](history.md): actions and snapshots
 
 ## Reference
@@ -45,6 +45,7 @@ are in [design/](../design/).
 
 ## Screenshots
 
-The screenshots show a demo project, Paper Lanterns: a 2:20 song with six stems, sixteen pictures and clips, a lyric sheet,
-a plan board and a 23-clip timeline. The song was synthesised and the pictures were generated locally with an image model
-for these pages. The project is not part of the repository.
+Most screenshots show *Terrible Liar*, the project behind [the music video of the same name](https://www.youtube.com/watch?v=cJEneNS0T2Y):
+a 3:52 song with twelve audio tracks, a lyric sheet, plan boards and a composition of 23 generated clips. The pictures and clips
+were generated for that video. The older Edit, Effects, Morph and Generation screenshots show a demo project, Paper Lanterns, a
+2:20 song with synthesised audio and pictures generated locally for these pages. Neither project is part of the repository.

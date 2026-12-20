@@ -3,6 +3,7 @@
 // Polls fast while something runs, slowly otherwise (jobs started by another tab / script show up too).
 import { isGenActive, isUnread, type GenRow } from '../core/gen';
 import { reloadTrack } from '../gen/trackData';
+import { chime } from './chime';
 import { trackProgress } from './trackProgress';
 import { reloadMedia } from './storyActions';
 import { store } from './store';
@@ -21,6 +22,9 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let started = false;
 /** counts the looks: an answer older than the last one (or than a change made here) is dropped */
 let look = 0;
+/** jobs and generations already seen finished (the first look only learns them: opening the editor stays silent) */
+const finished = new Set<string>();
+let primed = false;
 
 async function list<T>(path: string): Promise<T[] | null> {
   try { const j = await (await fetch(path)).json(); return Array.isArray(j.jobs) ? j.jobs : null; } catch { return null; /* server restarting */ }
@@ -40,9 +44,22 @@ async function poll() {
     for (const j of jobs) if (j.kind === 'track' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done' && typeof j.meta.key === 'string') reloadTrack(j.meta.key);
     if (jobs.some((j) => j.kind === 'flow' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done')) void reloadMedia();
   }
+  chimeForNew(jobs, gens);
   if (gens && JSON.stringify(gens) !== JSON.stringify(store.state.gens)) store.set({ gens });
   clearTimeout(timer);
   timer = setTimeout(poll, jobs?.some(jobActive) || store.state.gens.some(isGenActive) ? 700 : 6000);
+}
+
+/** a chime for what finished since the last look, if it took a while */
+function chimeForNew(jobs: JobView[] | null, gens: GenRow[] | null) {
+  const ended: { key: string; ms: number }[] = [];
+  for (const j of otherJobs(jobs ?? [])) if (j.state === 'done') ended.push({ key: `j${j.id}`, ms: (j.finishedAt ?? Date.now()) - (j.startedAt ?? j.queuedAt) });
+  for (const g of gens ?? []) if (g.status === 'done') ended.push({ key: `g${g.id}`, ms: (g.endedAt ?? Date.now()) - g.at });
+  const fresh = ended.filter((e) => !finished.has(e.key));
+  for (const e of fresh) finished.add(e.key);
+  // the first look of each list only learns what was already done
+  if (primed) chime(Math.max(0, ...fresh.map((e) => e.ms)));
+  if (jobs && gens) primed = true;
 }
 
 /** look now (after starting something) and keep looking */
