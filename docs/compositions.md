@@ -46,3 +46,27 @@ Behaviour:
 - Audio is not imported. When the project's song is on the timeline, **Audition at** lines the composition up with it.
 
 Skipped: titles, generators, effects, crop, blend modes and multicam clips. The message after the import lists them.
+
+## FCPXML export
+
+The other way: the main timeline (**Render** stage → **Editing app** → *Export timeline for DaVinci Resolve*) or one
+composition (right-click it in Media → **Export for DaVinci Resolve**) is written as FCPXML to
+`timelines/<name>.fcpxml` in the project folder. In Resolve: File ▸ Import ▸ Timeline. It is listed under **Timelines**
+too, so it can be imported back.
+
+Exported (the same set as the import):
+
+- video and picture clips with their timing and in-points, on one lane per track (clips that overlap on a track get a lane each);
+- retimes: speed, or time remap as a time map (optical flow is flagged);
+- position, zoom, rotation and opacity with their keyframes (easings that FCPXML has no name for are sampled), flips,
+  *Width ×*, the transform centre (as the anchor), fit / fill;
+- cross fades (a row with them becomes a storyline), fade in / out (as opacity keys), disabled clips and hidden tracks;
+- compositions as compound clips;
+- the song, as an audio clip on lane −1 (a composition's starts at its **Audition at** point).
+
+Footage is referenced by its path in the project folder (`file://`), nothing is copied.
+
+Not exported, listed in the message afterwards: generators, masks, effects, colour / blur / 3D looks, blend modes,
+clip-to-below, audio-reactive modulation, the project camera, other transitions (made cross fades), looping or
+held-frame clips that run past their footage, stock clips that aren't downloaded.
+

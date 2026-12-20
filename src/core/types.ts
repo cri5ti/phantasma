@@ -187,7 +187,7 @@ export interface Layer {
 }
 
 /** a built-in, or a transition shader ("shader:<file>", gen/userShaders.ts) */
-export type TransitionType = 'crossfade' | 'morph' | `shader:${string}`;
+export type TransitionType = 'crossfade' | 'morph' | 'smoothcut' | `shader:${string}`;
 
 /**
  * A transition at the cut between two clips on one track (stored on the incoming clip). It runs from `a` seconds

@@ -26,6 +26,7 @@ import { EASE_LABELS, EaseIcon } from './Easing';
 import { useDismiss } from './useDismiss';
 import { toast } from './toast';
 import { copyVideoFrame } from './videoFrame';
+import { matchProblem, matchShot } from './matchShot';
 import { cachedRuns, cacheVersion, subscribeCache } from './previewCache';
 import { addCue, copyLyricLines, moveCue, moveCueEdge, removeCue, renameCue } from './lyricsActions';
 import { importFiles } from './importer';
@@ -794,7 +795,20 @@ export const Timeline: React.FC = () => {
   const [rippling, setRippling] = useState<Set<string> | null>(null);
   const editMode = useStore((s) => s.editMode);
   const isolate = useStore((s) => s.isolate);
+  const matching = useStore((s) => !!s.matchPick);
   /** pressing on any other item brings the full composition back */
+  /** "Match shot" is waiting for the reference: this click picks it (true = the click was used) */
+  const pickMatch = (e: React.MouseEvent, id: string) => {
+    const pick = store.state.matchPick;
+    if (!pick || e.button !== 0) return false;
+    const targets = pick.ids;
+    e.stopPropagation();
+    e.preventDefault();
+    if (targets.includes(id)) { toast('That clip is being matched: click the clip to match it to'); return true; }
+    store.set({ matchPick: null });
+    void matchShot(targets, id, pick.cut);
+    return true;
+  };
   const leaveIsolation = (e: React.MouseEvent, id?: string) => { if (e.button === 0 && isolate && isolate !== id) exitIsolation(); };
 
   // ---- clip drag: time (snapping) + track (vertical; onto a boundary = new track there) ------------------------------
@@ -1179,13 +1193,15 @@ export const Timeline: React.FC = () => {
     // every param keyed at this time moves; alt-drag: copies move, the keys stay (snapping stays on)
     const dup = e.altKey;
     const refs = layerTracks(l).flatMap((tr) => tr.keys.filter((k) => Math.abs(k.t - kt) < 1e-3).map((k) => ({ layer: l.id, path: tr.path, t: k.t })));
+    // selecting the diamond selects its keys, so Delete removes them (not the clip)
+    store.set({ keySel: refs, sel: { layerId: l.id } });
     let drag: ReturnType<typeof keyDrag> | undefined;
     const merge = `key-${l.id}-${kt}-${Date.now()}`;
     const move = (ev: MouseEvent) => {
       const nt = Math.max(0, snap(kt + (ev.clientX - sx) / zoom, l.id, ev.altKey && !dup));
       if (nt === last) return;
       last = nt;
-      (drag ??= keyDrag(refs, dup, merge))(nt - kt);
+      store.set({ keySel: (drag ??= keyDrag(refs, dup, merge))(nt - kt) });
       store.seek(nt);
     };
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
@@ -1539,7 +1555,7 @@ export const Timeline: React.FC = () => {
             ))}
             <div className="head droppad" style={{ height: DROP_PAD }} title="drop media here for a new bottom track"><L.Plus /></div>
           </div>
-          <div className={`tl-lanes ${placing ? 'placing' : ''} ${isolate ? 'isolating' : ''}`} ref={lanesRef} style={{ width, height: lanesH }} onMouseDown={onLaneDown} onMouseDownCapture={onPlaceDown} onMouseMove={onPlaceMove}
+          <div className={`tl-lanes ${placing ? 'placing' : ''} ${matching ? 'matching' : ''} ${isolate ? 'isolating' : ''}`} ref={lanesRef} style={{ width, height: lanesH }} onMouseDown={onLaneDown} onMouseDownCapture={onPlaceDown} onMouseMove={onPlaceMove}
             onDragOver={onLanesDragOver} onDrop={onLanesDrop}
             onDragLeave={(e) => { if (!lanesRef.current?.contains(e.relatedTarget as Node)) setGhost(null); }}
             onMouseLeave={() => { if (placing) setGhost(null); }}>
@@ -1622,7 +1638,7 @@ export const Timeline: React.FC = () => {
                         data-layer={l.id}
                         className={`clip k-${l.kind} ${tag ? 'tagged' : ''} ${tall && thumb ? 'tall' : ''} ${isSel ? 'sel' : ''} ${rippling?.has(l.id) ? 'rip' : ''} ${l.enabled ? '' : 'off'} ${locked(l) ? 'locked' : ''} ${ghost?.replace === l.id ? 'replace' : ''} ${t.hidden ? 'hiddentrack' : ''} ${isolate === l.id ? 'iso' : ''}`}
                         style={{ left: a, width: Math.max(4, b - a), top: top + 3, height: ch - 7, background: tag?.color ?? layerColor(l), boxShadow: grp && !isSel ? `inset 0 -2px 0 ${grp.color}` : undefined }}
-                        onMouseDownCapture={(e) => leaveIsolation(e, l.id)}
+                        onMouseDownCapture={(e) => { if (!pickMatch(e, l.id)) leaveIsolation(e, l.id); }}
                         onMouseDown={(e) => onClipDown(e, l, 'move')}
                         title={`${l.name}  ${fmtTime(l.start)} → ${fmtTime(l.end)}\n${srcLabel}${tag ? ` · tag ${tag.n}${tag.label ? ` “${tag.label}”` : ''}` : ''}${fl !== null ? `
 source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : holds ? ' - the last frame is held after the dashed line' : ' - nothing after the dashed line (loop is off)') : ''}` : ''}${remapped ? `\ntime remap: source ${sourceTime(l, l.start, playLen).toFixed(2)} s → ${sourceTime(l, l.end, playLen).toFixed(2)} s${ch - 7 >= REMAP_BAR_ROOM ? '' : ' (a taller row, alt+wheel, labels the speeds)'}` : ''}${l.kind === 'comp' ? '\ndbl-click = open the composition' : '\ndbl-click = isolate (this clip alone on the player)'}\ndrag = move (up/down = other track, onto a track edge = new track) · Alt+drop media on it = replace the source`}
@@ -1642,7 +1658,7 @@ source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : 
                         {beyond && loops ? Array.from({ length: Math.min(40, Math.ceil((l.end - l.start) / fl!) - 1) }, (_, i) => i + 2).filter((n) => n * fl! < l.end - l.start - 0.02).map((n) => <div key={n} className="loopmark" style={{ left: n * fl! * zoom }} />) : null}
                         <span className="clabel">{l.kind === 'comp' ? <><L.SquareStack /> </> : null}{effectsOf(l).length ? <b className={`fxtag ${effectsOf(l).some((e) => e.enabled) ? '' : 'off'}`} title={`effects: ${effectsOf(l).map((e) => `${effectDef(e.type)?.name ?? e.type}${e.enabled ? '' : ' (off)'}`).join(' → ')}`}>fx</b> : null}{l.media && streamedIds.has(l.media) ? <><L.Cloud /> </> : null}{l.params.flow === true && m ? (flowCovers(m.flow, l, m) ? <b className="flowtag" title={`optical flow ×${m.flow!.factor}`}>≈</b> : <b className="flowtag missing" title={m.flow ? 'optical flow is on, but this clip shows source outside the computed range — recompute (Inspector → Media)' : 'optical flow is on but not computed yet (Inspector → Media)'}>≈?</b>) : null}{l.name}</span>
                         {keys.map((kt) => (
-                          <div key={kt} className="key" style={{ left: (kt - l.start) * zoom - 5 }} onMouseDown={(e) => onKeyDown(e, l, kt)} title={`key @ ${fmtTime(kt)}\ndrag = move · alt-drag = duplicate`} />
+                          <div key={kt} className={`key ${keySel.some((s) => s.layer === l.id && Math.abs(s.t - kt) < 1e-3) ? 'on' : ''}`} style={{ left: (kt - l.start) * zoom - 5 }} onMouseDown={(e) => onKeyDown(e, l, kt)} title={`key @ ${fmtTime(kt)}\ndrag = move · alt-drag = duplicate`} />
                         ))}
                         <div className={`grip r ${sorted.some((o) => o !== l && Math.abs(o.start - l.end) * zoom < 8) ? 'in' : ''}`} onMouseDown={(e) => onClipDown(e, l, 'r')} />
                       </div>
@@ -1675,7 +1691,7 @@ source ${fl.toFixed(2)} s${beyond ? (loops ? ' - loops after the dashed line' : 
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); store.set({ sel: { trans: l.id } }); }}
                         title={`${transName(l.trans.type)} ${prev.name} → ${l.name}: ${(a + bb).toFixed(2)}s (${a.toFixed(2)} before the cut, ${bb.toFixed(2)} after)\ndrag = move the cut · drag an end = that side (Shift = both sides) · Del = remove`}>
                         <div className="cutline" style={{ left: cx - x0 }} />
-                        {x1 - x0 > 44 ? <span className="tlabel">{l.trans.type === 'morph' ? '⧓' : shaderT ? '◈' : '⨯'} {(a + bb).toFixed(1)}s</span> : null}
+                        {x1 - x0 > 44 ? <span className="tlabel">{l.trans.type === 'morph' ? '⧓' : l.trans.type === 'smoothcut' ? '≋' : shaderT ? '◈' : '⨯'} {(a + bb).toFixed(1)}s</span> : null}
                         <div className="th a" onMouseDown={(e) => onTransDown(e, l, 'a')} />
                         <div className="th b" onMouseDown={(e) => onTransDown(e, l, 'b')} />
                       </div>
@@ -2108,10 +2124,11 @@ const GroupItems: React.FC<{ target?: MenuTarget; act: (fn: () => void) => () =>
 };
 
 /** clip items for a right-clicked clip: on/off, solo, lock, its source (open comp, reveal, un-nest), nest, delete */
-/** a clip's first / last frame (as it is trimmed, sped up or remapped on the timeline) onto the clipboard, from the source file at full size */
-function copyFrame(l: Layer, m: MediaItem, which: 'first' | 'last') {
+/** a clip's first / last / current (at the playhead) frame (as it is trimmed, sped up or remapped on the timeline) onto the clipboard, from the source file at full size */
+function copyFrame(l: Layer, m: MediaItem, which: 'first' | 'last' | 'current') {
   const fps = store.state.project.fps || 30;
-  const t = sourceTime(l, which === 'first' ? l.start : Math.max(l.start, l.end - 0.5 / fps), m.duration);
+  const at = which === 'first' ? l.start : which === 'last' ? l.end - 0.5 / fps : store.time;
+  const t = sourceTime(l, Math.min(Math.max(l.start, at), Math.max(l.start, l.end - 0.5 / fps)), m.duration);
   copyVideoFrame(m.src, t, m.fps).then(
     () => toast(`Copied the ${which} frame of “${l.name}” (${m.width}×${m.height})`),
     (e) => toast(`⚠ frame not copied: ${e?.message ?? e}`),
@@ -2126,6 +2143,8 @@ const ClipItems: React.FC<{ target?: MenuTarget; at: number; act: (fn: () => voi
   const ids = sel.length ? sel : [l.id];
   const set = (key: 'enabled' | 'solo' | 'locked', v: boolean) => editCur((c) => c.layers.forEach((x) => { if (ids.includes(x.id)) (x as any)[key] = v || (key === 'enabled' ? false : undefined); }));
   const many = ids.length > 1 ? ` ${ids.length} clips` : '';
+  /** the other selected clips: what "match to this shot" grades */
+  const matchTo = sel.filter((id) => id !== l.id);
   const mv = l.kind === 'video' && l.media ? store.state.media.find((m) => m.id === l.media && m.kind === 'video') : undefined;
   return (
     <>
@@ -2136,7 +2155,20 @@ const ClipItems: React.FC<{ target?: MenuTarget; at: number; act: (fn: () => voi
         <>
           <button onClick={act(() => copyFrame(l, mv, 'first'))} title="the first frame this clip shows, at the file's full resolution, as an image on the clipboard"><L.ImageDown /> Copy first frame</button>
           <button onClick={act(() => copyFrame(l, mv, 'last'))} title="the last frame this clip shows, at the file's full resolution, as an image on the clipboard"><L.ImageDown /> Copy last frame</button>
+          {store.time >= l.start && store.time < l.end ? (
+            <button onClick={act(() => copyFrame(l, mv, 'current'))} title="the frame this clip shows at the playhead, at the file's full resolution, as an image on the clipboard"><L.ImageDown /> Copy current frame</button>
+          ) : null}
         </>
+      ) : null}
+      {matchTo.length && !matchProblem(l) ? (
+        <button onClick={act(() => { void matchShot(matchTo, l.id, true); })} title="the same, judged by the frames where each selected clip meets this one (the end of one, the start of the other), so the picture carries on across the cut">
+          <L.Pipette /> Match {matchTo.length > 1 ? `${matchTo.length} selected clips` : 'the selected clip'} at the cut
+        </button>
+      ) : null}
+      {matchTo.length && !matchProblem(l) ? (
+        <button onClick={act(() => { void matchShot(matchTo, l.id); })} title="grade the selected clips (colour cast, tones, saturation) to look like this one: their Channels and Color effects are set from a few frames of each">
+          <L.Pipette /> Match {matchTo.length > 1 ? `${matchTo.length} selected clips` : 'the selected clip'} to this shot
+        </button>
       ) : null}
       <button onClick={(e) => {
         // this menu makes way for the effects dropdown, in its place

@@ -16,6 +16,7 @@ import { fmtTime, store, useStore } from './store';
 import { reloadMedia, scanFootage } from './storyActions';
 import { TileSplit } from './TileSplit';
 import { pasteTarget } from './pasteMedia';
+import { exportTimeline, TIMELINES_CHANGED } from './timelineExport';
 import { importTimeline, listTimelines, type TimelineFile } from './timelineImport';
 import {
   canPlace, clipSrc, createComp, deleteComp, duplicateComp, findClip, insertSrc, openComp, renameComp, replaceSource,
@@ -127,7 +128,8 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     const load = () => listTimelines().then((t) => { if (live) setTimelines(t); });
     load();
     window.addEventListener('focus', load);
-    return () => { live = false; window.removeEventListener('focus', load); };
+    window.addEventListener(TIMELINES_CHANGED, load);
+    return () => { live = false; window.removeEventListener('focus', load); window.removeEventListener(TIMELINES_CHANGED, load); };
   }, [media]);
   useEffect(() => { if (mediaSel) setTlSel(null); }, [mediaSel]);
 
@@ -413,7 +415,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
             onClick={() => { setSelSet(new Set()); store.set({ mediaSel: null }); setTlSel(t.path); }}
             onDoubleClick={() => importTimeline(t.path)}
             onContextMenu={(e) => { e.preventDefault(); setSelSet(new Set()); store.set({ mediaSel: null }); setTlSel(t.path); setTlMenu({ x: e.clientX, y: e.clientY, file: t }); }}
-            title={`${t.path}\ntimeline exported from DaVinci Resolve / Final Cut (FCPXML) · dbl-click = import as a new composition`}>
+            title={`${t.path}\ntimeline exported from / for DaVinci Resolve / Final Cut (FCPXML) · dbl-click = import as a new composition`}>
             <span className="mp-ico"><L.Clapperboard /></span>
             <span className="mp-name">{t.name}</span>
             <span className="dim">{t.path.includes('/') ? t.path.slice(0, t.path.lastIndexOf('/')) : ''}</span>
@@ -716,6 +718,7 @@ const MediaMenu: React.FC<{ x: number; y: number; src: Src; keys: string[]; clos
           <button onClick={act(() => openComp(comp.id))}><L.SquareStack /> Open <i>dbl-click</i></button>
           <button onClick={act(() => rename(comp.id))}>Rename</button>
           <button onClick={act(() => duplicateComp(comp.id))}>Duplicate</button>
+          <button onClick={act(() => exportTimeline(comp.id))} title="write it as FCPXML to timelines/ — import it in DaVinci Resolve (File ▸ Import ▸ Timeline) or Final Cut"><L.Upload /> Export for DaVinci Resolve</button>
           <button className="danger" onClick={act(() => { if (!n || confirm(`Delete composition “${comp.name}” and the ${n} clip(s) that use it?`)) deleteComp(comp.id); })}>Delete{n ? ` (+ ${n} clip${n === 1 ? '' : 's'})` : ''}</button>
         </>
       ) : null}

@@ -10,11 +10,32 @@ inspector, opens the transition panel.
 ## Types
 
 - **Cross fade**: the default.
+- **Smooth cut**: hides a jump cut, a cut inside one continuous shot (a take with a piece removed). Instead of fading,
+  it moves the picture: the optical flow between the two frames on screen carries the outgoing picture towards the
+  incoming one while the incoming one moves into place, and the two dissolve. Where the pictures already agree it is a
+  plain cross fade. Details below.
 - **Morph**: warps one picture into the other along matching points ([Morphing](morphing.md)).
 - **Shaders ▾**: GLSL transitions. The library contains Blur dissolve, Burn, Flash, Glitch cut, Iris, Pixelate, Push, Wipe
   and Zoom through. Project transitions are added from `shaders/transitions/` ([Shaders](shaders.md)).
 
 A cut that touches a composition clip cross fades, because compositions have no picture of their own to hand to a shader.
+
+## Smooth cut
+
+Works for any two clips that have pictures (footage, images, generators), best when the subject sits in a similar place
+on both sides of the cut. The flow is estimated on the graphics card for every frame of the transition, so nothing has
+to be analysed beforehand and the preview and the render agree. A browser without float render targets, and cuts that
+touch a composition clip, cross fade instead.
+
+- **Length**: short. A new smooth cut starts at 0.3 s (0.15 s each side), 0.2–0.5 s usually hides a jump best. The
+  outgoing clip plays on past the cut and the incoming one starts early, so both need that much footage as handles.
+- **Warp**: how much of the motion is followed. 0 is a plain cross fade.
+- **Smoothness**: higher moves the picture more as one piece and is steadier; lower follows fine detail and may wobble.
+  Raise it when edges swim.
+- **Quality**: resolution and effort of the motion estimate (fast / normal / best). More is not always better: if the
+  result wobbles, raise **Smoothness** instead.
+- Large moves (a person who walked across the frame) and things that appear or vanish are beyond a flow: they ghost, as
+  in any optical-flow transition.
 
 ## Timing
 

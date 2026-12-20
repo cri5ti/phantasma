@@ -50,6 +50,18 @@ export function applyLook(ids: string[], name: string) {
   reveal();
 }
 
+/** give these clips a matched grade: their Channels and Color effects take these settings (added where missing; their other settings are reset) */
+export function setGrade(ids: string[], grade: { channels: Record<string, number>; color: Record<string, number> }) {
+  editClips(ids, (list) => {
+    for (const [type, values] of [['channels', grade.channels], ['color', grade.color]] as const) {
+      const e = list.find((x) => x?.type === type);
+      if (e) { e.params = { ...values }; e.enabled = true; }
+      else if (Object.keys(values).length) list.push(newEffect(type, values) as Draft<Effect>);
+    }
+  });
+  reveal();
+}
+
 export function editEffect(layerId: string, fxId: string, fn: (e: Draft<Effect>) => void, merge?: string) {
   editClips([layerId], (list) => { const e = list.find((x) => x?.id === fxId); if (e) fn(e); }, merge);
 }

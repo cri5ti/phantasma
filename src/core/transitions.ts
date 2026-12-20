@@ -20,10 +20,12 @@ export interface TransDef {
   name: string;
   hint: string;
   params: ParamDef[];
+  /** seconds on each side of the cut a new transition of this type starts with (else the last duration used) */
+  sides?: number;
 }
 
 /** the built-in transitions (shader transitions come from their files: comp/transDefs.ts) */
-export const TRANSITIONS: Record<'crossfade' | 'morph', TransDef> = {
+export const TRANSITIONS: Record<'crossfade' | 'morph' | 'smoothcut', TransDef> = {
   crossfade: {
     type: 'crossfade',
     name: 'Cross fade',
@@ -31,6 +33,18 @@ export const TRANSITIONS: Record<'crossfade' | 'morph', TransDef> = {
     params: [
       { key: 'curve', type: 'select', default: 'linear', options: ['linear', 'smooth', 'easeIn', 'easeOut'], static: true, hint: 'how the opacity ramps' },
       { key: 'fadeOut', label: 'Fade out outgoing', type: 'bool', default: false, static: true, hint: 'also fade the outgoing clip out (for clips with transparency; opaque clips look the same either way)' },
+    ],
+  },
+  smoothcut: {
+    type: 'smoothcut',
+    name: 'Smooth cut',
+    hint: 'hides a jump cut in one continuous shot: the two pictures are moved into each other along their optical flow instead of fading. Best short (0.2–0.5 s) with the subject in a similar place on both sides',
+    sides: 0.15,
+    params: [
+      { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth'], static: true, hint: 'how the progress runs from one clip to the next' },
+      { key: 'strength', label: 'Warp', type: 'number', default: 1, min: 0, max: 1, step: 0.01, static: true, hint: 'how much of the motion is followed: 1 = fully, 0 = a plain cross fade' },
+      { key: 'smoothness', label: 'Smoothness', type: 'number', default: 0.5, min: 0, max: 1, step: 0.01, static: true, hint: 'higher: the picture moves more as one piece (steadier, follows less detail); lower: follows fine detail, may wobble' },
+      { key: 'quality', type: 'select', default: 'normal', options: ['fast', 'normal', 'best'], static: true, hint: 'resolution and effort of the motion estimate' },
     ],
   },
   morph: {
@@ -53,6 +67,9 @@ const builtIn = (t: unknown): t is keyof typeof TRANSITIONS => typeof t === 'str
 
 /** the setting every shader transition has besides its own */
 export const SHADER_EASING: ParamDef = { key: 'easing', type: 'select', default: 'easeInOut', options: ['linear', 'easeInOut', 'smooth', 'easeIn', 'easeOut'], static: true, hint: 'how the progress runs from one clip to the next' };
+
+/** transitions that make their picture from the pictures of both clips (a composition has none of its own: it cross fades) */
+export const readsPictures = (t: unknown): boolean => isShaderTrans(t) || t === 'smoothcut';
 
 /** a type this version knows (a project from elsewhere may name others: they play as cuts, never crash) */
 export const knownTrans = (t: unknown): t is TransitionType => builtIn(t) || isShaderTrans(t);

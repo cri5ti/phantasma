@@ -18,7 +18,7 @@ Effects change the picture of a clip.
 
 Menu groups:
 
-- **Colour**: Color, Tones, Channels.
+- **Colour**: Color, Tones, Channels (and [Match shot](#match-shot) to set them from another clip).
 - **Key & blur**: Green screen, Edge blur.
 - **Motion**: Motion track, Motion blur.
 - **Looks**: Teal & orange, Warm film, Cool night, Bleach bypass, Faded matte, Neon pop, Mono, Sepia.
@@ -53,6 +53,27 @@ All three are keyframeable and audio-modulatable. **Look…** adds a Color and T
 Used alone, or after all pixel effects, colour effects run as an SVG filter on the clip. Before a key, edge blur or shader the
 same calculation runs on the GPU. Reordering changes only the order. The result is identical in the editor, the preview cache
 and the final render. A neutral setting has no effect.
+
+## Match shot
+
+Grades a clip to look like another one, like DaVinci's Shot Match: it sets a colour cast, black and white points, midtones
+and saturation from a few frames of each clip.
+
+- Select the clip (or several), press **Effects → Match shot**, then click the reference clip on the timeline (**Esc**
+  cancels). Or select the clips *and* the reference, right-click the reference and choose **Match … to this shot**.
+- **Match at cut** (the second button, or **Match … at the cut** in the right-click menu) judges the clips only by the frames
+  where they meet: the last half second of the earlier clip against the first half second of the later one, whichever way
+  round they are. The picture then carries on across the cut. The clips must touch (a gap of up to half a second, or an
+  overlap); otherwise the clip is skipped. The grade is for the whole clip, so a long clip may drift elsewhere.
+- The result lands in the clip's **Channels** effect (gain, lift and gamma per channel) and the saturation of its **Color**
+  effect, added where missing. Their other settings are reset, so match first and then fine-tune. Other effects, such as
+  Tones, stay as they are. One undo takes the match back. A toast reports how far apart the tones were before and after.
+- The reference is taken as it is shown, with its own colour effects, so you can grade one shot by hand and match the rest
+  to it. The clip being matched is taken as it comes from its file.
+- Five frames spread over what each clip shows are compared (a picture: itself). Black bars and transparent areas are left
+  out. Tones are matched by rank, not by position, so the shots do not need the same composition, but they should be of a
+  similar scene: a shot of a sky matched to a shot of a room is pulled toward the room's colours.
+- Works on footage and picture clips whose media is on disk.
 
 ## Edge blur
 

@@ -2,6 +2,7 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { downloadPicks, streamedInTimeline } from './storyActions';
+import { exportTimeline } from './timelineExport';
 import { usePersist } from './usePersist';
 import { kickJobs } from './jobs';
 import { fmtTime, store, useStore, type Mode } from './store';
@@ -251,6 +252,12 @@ export const RenderScreen: React.FC = () => {
               : <button className="accent" disabled={invalid || !frames} onClick={go}><L.Play /> Render {preset}{rangeMode === 'all' ? '' : ' (range)'}</button>}
             <button disabled={running} onClick={() => startRender({ still: true, at: store.time, priority })} title="PNG of the frame under the playhead">Still at playhead</button>
           </div>
+
+          <div className="isec-h static">Editing app</div>
+          <div className="render-go">
+            <button onClick={() => exportTimeline(null)} title="the main timeline as FCPXML in timelines/ — video tracks, timing, retimes, transforms, opacity, cross fades, compositions as compound clips, the song"><L.Upload /> Export timeline for DaVinci Resolve</button>
+          </div>
+          <div className="hint">Writes <code>timelines/{project.name}.fcpxml</code>; in Resolve: File ▸ Import ▸ Timeline. Compositions can be exported on their own from their right-click menu in Media.</div>
         </div>
 
         <div className="render-col">

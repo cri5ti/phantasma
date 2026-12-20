@@ -8,6 +8,7 @@ import { drawMorph, morphPair, preloadMorphs, rigIdOf, type MorphPair } from '..
 import { morphKeys } from '../gen/keyedPicture';
 import { bgRefs } from '../gen/bgfade';
 import { assetsVersion, configureAssets, onAssets, preloadImages } from '../gen/assets';
+import { smoothCut, smoothCutAvailable, type SmoothQuality } from '../gen/smoothCut';
 import { applyTransition, isShaderId, preloadShaders, provideLibrary, shaderError, shaderInfo, watchShaders } from '../gen/userShaders';
 import { isRigId, preloadRigs, watchRigs } from '../gen/rig';
 import { loadAnalysis, type AudioData } from '../core/audio';
@@ -20,7 +21,7 @@ import { Tempo } from '../core/tempo';
 import { during, nearFrame } from '../core/frames';
 import { isRemapped, sourceRate, sourceTime } from '../core/remap';
 import { allLayers, auditionOf, belowAt, flowCovers, normalizeProject, renderedClips, shiftLyrics, stackOrder } from '../core/timeline';
-import { clipSpan, isShaderTrans, shape, transOut, transParams, transWindows, winProgress, type TransWindow } from '../core/transitions';
+import { clipSpan, isShaderTrans, readsPictures, shape, transOut, transParams, transWindows, winProgress, type TransWindow } from '../core/transitions';
 import type { BlendMode, Comp, Layer, MediaItem, Project, Track } from '../core/types';
 import { SYSTEM_FONTS } from '../gen/shapes';
 import {
@@ -282,9 +283,10 @@ const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: 
   if (sink) sink.slots = [];
   // a transition shader that can run: its file compiles and both clips have pictures of their own (a composition is
   // composited by the page, so it cross fades instead)
-  const shaded = (w: TransWindow | undefined) => !!w && isShaderTrans(w.tr.type) && shown.has(w.from.id) && shown.has(w.to.id)
+  // (a smooth cut is one too, made by the GPU flow of gen/smoothCut.ts instead of a file)
+  const shaded = (w: TransWindow | undefined) => !!w && readsPictures(w.tr.type) && shown.has(w.from.id) && shown.has(w.to.id)
     && [w.from, w.to].every((l) => l.kind === 'gen' || (l.kind !== 'comp' && !!l.media && env.media.has(l.media)))
-    && !!shaderInfo(w.tr.type)?.transition && !shaderError(w.tr.type);
+    && (w.tr.type === 'smoothcut' ? smoothCutAvailable() : !!shaderInfo(w.tr.type)?.transition && !shaderError(w.tr.type));
   // the clips tap their pictures a little ahead, so the first frame of the transition has them
   const feeds = (w: TransWindow | undefined) => !!w && t >= w.w0 - 0.5 && t < w.w1 && shaded(w);
   return (
@@ -318,7 +320,7 @@ const Stack: React.FC<{ c: { tracks: Track[]; layers: Layer[] }; env: Env; cam: 
         if (!on) tmul = 0;
         // footage with such a transition at an end hands out its frames all along: changing that mid-clip would make the
         // video element reload its frame, and a tap switching on has the last one to hand
-        const watched = !!sink || isShaderTrans(tin?.tr.type) || isShaderTrans(tout?.tr.type);
+        const watched = !!sink || readsPictures(tin?.tr.type) || readsPictures(tout?.tr.type);
         const props: LayerProps = { ...k, layer: l, below: belowAt(under, under.indexOf(l), t), env, cam, tmul, tap, watched };
         if (sink) {
           // what the page would composite here: the clip, then the morph or the shader transition made in its slot
@@ -757,8 +759,9 @@ const ShaderTransition: React.FC<LayerProps & { s: ShaderInfo; from: Tap; into: 
   const cw = Math.round(env.W * renderScale);
   const ch = Math.round(env.H * renderScale);
   const draw = () => {
-    const canvas = ref.current, shader = shaderInfo(s.w.tr.type);
-    if (!canvas || !shader) return;
+    const smooth = s.w.tr.type === 'smoothcut';
+    const canvas = ref.current, shader = smooth ? null : shaderInfo(s.w.tr.type);
+    if (!canvas || (!shader && !smooth)) return;
     if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     try {
       const a = scratch(`${layer.id}:trFrom`, cw, ch), b = scratch(`${layer.id}:trTo`, cw, ch);
@@ -770,8 +773,13 @@ const ShaderTransition: React.FC<LayerProps & { s: ShaderInfo; from: Tap; into: 
         if (hasA || hasB) g.drawImage((hasA ? a : b).canvas, 0, 0);
         return;
       }
-      const values = evalParams(s.w.tr.params ?? {}, shader.params, evalCtx(env, layer));
-      applyTransition(shader, values, frameCtx(env, layer), a.canvas, b.canvas, s.progress, cw, ch, canvas.getContext('2d')!);
+      if (smooth) {
+        const tp = s.tp;
+        smoothCut(a.canvas, b.canvas, s.progress, cw, ch, { strength: Number(tp.strength ?? 1), smoothness: Number(tp.smoothness ?? 0.5), quality: tp.quality as SmoothQuality }, canvas.getContext('2d')!);
+        return;
+      }
+      const values = evalParams(s.w.tr.params ?? {}, shader!.params, evalCtx(env, layer));
+      applyTransition(shader!, values, frameCtx(env, layer), a.canvas, b.canvas, s.progress, cw, ch, canvas.getContext('2d')!);
     } catch (e) {
       if (getRemotionEnvironment().isRendering) cancelRender(e as Error);
       else console.error('[phantasma] transition failed', e);

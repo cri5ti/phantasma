@@ -85,6 +85,8 @@ export interface UIState {
   peek: StockRef | null;
   /** a clip of the open composition shown alone on the player, the others faded on the timeline */
   isolate: string | null;
+  /** "Match shot" waiting for a click on the reference clip: the clips (ids) it will grade; `cut`: from the frames where the two clips meet */
+  matchPick: { ids: string[]; cut: boolean } | null;
   /** timeline shows only this group's layers (playback unchanged) */
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail */
@@ -193,6 +195,7 @@ class Store {
       hoverRef: null,
       peek: null,
       isolate: null,
+      matchPick: null,
       focusGroup: null,
       footMenu: null,
       xform: (() => { try { return localStorage.getItem('mv.xform') === '1'; } catch { return false; } })(),

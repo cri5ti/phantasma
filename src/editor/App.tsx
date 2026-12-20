@@ -28,10 +28,10 @@ import { HoverPeek, PeekOverlay } from './Peek';
 import { groupLayers, groupOf, selectedLayerIds, ungroup } from './groups';
 import { clipboardKind, copyClips, hasClips, pasteClips } from './clipClipboard';
 import { copyFromPanel, deletePickedEffects, pastePanelClip, readPanelClip } from './propClipboard';
-import { Toast } from './toast';
+import { Toast, toast } from './toast';
 import { isTyping } from './feViews';
 import { addFilesToTimeline, clipboardMedia, pasteMediaFiles } from './pasteMedia';
-import { copyKeys, deleteKeys, hasClipKeys, pasteKeys } from './dopesheet';
+import { copyKeys, deleteKeys, hasClipKeys, layerTracks, pasteKeys } from './dopesheet';
 import { MeshOverlay } from './MeshOverlay';
 import { MaskOverlay } from './MaskOverlay';
 import { setMaskEdit } from './maskEdit';
@@ -320,6 +320,7 @@ function useShortcuts() {
         return;
       }
       const s = store.state;
+      if (s.matchPick && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ matchPick: null }); toast('Match shot cancelled'); return; }
       if (s.placing && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ placing: null }); return; } // cancel "place footage"
       if (e.key === '?' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openShortcuts(); return; }
       if (s.mode === 'lyrics' || s.mode === 'daw' || s.mode === 'media') return; // the lyrics and DAW stages own their keys
@@ -510,6 +511,13 @@ function useShortcuts() {
       if (k === 'i') { store.set({ inPoint: e.shiftKey ? null : store.time }); return; }
       if (k === 'o') { store.set({ outPoint: e.shiftKey ? null : store.time }); return; }
       if (k === 'l') { store.set({ loop: !s.loop }); return; }
+      if ((k === 'j' || k === 'k') && !ctrl && !e.altKey && s.mode === 'edit') {
+        // J / K: the previous / next keyframe of the selected clips
+        const ts = selectedLayerIds().flatMap((id) => { const l = findClip(id); return l ? layerTracks(l).flatMap((tr) => tr.keys.map((q) => q.t)) : []; }).sort((a, b) => a - b);
+        const tgt = keyBeside(ts, store.time, k === 'k' ? 1 : -1);
+        if (tgt !== undefined) store.seek(tgt);
+        return;
+      }
       if (k === 'a') { store.set({ autoKey: !s.autoKey }); return; }
       if (k === 't') {
         const taps = [...s.taps.filter((x) => store.time - x < 20), store.time];
