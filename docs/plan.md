@@ -42,28 +42,62 @@ A card holds text and, optionally, pictures. Cards have no type. Meaning comes f
 - Copy a block in the DAW with **Ctrl+C** or **Cmd+C**, then paste on the Plan board or into a card. Plan saves a
   playable WAV of the trimmed block with its gain and fades. The card shows the waveform and duration. Name it
   `@voice` (or another name) to use its audio from another card or the Generate prompt.
-- Markdown: `**bold**`, lists, `` `code` `` and fenced code blocks (with a copy button).
+- Markdown: `# ` … `#### ` headings (a space after the `#`: `#tag` stays a tag), `**bold**`, lists (`- ` or `1. `),
+  `` `code` `` and fenced code blocks (with a copy button).
+- **Picture descriptions** (properties panel, one field per picture): what the picture shows. A description is shown when
+  hovering the picture, is searched by AI agents and goes along when the AI reads the card. It is stored as the
+  picture's alt text in the card's markdown: `![a woman laughing, window light](ideas/x.png)`.
+- **Details** (properties panel): free fields of your own, such as mood, lens or status. Type a name under **+ field**
+  and a value next to it; clearing a value removes the field. AI agents read and write these too.
 
 Editing:
 
 - Double-click the canvas or press **+ Card** to create a card. **Enter** or **F2** edits the selected card.
+  While writing, **Enter** is a new line (on a list line it starts the next item; on an empty item it ends the list),
+  **Ctrl/⌘+Enter** or a click elsewhere saves the title and the text, and **Esc** discards the edit.
 - Drag any edge to resize. **+** and **−** change the text size (nothing selected: zoom).
 - Pasting cards asks whether to paste a copy, a reference (a numbered dot that shows and edits the source card) or a link.
 - Copying a card that contains only pictures puts the displayed image on the system clipboard as a PNG.
 
+## Auto layout
+
+Boards and frames place what is in them by themselves, so cards never need to be lined up or resized by hand:
+
+- A board is a **row**: its frames and cards side by side, left to right. A frame on it is a **column**, a frame inside
+  that column is a row again, and so on. Each one can be set otherwise: right-click the board's empty space →
+  **Board layout**, or a frame's edge → **Layout**: **Row**, **Column**, **Wrap** (rows that wrap inside the frame's
+  width) or **Free** (no auto layout: everything stays where it is put, as on a canvas). A frame's **Auto** goes across
+  what it sits in.
+- The layout buttons on the board's toolbar change the layout of what is selected: the selected frame or group, or the
+  frame or group the selected cards are in; with nothing selected, the board itself. **Ctrl/⌘ + 1** row, **2** column,
+  **3** wrap, **4** free, **0** a frame's auto.
+- What is laid out fills the other direction: the cards of a column are as wide as the column, the frames of a row as
+  tall as the row. A column is as wide as its widest card until its side is dragged; then its cards follow its width.
+  A frame is always as tall as what it holds.
+- **Order is what you arrange.** Drag a card, and a line shows where it will go: between two cards, into another frame,
+  onto the board itself. **Shift+arrows** move the selection one place earlier or later. New cards go where they are made
+  (double-click, paste, drop), as wide as most cards around them.
+- **Absolute position**: hold **Ctrl/⌘** while letting go of a drag, or right-click → **Absolute position**, and a card
+  leaves the auto layout: it sits on top, where you put it, and can be dragged anywhere. The same menu item puts it back.
+- **Tidy** reorders what is laid out (by tag, in timeline order); it moves only what is placed by hand.
+- Boards made before auto layout were put in it once, when the project was opened: each frame became a column, a row or
+  wrapping rows as its cards were arranged, and everything kept the order it was seen in.
+
 ## Frames, groups and pages
 
-- **Frame**: a dotted rectangle around cards. Created with the frame button, **Ctrl/⌘+F** on a selection (nothing
-  selected: a new frame under the pointer), or right-click → **Frame selection**. **F2** sets its label. A frame is
-  selected by clicking its edge. Dragging a selected frame moves it with its content, and dragging an edge resizes it.
-  Frames can contain frames. Content outside the visible area is reached by scrolling inside the frame.
+- **Frame**: a dotted rectangle around cards that lays them out (see *Auto layout*). Created with the frame button,
+  **Ctrl/⌘+F** on a selection (nothing selected: a new frame under the pointer), or right-click → **Frame selection**: the
+  frame takes the place of the first card and lays them out as they were spread out. **F2** sets its label. A frame is
+  selected by clicking its edge; dragging a selected frame moves it with its content, dragging its side sets its width.
+  Frames can contain frames. A **Free** frame keeps its own size, and what reaches outside it is reached by scrolling
+  inside it.
 - **Block**: a frame for one section of the plan timeline (see *Put sections on a board* below). Its label shows the
   section's name in its colour, its time in, time out and length, and how many of the pictures and clips in it are on
   the Edit timeline (**🎞 1/3**). The ⌖ button at the end of the label zooms the plan timeline to the section and loops it.
-  Click it again to go back. Double-click the label (or **F2**) to rename the section. A block grows to hold the cards
-  dropped into it.
+  Click it again to go back. Double-click the label (or **F2**) to rename the section. A block is as big as the cards
+  in it.
   - The pictures and clips of the cards in a block are its candidates for that part of the song. Hover a card and press
-    **main**: the picture or clip it shows is accepted into the footage and put on the Edit timeline for the section's
+    **main**: the picture or clip it shows is added to the footage and put on the Edit timeline for the section's
     span, on a track called *Plan*. If the block already put another of its candidates there (a clip still spanning
     exactly the section), that clip takes the new source instead, keeping its edits.
   - After that the Edit timeline decides. A candidate stays marked (**on timeline**, a ring in the section's colour) as
@@ -80,8 +114,8 @@ Editing:
 
 ## Boards and pages
 
-- The side panel is a tree of boards, frames and pages. Rows are reordered by dragging. Dropping cards on a row moves them
-  there (**Alt** copies). Double-click renames.
+- The side panel is a tree of boards, frames and pages, in layout order. Rows are reordered by dragging (a frame moves in
+  its board's or frame's layout). Dropping cards on a row moves them there (**Alt** copies). Double-click renames.
 - A board or page with the globe icon has **global references**: its `@names` are visible from other boards. The setting is
   off by default.
 - Below the tree is the tag filter, with an all/any switch.
@@ -91,7 +125,7 @@ Editing:
 ![Card context menu](screenshots/plan-menu.webp)
 
 The right-click menu of a selection contains: Edit, Text size, Auto height, Generate…, Run skill ▸, Pin to AI, Group, Frame
-selection, Make it a page, add `#tag`, title, Send to board ▸, AI ▸, Pin for the lyrics AI, Search stock footage,
+selection, Make it a page, add `#tag`, title, Send to board ▸, AI ▸, Pin for the lyrics AI,
 Duplicate (**Ctrl+D**), Duplicate as reference (**Ctrl+Shift+D**), Zoom to selection and Delete.
 
 ![Canvas menu](screenshots/plan-canvasmenu.webp)
@@ -173,3 +207,64 @@ Examples:
 
 What it did is listed under its answer. Every action is its own undo step (**Ctrl+Z**), labelled "AI · …" in the
 history. Untick **act** for brainstorming only; while a skill is running the chat does not act.
+
+The chat can also look at the song more closely: the loudness, bass and brightness of each section and its musical key
+(estimated from the audio the first time it is asked, about 20 s for a song, then kept in `_phantasma/chroma/`), and
+the lyric sheet block by block.
+
+### Outside agents (MCP)
+
+Any AI agent that speaks [MCP](https://modelcontextprotocol.io) (Claude Code, Codex, Cursor, …) can use the same tools as
+the Ideas chat, and a few more: read the overview, lyrics and song analysis, search cards on every board, read cards in
+full, add pictures from a URL or a file, write picture descriptions and card details, group cards, put them in frames
+and blocks, make pages, add references, and choose the picture or clip a block puts on the Edit timeline.
+The Edit stage has its own tools too: place, move, trim and split clips, set properties, parameters and keyframes, add
+effects and transitions, edit tracks and compositions (see [Edit](edit.md#outside-agents-mcp)).
+
+**Settings** (the gear in the top bar) → **AI agents · Planner (MCP)** shows the address and a ready-made command:
+
+```sh
+claude mcp add --transport http phantasma http://localhost:5170/mcp
+```
+
+- `http://<server>/mcp` acts on the project whose editor tab you used last. With several projects open, each answer
+  says which project it came from.
+- `http://<server>/p/<project>/mcp` acts on that project only.
+
+The tools run in the open editor tab, as the chat's do: an agent works only while the project is open in the editor,
+every change is its own undo step labelled "Agent · …" in the history, and a short note at the bottom of the window
+says what it did. Settings lists the recent actions and every tool.
+
+**Generation.** An agent can read what the gateways and their models can do (`plan_list_generation_models`: which are set up,
+which cost money, list prices, the references each takes, every parameter) and what was generated before
+(`plan_list_generations`, `plan_get_generation`: prompt, parameters, size, cost, result files). It cannot start a paid or video
+generation: `plan_prepare_generation` builds the request exactly as the [Generate bar](generate.md) does and puts it on the
+board as a **proposal card** (dashed outline: the model, the price, the prompt and its reference pictures), right after
+the cards it is made from, and opens its review (expanded prompt, references and their uses, parameters, cost, warnings,
+expected time). Press **Generate** on the card or in the review to send it, or discard it (the bin). Closing the review
+(**Later**, or ✕) keeps the card: it stays on the board, also after a reload, until you send or discard it. So an agent can
+propose several generations in a row and you send them one at a time, stopping as soon as one goes the wrong way. Sent,
+the card waits for the result in the same place and then shows it. Right-click proposal cards to send, review or discard
+several at once.
+The agent's call **waits for the outcome**: it answers once you have sent or discarded the request and the generation has
+ended, with `DONE` (the result files and the card), `FAILED` (the error) or `CANCELLED` (you discarded or deleted the card,
+or stopped the job). While it waits it sends progress notes (what it waits for, how far along it is, and how long it should
+take from the earlier ones like it). After `wait` seconds (default 120, at most 900; 0 answers at once) it answers
+`STILL IN PROGRESS` with request ids, and `plan_wait_generations` waits again (also after the editor was reloaded).
+An agent can ask for another place with the same arguments as when it adds cards: `in` (a frame), `after` (a card),
+`block` (a timeline section's block) and `frame` (a new frame with a label).
+`plan_prepare_generation_batch` proposes up to 20 picture and / or video requests the same way (each item says `what`: `image` or `video`): each item takes what `plan_prepare_generation`
+takes (prompt, gateway, model, parameters, reference roles, `select`, `count`), with shared defaults at the top level,
+and every item is checked before anything is shown. Each gets its card, and the review has a tab for each request; each tab
+has its own **Generate this** (and a bin), and **Generate all** at the foot sends the rest one after the other (with the
+total price). Proposals made one after another join the review that is open. **Discard** takes the unsent ones off the
+board; **Later** keeps them. The one exception is `plan_generate_image`, which makes pictures at once on the free local
+model.
+
+Agents never deal with positions: boards and frames lay out what they add (`in`, `after`, `block`, `frame` say where in
+that order), new cards take the size of the cards around them, `plan_put_in_frame` moves cards and changes their order,
+and `plan_set_layout` changes how a board or frame lays things out. Sizes and points exist only as rare overrides under
+`layout`.
+
+The server has no login and answers on every network the computer is on, so anyone who can reach it can use these
+tools, as they can use the editor. Pictures from files on disk can be added only by an agent on the same computer.

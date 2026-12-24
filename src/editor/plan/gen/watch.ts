@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Draft } from 'immer';
 import { cardLabel } from '../../../core/lyricBoard';
-import { cardFiles, estH, fitBlock, GRID, setFrame, snapTo } from '../../../core/plan';
+import { cardFiles, estH, fitBlock, GRID, ROOT, setFrame, snapTo } from '../../../core/plan';
 import { cardSkill } from '../../../core/skills';
 import type { GenJob, GenSpec } from '../../../core/gen';
 import { ratioOf, shapeOf } from '../../../core/gen';
@@ -12,11 +12,13 @@ import { uid } from '../../../core/project';
 import type { BoardItem, CardGen, CardSkill, Project } from '../../../core/types';
 import { kickJobs } from '../../jobs';
 import { store } from '../../store';
-import { editBoard } from '../actions';
+import { editBoard, flowPlace } from '../actions';
 import type { Placer } from './GenerateBar';
 import { pl } from '../state';
 import { autoMain } from '../blocks';
 import { cancelJob, fetchJobs, recheckJob, retryJob, submitSpec } from './api';
+import { restoreTickets, ticketError, ticketSent, type Ticket } from './outcome';
+import { GEN_W, wishPlacer, type PlaceWish } from './wish';
 
 // ---- the jobs as last seen --------------------------------------------------------------------------------------
 
@@ -33,7 +35,7 @@ export const useFinished = () => useSyncExternalStore(subscribe, () => [...live.
 // ---- cards in the project ----------------------------------------------------------------------------------------
 
 type Boards = { id: string; board: BoardItem[] }[];
-const boardsIn = (p: Project | Draft<Project>): Boards => [...(p.storyboard ? [{ id: 'main', board: p.storyboard.board as BoardItem[] }] : []), ...((p.plan?.boards ?? []) as Boards)];
+export const boardsIn = (p: Pick<Project, 'plan'> | Pick<Draft<Project>, 'plan'>): Boards => [...(p.plan?.main ? [{ id: 'main', board: p.plan.main.board as BoardItem[] }] : []), ...((p.plan?.boards ?? []) as Boards)];
 
 export function pendingCards(p: Project) {
   return boardsIn(p).flatMap((b) => b.board.filter((c) => c.gen).map((card) => ({ board: b.id, card })));
@@ -75,8 +77,9 @@ function apply(job: GenJob) {
     return;
   }
   onWaiting(job.id, (card, board) => {
+    const ticket = card.gen?.ticket;
     delete card.gen;
-    card.source = source;
+    card.source = ticket ? { ...source, ticket } : source;
     // whatever was typed on the waiting card stays, above the result
     const result = (text: string) => [card.text?.trim(), text].filter(Boolean).join('\n');
     if (job.spec.what !== 'text') {
@@ -149,9 +152,25 @@ async function tick() {
   timer = setTimeout(() => void tick(), wait);
 }
 
+/** the requests agents prepared, as the cards say: waiting on a proposal, sent (waiting cards), or made (results) */
+function ticketsOnCards(p: Project): Ticket[] {
+  const by = new Map<string, Ticket>();
+  for (const b of boardsIn(p)) for (const c of b.board) {
+    const pr = c.proposal, id = pr?.ticket ?? c.gen?.ticket ?? c.source?.ticket;
+    if (!id) continue;
+    const job = c.gen?.job ?? c.source?.job;
+    const t = by.get(id) ?? { id, via: 'batch' as const, what: pr?.spec.what === 'video' ? 'video' as const : c.gen?.what === 'video' ? 'video' as const : 'image' as const, board: b.id, prompt: pr?.spec.template ?? c.source?.prompt ?? '', count: pr?.count ?? 1, paid: !!pr?.paid, state: pr ? 'awaiting' as const : 'sent' as const, jobs: [], cards: [] };
+    if (pr) t.card = c.id;
+    else if (job) { t.jobs.push(job); t.cards.push(c.id); }
+    by.set(id, t);
+  }
+  return [...by.values()];
+}
+
 /** start watching; once per editor */
 export function startGenWatch() {
   if (timer || ticking) return;
+  restoreTickets(ticketsOnCards(store.state.project)); // an agent can still wait for what it proposed before a reload
   void tick();
 }
 /** something was sent / stopped: look at the cards' jobs and the Jobs panel now */
@@ -160,28 +179,87 @@ export const pokeGenWatch = () => { kickJobs(); void tick(); };
 // ---- actions ------------------------------------------------------------------------------------------------------
 
 /** how wide a card waiting for a generation is */
-export const GEN_W = 260;
+export { GEN_W };
 
-const aspectOf = (spec: GenSpec) => {
+export const aspectOf = (spec: GenSpec) => {
   if (spec.what === 'text') return undefined;
   const s = shapeOf(spec.params);
   return s.width && s.height ? s.width / s.height : ratioOf(s.aspect);
 };
 
-/** submit, and put a waiting card on the board for each job; `at` places them */
-export async function generate(spec: GenSpec, count: number, label: string, boardId: string, at: Placer): Promise<string[]> {
-  const jobs = await submitSpec(spec, count);
-  remember(jobs);
+/** a frame drawn round cards, with a label (the cards are top-level ones, where their x / y say) */
+function frameRound(cards: BoardItem[], title: string): BoardItem {
+  const x0 = Math.min(...cards.map((c) => c.x)), y0 = Math.min(...cards.map((c) => c.y));
+  const x1 = Math.max(...cards.map((c) => c.x + (c.w ?? GEN_W))), y1 = Math.max(...cards.map((c) => c.y + estH(c)));
+  const x = snapTo(x0 - GRID), y = snapTo(y0 - GRID * 2);
+  return { id: uid('f'), kind: 'frame', tags: [], x, y, w: snapTo(x1 + GRID - x), h: snapTo(y1 + GRID - y), title, members: cards.map((c) => c.id) };
+}
+
+/** put new cards (each at its spot from `at`) on a board, where `at` says: in a frame or block, in a new frame of their
+ *  own, and in an auto layout right after the cards they are made from. Works on a draft of the board. */
+export function putCards(boardId: string, d: { board: BoardItem[] }, cards: BoardItem[], at: Pick<Placer, 'frame' | 'newBlock' | 'wrap' | 'wrapIn' | 'wrapLayout' | 'after' | 'abs'>) {
+  const ids = cards.map((c) => c.id);
+  if (at.abs) for (const c of cards) c.abs = true;
+  d.board.push(...cards);
+  if (at.newBlock) { d.board.push(at.newBlock); flowPlace(boardId, d.board, [at.newBlock.id], ROOT, { after: at.after }); }
+  if (at.frame) {
+    setFrame(d.board, ids, at.frame);
+    fitBlock(d.board, at.frame);
+    if (!at.abs) flowPlace(boardId, d.board, ids, at.frame, { after: at.after });
+  } else if (at.wrap) {
+    const f = frameRound(cards, at.wrap);
+    if (at.wrapLayout) f.layout = at.wrapLayout;
+    d.board.push(f);
+    if (at.wrapIn) setFrame(d.board, [f.id], at.wrapIn);
+    flowPlace(boardId, d.board, [f.id], at.wrapIn ?? ROOT, { after: at.after });
+  } else if (!at.abs) flowPlace(boardId, d.board, ids, ROOT, { after: at.after });
+}
+
+/** the waiting card of a job */
+const waitingCard = (j: GenJob, spec: GenSpec, label: string, ticket?: string): CardGen => {
   const aspect = aspectOf(spec);
-  const spots = at.spots(jobs.length, aspect);
-  const cards: BoardItem[] = jobs.map((j, i) => {
-    const g: CardGen = { job: j.id, what: spec.what, label: `${label} · ${spec.model}`, at: new Date(j.at).toISOString(), ...(aspect ? { aspect: +aspect.toFixed(4) } : {}) };
-    return { id: uid('b'), kind: 'note', tags: [], ...spots[i], w: GEN_W, gen: g };
-  });
-  editBoard(boardId, (d) => { d.board.push(...cards); if (at.frame) { setFrame(d.board, cards.map((c) => c.id), at.frame); fitBlock(d.board, at.frame); } }, { label: `Generate ${spec.what}` });
+  return { job: j.id, what: spec.what, label: `${label} · ${spec.model}`, at: new Date(j.at).toISOString(), ...(aspect ? { aspect: +aspect.toFixed(4) } : {}), ...(ticket ? { ticket } : {}) };
+};
+
+/** submit, and put a waiting card on the board for each job; `at` places them (`wish`: where an agent asked for them) */
+export async function generate(spec: GenSpec, count: number, label: string, boardId: string, base: Placer, wish?: PlaceWish, ticket?: string): Promise<string[]> {
+  const at = wish ? wishPlacer(boardId, wish, base) : base;
+  const jobs = await submitSpec(spec, count).catch((e) => { ticketError(ticket, e instanceof Error ? e.message : String(e)); throw e; });
+  remember(jobs);
+  const spots = at.spots(jobs.length, aspectOf(spec));
+  const cards: BoardItem[] = jobs.map((j, i) => ({ id: uid('b'), kind: 'note', tags: [], ...spots[i], w: GEN_W, gen: waitingCard(j, spec, label, ticket) }));
+  editBoard(boardId, (d) => putCards(boardId, d as { board: BoardItem[] }, cards, at), { label: `Generate ${spec.what}` });
   at.shown(cards.map((c) => c.id));
+  ticketSent(ticket, jobs.map((j) => j.id), cards.map((c) => c.id));
   pokeGenWatch();
   return cards.map((c) => c.id);
+}
+
+/** Send what a proposal card holds (an agent's prepared request, gen/proposal.ts): the card becomes the waiting card of
+ *  the first job, and the other jobs' cards go right after it. Returns the waiting cards. */
+export async function sendProposal(cardId: string): Promise<string[]> {
+  const boardId = boardOfCard(cardId);
+  const card = cardById(cardId);
+  const p = card?.proposal;
+  if (!boardId || !card || !p) throw new Error('that proposal is no longer on a board');
+  const jobs = await submitSpec(p.spec, p.count).catch((e) => { ticketError(p.ticket, e instanceof Error ? e.message : String(e)); throw e; });
+  remember(jobs);
+  const more: BoardItem[] = jobs.slice(1).map((j, i) => ({ id: uid('b'), kind: 'note', tags: [], x: card.x + (i + 1) * (GEN_W + GRID), y: card.y, w: GEN_W, gen: waitingCard(j, p.spec, p.gateway, p.ticket) }));
+  editBoard(boardId, (d) => {
+    const c = d.board.find((x) => x.id === cardId);
+    if (!c) return;
+    delete c.proposal;
+    c.gen = waitingCard(jobs[0], p.spec, p.gateway, p.ticket);
+    if (!more.length) return;
+    d.board.push(...more);
+    const holder = d.board.find((g) => g.members?.includes(cardId));
+    if (holder) { const at = holder.members!.indexOf(cardId); holder.members!.splice(at + 1, 0, ...more.map((m) => m.id)); }
+    else if (!c.abs) flowPlace(boardId, d.board as BoardItem[], more.map((m) => m.id), ROOT, { after: cardId });
+  }, { label: `Generate ${p.spec.what}` });
+  const ids = [cardId, ...more.map((m) => m.id)];
+  ticketSent(p.ticket, jobs.map((j) => j.id), ids);
+  pokeGenWatch();
+  return ids;
 }
 
 const failed = (what: string) => (e: unknown) => pl.toast(`${what}: ${e instanceof Error ? e.message : e}`);

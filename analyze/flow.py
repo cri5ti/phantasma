@@ -1,4 +1,5 @@
-"""Optical-flow frame interpolation for a footage clip (RAFT), so slowed-down clips play smooth instead of stepping.
+"""Optical-flow frame interpolation for a footage clip (RAFT, or Apple's VideoToolbox), so slowed-down clips play smooth
+instead of stepping.
 
 Writes an interpolated copy of source seconds [--from, --to) — the part the timeline uses — with `factor`× the frames
 and the same timing (30 fps → 120 fps at ×4). A clip using it keeps its speed / loop; the renderer reads the denser
@@ -9,6 +10,7 @@ usage (from the repo root, with the flow venv — setup in analyze/morph.py):
       [--from 3.2 --to 9.5] [--flow-side 640] [--iters 10] [--crf 16] [--force]
       [--model large|small] [--weights SKHT_V2|C_T_V2|SKHT_V1|C_T_V1] [--median 0|3|5] [--sym 0..1] [--occ 1.0]
       [--interp splat|ss] [--beta 20] [--warp bilinear|bicubic]
+      [--engine raft|apple] [--apple-quality normal|quality]
 
 out  <project>/_phantasma/flow/<id>-x<factor>-<f0>-<f1>-<params>.mp4        full resolution (final render), source frames f0..f1
      <project>/_phantasma/flow/<id>-x<factor>-<f0>-<f1>-<params>.proxy.mp4  ≤960 px, short GOP (editor)
@@ -20,6 +22,10 @@ out  <project>/_phantasma/flow/<id>-x<factor>-<f0>-<f1>-<params>.mp4        full
 Per pair of source frames: RAFT flow both ways at ≤ --flow-side px (one batched pass), upsampled to full size;
 in-betweens by backward warping both frames along the intermediate flows and blending with forward/backward-
 consistency visibility, so occluded pixels come from the frame that sees them.
+--engine apple: Apple's frame-rate conversion (VideoToolbox VTFrameProcessor, macOS 15.4+ on Apple silicon) builds the
+in-betweens itself, on the GPU / Neural Engine — ~50 ms per pair of 720p frames at ×4, against seconds for RAFT, and as
+good or better on our footage. analyze/vtinterp.m is compiled on first use (xcrun clang) into ~/.cache/mvgen. Only
+--apple-quality (normal | quality) and --crf apply; the settings below are RAFT's.
 Settings (all stored with the copy, shown in the editor):
   --flow-side  longest side RAFT works at (multiple of 8; bigger = finer detail, slower, much more memory)
   --iters      RAFT refinement iterations (more = finer, slower; ~12–24 is the usual range)
@@ -47,6 +53,14 @@ import time
 
 import numpy as np
 
+# python.org builds of Python on macOS ship without a CA bundle, so torch's weight download (urllib) fails with
+# CERTIFICATE_VERIFY_FAILED; point it at certifi's or the system bundle unless the user set one
+if not os.environ.get("SSL_CERT_FILE"):
+    for _ca in ([__import__("certifi").where()] if __import__("importlib.util").util.find_spec("certifi") else []) + ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"]:
+        if os.path.exists(_ca):
+            os.environ["SSL_CERT_FILE"] = _ca
+            break
+
 WORK = "_phantasma"
 
 
@@ -61,6 +75,73 @@ def probe(path):
 
 def progress(done, total, src):
     print(f"@progress flow {done} {total} {src}", flush=True)
+
+
+def make_proxy(out, proxy, W, H, N):
+    """editor proxy: small, short GOP, same (high) frame rate"""
+    scale = "scale=960:-2" if W >= H else "scale=-2:960"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", out, "-vf", scale, "-an", "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "26", "-g", str(6 * N), "-pix_fmt", "yuv420p", "-movflags", "+faststart", proxy + ".tmp.mp4"], check=True)
+    os.replace(proxy + ".tmp.mp4", proxy)
+
+
+def vtinterp():
+    """the analyze/vtinterp.m helper, compiled once per version of its source into ~/.cache/mvgen"""
+    if sys.platform != "darwin":
+        sys.exit("the apple engine needs macOS 15.4+ (VideoToolbox frame-rate conversion); use --engine raft")
+    srcf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vtinterp.m")
+    with open(srcf, "rb") as f:
+        h = hashlib.md5(f.read()).hexdigest()[:8]
+    d = os.path.join(os.path.expanduser("~"), ".cache", "mvgen")
+    exe = os.path.join(d, f"vtinterp-{h}")
+    if not os.path.exists(exe):
+        os.makedirs(d, exist_ok=True)
+        print("building the VideoToolbox helper (analyze/vtinterp.m)…", flush=True)
+        r = subprocess.run(["xcrun", "clang", "-fobjc-arc", "-O2", srcf, "-framework", "Foundation", "-framework", "VideoToolbox",
+                            "-framework", "CoreVideo", "-framework", "CoreMedia", "-o", exe + ".tmp"], capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit("could not build analyze/vtinterp.m (needs the Xcode command line tools: xcode-select --install)\n" + r.stderr[-2000:])
+        os.replace(exe + ".tmp", exe)
+    return exe
+
+
+def apple(o, src, out, out_rel, W, H, fps, fps_str, f0, nframes, N):
+    """--engine apple: ffmpeg → vtinterp (each frame, then its N−1 in-betweens) → here (progress) → x264"""
+    exe = vtinterp()
+    print(f"flow ×{N} (apple, {o.apple_quality}): {o.src} {W}×{H} @ {fps:.3f} fps, frames {f0}–{f0 + nframes}", flush=True)
+    seek = ["-ss", f"{max(0.0, (f0 - 0.5) / fps):.6f}"] if f0 > 0 else []
+    rd = subprocess.Popen(["ffmpeg", "-v", "error", *seek, "-i", src, "-frames:v", str(nframes), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    vt = subprocess.Popen([exe, str(W), str(H), str(N), o.apple_quality], stdin=rd.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    rd.stdout.close()  # vtinterp owns the pipe now (ffmpeg sees it close if vtinterp dies)
+    num, den = (int(x) for x in fps_str.split("/"))
+    wr = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+                           "-r", f"{num * N}/{den}", "-i", "-", "-an", "-c:v", "libx264", "-preset", "medium",
+                           "-crf", str(o.crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", out + ".tmp.mp4"],
+                          stdin=subprocess.PIPE)
+    fsz = W * H * 3
+    total = max(1, nframes - 1)
+    t0 = time.time()
+    progress(0, total, o.src)
+    k = 0
+    while True:
+        b = vt.stdout.read(fsz)
+        if len(b) < fsz:
+            break
+        wr.stdin.write(b)
+        k += 1
+        if k % N == 0:
+            progress(min(total, k // N), total, o.src)
+    wr.stdin.close()
+    err = vt.stderr.read().decode(errors="replace").strip()
+    if vt.wait() != 0:
+        sys.exit(err or "vtinterp failed")
+    if wr.wait() != 0 or rd.wait() != 0:
+        sys.exit("ffmpeg failed")
+    if k != nframes * N:
+        sys.exit(f"vtinterp gave {k} frames, expected {nframes * N}")
+    os.replace(out + ".tmp.mp4", out)
+    print(err, flush=True)
+    print(f"wrote {out_rel} in {time.time() - t0:.0f}s", flush=True)
 
 
 def main():
@@ -84,12 +165,10 @@ def main():
     ap.add_argument("--beta", type=float, default=20.0)
     ap.add_argument("--warp", choices=["bilinear", "bicubic"], default="bilinear")
     ap.add_argument("--crf", type=int, default=16)
+    ap.add_argument("--engine", choices=["raft", "apple"], default="raft")
+    ap.add_argument("--apple-quality", choices=["normal", "quality"], default="normal")
     ap.add_argument("--force", action="store_true")
     o = ap.parse_args()
-
-    import torch
-    import torch.nn.functional as F
-    from torchvision.models.optical_flow import Raft_Large_Weights, Raft_Small_Weights, raft_large, raft_small
 
     proj = os.path.abspath(o.project)
     src = os.path.join(proj, o.src)
@@ -105,12 +184,20 @@ def main():
     opts = {"flow_side": o.flow_side, "iters": o.iters, "model": o.model, "weights": o.weights if o.model == "large" else "C_T_V2",
             "median": o.median, "sym": round(o.sym, 3), "occ": round(o.occ, 3), "interp": o.interp, "beta": round(o.beta, 2),
             "warp": o.warp, "crf": o.crf}
+    if o.engine == "apple":  # none of RAFT's settings apply (RAFT copies keep their old tags: no engine key for them)
+        opts = {"engine": "apple", "quality": o.apple_quality, "crf": o.crf}
     tag = hashlib.md5(json.dumps(opts, sort_keys=True).encode()).hexdigest()[:6]
     base = f"{o.id}-x{N}-{f0}-{f1}-{tag}"
     out_rel = f"{WORK}/flow/{base}.mp4"
     proxy_rel = f"{WORK}/flow/{base}.proxy.mp4"
     out, proxy = os.path.join(proj, out_rel), os.path.join(proj, proxy_rel)
-    if not (os.path.exists(out) and os.path.exists(proxy)) or o.force:
+    if (not (os.path.exists(out) and os.path.exists(proxy)) or o.force) and o.engine == "apple":
+        apple(o, src, out, out_rel, W, H, fps, fps_str, f0, nframes, N)
+        make_proxy(out, proxy, W, H, N)
+    elif not (os.path.exists(out) and os.path.exists(proxy)) or o.force:
+        import torch
+        import torch.nn.functional as F
+        from torchvision.models.optical_flow import Raft_Large_Weights, Raft_Small_Weights, raft_large, raft_small
         dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
         print(f"flow ×{N}: {o.src} {W}×{H} @ {fps:.3f} fps, frames {f0}–{f1} of {total_frames} ({f0 / fps:.2f}–{f1 / fps:.2f}s), on {dev}", flush=True)
         if o.model == "large" and o.weights != "SKHT_V2" or o.model == "small":
@@ -265,11 +352,7 @@ def main():
         os.replace(out + ".tmp.mp4", out)
         print(f"wrote {out_rel} in {time.time() - t0:.0f}s", flush=True)
 
-        # editor proxy: small, short GOP, same (high) frame rate
-        scale = "scale=960:-2" if W >= H else "scale=-2:960"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", out, "-vf", scale, "-an", "-c:v", "libx264", "-preset", "veryfast",
-                        "-crf", "26", "-g", str(6 * N), "-pix_fmt", "yuv420p", "-movflags", "+faststart", proxy + ".tmp.mp4"], check=True)
-        os.replace(proxy + ".tmp.mp4", proxy)
+        make_proxy(out, proxy, W, H, N)
     else:
         print(f"{out_rel} exists (use --force to recompute)", flush=True)
 

@@ -25,6 +25,15 @@ precision highp int;
 out vec4 o;
 `;
 
+const TEMPORAL_MIX = HEAD + `
+uniform sampler2D a, b;
+uniform vec2 size;
+uniform float weight;
+void main() {
+  vec2 uv = gl_FragCoord.xy / size;
+  o = mix(texture(a, uv), texture(b, uv), weight);
+}`;
+
 // ---- blending (W3C Compositing and Blending Level 1) --------------------------------------------------------------
 const BLEND = `
 float lum(vec3 c){ return dot(c, vec3(0.3, 0.59, 0.11)); }
@@ -478,6 +487,26 @@ export class Compositor {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
+  }
+
+  /** Blend two exposures in premultiplied RGBA, so transparent precomps keep clean edges. */
+  mixExposures(a: Tex, b: Tex, weight: number): Buf {
+    const out = this.buf(a.w, a.h);
+    const gl = this.gl;
+    try {
+      this.run('temporal-mix', TEMPORAL_MIX, out, out.w, out.h, (u) => {
+        this.bind(0, a);
+        this.bind(1, b);
+        gl.uniform1i(u('a'), 0);
+        gl.uniform1i(u('b'), 1);
+        gl.uniform2f(u('size'), out.w, out.h);
+        gl.uniform1f(u('weight'), weight);
+      });
+    } catch (e) {
+      this.release(out);
+      throw e;
+    }
+    return out;
   }
 
   /**

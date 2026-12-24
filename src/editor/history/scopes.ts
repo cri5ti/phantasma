@@ -6,10 +6,9 @@
 import type { Draft } from 'immer';
 import { changedKeys, entityDiff, type DiffLine } from '../../core/history';
 import { feedsVideo } from '../../core/daw';
-import { sheetDuration, sheetToText } from '../../core/sheet';
+import { sheetDuration } from '../../core/sheet';
 import { relyric } from '../../core/lyricSync';
 import { current } from 'immer';
-import { emptyStoryboard } from '../../core/storyboard';
 import type { BoardItem, DawSession, DawTrack, Layer, LyricSheet, Project } from '../../core/types';
 
 export interface SnapRef { id: string; name: string }
@@ -59,14 +58,9 @@ const verbOf = (merge?: string) => (merge ? VERBS.find(([p]) => merge.startsWith
 
 // ---- lyrics sheet ---------------------------------------------------------------------------------------
 
-/** what follows the sheet: the storyboard brief's lyrics, and the length of a project that has no song yet */
+/** what follows the sheet: the length of a project that has no song yet */
 export function syncFromSheet(p: Draft<Project>) {
   if (!p.sheet) return;
-  const text = sheetToText(p.sheet as LyricSheet);
-  if (p.sheet.blocks.length) {
-    p.storyboard ??= emptyStoryboard();
-    if (p.storyboard.brief.lyrics !== text) p.storyboard.brief.lyrics = text;
-  }
   // a song file or the DAW mix sets the length otherwise
   if (!p.audio && !feedsVideo(p as Project)) {
     const d = Math.max(30, Math.ceil(sheetDuration(p.sheet as LyricSheet).total + 4));
@@ -284,6 +278,7 @@ const planScope: Scope = {
   describe(a, b) {
     const A = a.plan?.boards ?? [], B = b.plan?.boards ?? [];
     const ad = B.filter((x) => !A.some((y) => y.id === x.id)), rm = A.filter((x) => !B.some((y) => y.id === x.id));
+    if (a.plan?.main?.board !== b.plan?.main?.board && a.plan?.main && b.plan?.main) return cardsVerb(a.plan.main.board, b.plan.main.board);
     if (ad.length) return `New board ${q(ad[0].name)}`;
     if (rm.length) return `Delete board ${q(rm[0].name)}`;
     for (const x of B) { const y = A.find((z) => z.id === x.id); if (y && y.name !== x.name) return `Rename board ${q(x.name)}`; if (y && y.board !== x.board) return cardsVerb(y.board, x.board); }
@@ -291,10 +286,6 @@ const planScope: Scope = {
     if (a.plan?.timeline !== b.plan?.timeline) return sectionsVerb(a.plan?.timeline?.board ?? [], b.plan?.timeline?.board ?? []);
     return 'Reorder boards';
   },
-};
-const storyScope: Scope = {
-  id: 'story', label: 'Main board', keys: ['storyboard'],
-  describe: (a, b) => (a.storyboard && b.storyboard && a.storyboard.board !== b.storyboard.board ? cardsVerb(a.storyboard.board, b.storyboard.board) : null) ?? (a.storyboard?.brief !== b.storyboard?.brief ? 'Director brief' : 'Main board'),
 };
 const projectScope: Scope = {
   id: 'project', label: 'Project', keys: ['name', 'width', 'height', 'fps', 'duration', 'background', 'audio', 'mediaFolders', 'bases', 'tags'],
@@ -307,8 +298,11 @@ const projectScope: Scope = {
   },
 };
 
+/** the Wave stage's edits (they label themselves: "Wave · …") */
+const waveScope: Scope = { id: 'wave', label: 'Wave', keys: ['waves'] };
+
 /** in priority order: an edit touching several is labelled by the first */
-export const SCOPES: Scope[] = [sheetScope, dawScope, timelineScope, planScope, storyScope, projectScope];
+export const SCOPES: Scope[] = [sheetScope, waveScope, dawScope, timelineScope, planScope, projectScope];
 export const scopeById = (id: string) => SCOPES.find((s) => s.id === id);
 
 /** which scopes an edit touched and what to call it */

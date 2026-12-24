@@ -6,7 +6,7 @@ import { jobs } from './jobs';
 
 type Send = (res: any, code: number, body: unknown) => void;
 /** the interpolation settings (analyze/flow.py): every one optional, checked against these ranges before it reaches a command line */
-export interface FlowOpts { flowSide?: number; iters?: number; model?: 'large' | 'small'; weights?: string; median?: number; sym?: number; occ?: number; interp?: 'splat' | 'ss'; beta?: number; warp?: 'bilinear' | 'bicubic'; crf?: number }
+export interface FlowOpts { engine?: 'raft' | 'apple'; appleQuality?: 'normal' | 'quality'; flowSide?: number; iters?: number; model?: 'large' | 'small'; weights?: string; median?: number; sym?: number; occ?: number; interp?: 'splat' | 'ss'; beta?: number; warp?: 'bilinear' | 'bicubic'; crf?: number }
 
 const num = (v: unknown, lo: number, hi: number, int = false) => { const n = Number(v); return Number.isFinite(n) ? (int ? Math.round : (x: number) => x)(Math.min(hi, Math.max(lo, n))) : null; };
 /** settings → analyze/flow.py arguments (anything out of range or unknown is dropped: the script's defaults apply) */
@@ -14,6 +14,13 @@ export function flowArgs(o: FlowOpts | undefined): string[] {
   const a: string[] = [];
   if (!o || typeof o !== 'object') return a;
   const put = (flag: string, v: unknown) => { if (v !== null && v !== undefined) a.push(flag, String(v)); };
+  // apple: VideoToolbox builds the in-betweens itself, so only its quality and the encoder's CRF apply
+  if (o.engine === 'apple') {
+    put('--engine', 'apple');
+    put('--apple-quality', o.appleQuality === 'quality' ? 'quality' : 'normal');
+    put('--crf', num(o.crf, 0, 35, true));
+    return a;
+  }
   put('--flow-side', num(o.flowSide, 256, 2048, true));
   put('--iters', num(o.iters, 1, 64, true));
   put('--model', o.model === 'small' || o.model === 'large' ? o.model : null);
@@ -43,6 +50,7 @@ export function flowApi(root: string, project: string) {
       try { items = JSON.parse(fs.readFileSync(path.join(project, '_phantasma', 'media.json'), 'utf8')).media; } catch { /* none */ }
       const item = items.find((m) => m.id === media);
       if (!item || item.kind !== 'video' || item.remote) { send(res, 400, { error: 'not a local video clip' }); return true; }
+      if (opts?.engine === 'apple' && process.platform !== 'darwin') { send(res, 400, { error: 'the Apple engine needs macOS 15.4+ — choose RAFT' }); return true; }
       const py = python();
       if (!py) { send(res, 400, { error: 'no .venv-flow Python env — set it up once (see analyze/morph.py: python3.12 -m venv .venv-flow && .venv-flow/bin/pip install torch torchvision scipy pillow)' }); return true; }
       const f = Math.max(2, Math.min(16, Math.round(Number(factor)) || 4));

@@ -1,6 +1,6 @@
 # Generators
 
-[Documentation](README.md) · [Edit](edit.md)
+[Documentation](README.md) · [Edit](edit.md) · [Script generators](script-generators.md)
 
 A generator is a clip without a source file. **+ Generator** in the timeline toolbar lists them.
 
@@ -12,6 +12,7 @@ A generator is a clip without a source file. **+ Generator** in the timeline too
 - **Shapes**: Shape.
 - **Fills**: Gradient, Solid, Image, Face rows, Background fade.
 - **Shaders**: Nebula, Spectrum Rings, Synth Grid, Tunnel, and the project's own ([Shaders](shaders.md)).
+- **Scripts**: JavaScript files of the project's own (and the library's, if any) ([Script generators](script-generators.md)).
 - **Deform**: Mesh deform ([Camera, 3D and character layers](camera-and-3d.md#mesh-deform)).
 - **Skeletons**: every `rigs/*.rig.json` of the project ([Camera, 3D and character layers](camera-and-3d.md#skeleton-layers)).
 

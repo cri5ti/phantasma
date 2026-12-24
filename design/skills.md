@@ -29,7 +29,7 @@ One name, one skill: project wins over global over starter, and the Skills dialo
 description: one line, shown in the / list
 output: prompt        # prompt (default): one card · cards: several · reply: an answer in words
 for: video            # image · video · text: what the prompt is for (adds “Generate video…” under results)
-context: [brief]      # always sent along: brief, lyrics, sections
+context: [lyrics]     # always sent along: lyrics, sections
 questions: auto       # auto (default): the model may ask · never
 inputs:               # asked in a form before anything is sent
   - id: camera
@@ -55,7 +55,7 @@ spans and blocks are literal. A text that *begins* with an unknown `/word` is ma
 | `[[Title]]` | the card of that title on the board |
 | `@card` | the selected cards and those the calling card links to |
 | pasted pictures | the request's own files, `@Image1`… |
-| `@lyrics` `@brief` `@sections` | the song's lyrics, the director brief and look, its sections (a card of that name wins) |
+| `@lyrics` `@sections` | the song's lyrics, its sections (a card of that name wins). `brief` was retired with the director brief; a skill that still lists it loads, and it is ignored |
 
 What those cards name and link to comes along. The model receives each reference's words and pictures labelled with a
 **token**, and is told to answer with the tokens: `@tony` stays `@tony`, so **Generate** later attaches his pictures.

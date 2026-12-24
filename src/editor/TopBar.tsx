@@ -1,7 +1,7 @@
-// Top bar: project switcher · import (+) and the stages (centred) · view menu | undo, redo, history | AI log | jobs | shortcuts | properties | full screen.
+// Top bar: project switcher · import (+) and the stages (centred; a ▾ picks which optional ones show) · view menu | history | log (jobs, with the AI log inside) | shortcuts | settings | properties | full screen.
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { closeAiLog, toggleAiLog, useAiLogOpen } from './AiLog';
+import { closeAiLog } from './AiLog';
 import { toggleHistory } from './history/HistoryPanel';
 import { ImportButton } from './ImportPanel';
 import { JobsButton } from './JobsPanel';
@@ -11,6 +11,7 @@ import { lx } from './lyrics/state';
 import { pl, usePlan } from './plan/state';
 import { CACHE_AB, cacheStats, cacheVersion, clearCache, frameBytes, setCacheEnabled, setCacheSecs, setCacheSize, setPlayMode, subscribeCache } from './previewCache';
 import { RenderStatus, openRender } from './RenderScreen';
+import { toggleSettings } from './Settings';
 import { toggleShortcuts } from './Shortcuts';
 import { store, useStore, type Mode } from './store';
 import { useDismiss } from './useDismiss';
@@ -21,7 +22,7 @@ export function openStageHistory() {
   const m = store.state.mode;
   closeAiLog();
   if (m === 'lyrics') return lx.set({ panel: lx.get().panel === 'library' ? null : 'library' });
-  toggleHistory(m === 'daw' ? 'daw' : m === 'plan' ? 'plan' : 'timeline');
+  toggleHistory(m === 'daw' ? 'daw' : m === 'wave' ? 'wave' : m === 'plan' ? 'plan' : 'timeline');
 }
 
 /** properties (right) panel docked or hidden — persisted per browser */
@@ -33,22 +34,68 @@ export function setSideOff(off: boolean) {
 const STAGES: { mode: Mode; label: string; icon: React.ReactNode; tip: string }[] = [
   { mode: 'plan', label: 'Plan', icon: <L.Lightbulb />, tip: 'Plan: idea boards — references, characters, shots, prompts — and a blocking timeline' },
   { mode: 'lyrics', label: 'Lyrics', icon: <L.MicVocal />, tip: 'write the lyrics: structure, layers, AI, versions, word timing' },
+  { mode: 'script', label: 'Script', icon: <L.ScrollText />, tip: 'Script: write the story as text — chapters, scenes, characters, places — next to the song and the plan' },
   { mode: 'daw', label: 'DAW', icon: <L.AudioWaveform />, tip: 'DAW: the song’s stems as tracks — blocks, grid, mixer, effects' },
-  { mode: 'media', label: 'Media', icon: <L.Images />, tip: 'Media: the project’s footage, and the stock browser' },
+  { mode: 'wave', label: 'Wave', icon: <L.AudioLines />, tip: 'Wave: one piece of audio (a DAW block, or the song) edited down to the sample — cuts, copy / paste, levels on a curve, fades — until you bake it' },
+  { mode: 'media', label: 'Media', icon: <L.Images />, tip: 'Media: the project’s footage' },
   { mode: 'edit', label: 'Edit', icon: <L.Film />, tip: 'Edit: the video timeline and player' },
   { mode: 'render', label: 'Render', icon: <L.Clapperboard />, tip: 'render settings, progress and outputs' },
 ];
 
+/** the stages that can be hidden from the bar (Media, Edit and Render are always there); Plan is on by default, the others off */
+const OPTIONAL: Mode[] = ['plan', 'lyrics', 'script', 'daw', 'wave'];
+const SHOWN_KEY = 'mv.stages.shown';
+const readShown = (): Mode[] => {
+  try { const v = JSON.parse(localStorage.getItem(SHOWN_KEY) ?? 'null'); if (Array.isArray(v)) return v.filter((m: Mode) => OPTIONAL.includes(m)); } catch { /* ignore */ }
+  return ['plan'];
+};
+let shown = readShown();
+const shownSubs = new Set<() => void>();
+const setStageShown = (m: Mode, on: boolean) => {
+  shown = on ? [...shown.filter((x) => x !== m), m] : shown.filter((x) => x !== m);
+  try { localStorage.setItem(SHOWN_KEY, JSON.stringify(shown)); } catch { /* ignore */ }
+  shownSubs.forEach((f) => f());
+};
+const useShownStages = () => useSyncExternalStore((f) => { shownSubs.add(f); return () => void shownSubs.delete(f); }, () => shown);
+
+/** the ▾ at the end of the stages: which optional stages the bar shows */
+const StagePicker: React.FC = () => {
+  const [open, setOpen] = useState(false);
+  const on = useShownStages();
+  const mode = useStore((s) => s.mode);
+  const btn = useRef<HTMLButtonElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, () => setOpen(false), btn.current);
+  return (
+    <span className="viewbtn-wrap stagepick">
+      <button ref={btn} className={`tb-ico tb-mini ${open ? 'on' : ''}`} onClick={() => setOpen(!open)} title="choose which stages show in the bar" aria-label="choose stages"><L.ChevronDown /></button>
+      {open ? (
+        <div className="view-panel stagepick-panel" ref={ref} onMouseDown={(e) => e.stopPropagation()}>
+          <div className="cat">Show in the bar</div>
+          {STAGES.filter((s) => OPTIONAL.includes(s.mode)).map((s) => (
+            <label key={s.mode} className="chk" title={mode === s.mode ? 'open now: it shows until you leave it' : s.tip}>
+              <input type="checkbox" checked={on.includes(s.mode)} onChange={(e) => setStageShown(s.mode, e.target.checked)} /> {s.icon}{s.label}
+            </label>
+          ))}
+          <div className="dim">Media, Edit and Render are always there.</div>
+        </div>
+      ) : null}
+    </span>
+  );
+};
+
 const Stages: React.FC = () => {
   const mode = useStore((s) => s.mode);
+  const on = useShownStages();
   return (
     <nav className="stages">
       <ImportButton />
-      {STAGES.map((s) => (
+      {STAGES.filter((s) => !OPTIONAL.includes(s.mode) || on.includes(s.mode) || s.mode === mode).map((s) => (
         <button key={s.mode} className={`stage-tab s-${s.mode} ${mode === s.mode ? 'on' : ''}`} onClick={() => (s.mode === 'render' ? openRender() : store.set({ mode: s.mode }))} title={s.tip}>
           {s.icon}<span>{s.label}</span>
         </button>
       ))}
+      <StagePicker />
     </nav>
   );
 };
@@ -170,7 +217,7 @@ const PropsToggle: React.FC = () => {
   const sideOff = useStore((s) => s.sideOff);
   const insp = usePlan((s) => s.inspector);
   const plan = mode === 'plan';
-  const has = plan || mode === 'edit' || mode === 'daw';
+  const has = plan || mode === 'edit' || mode === 'daw' || mode === 'wave';
   const on = has && (plan ? insp : !sideOff);
   const label = !has ? 'no properties panel on this page' : on ? 'hide the properties panel (F4)' : 'show the properties panel (F4)';
   const toggle = () => (plan ? pl.set({ inspector: !insp }) : setSideOff(!sideOff));
@@ -210,15 +257,12 @@ const FullscreenToggle: React.FC = () => {
 
 export const TopBar: React.FC = () => {
   const saveState = useStore((s) => s.saveState);
-  const canUndo = useStore((s) => s.canUndo);
-  const canRedo = useStore((s) => s.canRedo);
-  const aiOpen = useAiLogOpen();
   return (
     <div className="topbar">
       <div className="tb-left">
         <img className="logo" src="/phantasma-logo.svg#svgView(viewBox(16,20,492,180))" width={93} height={34} alt="phantasma" />
         <ProjectSwitcher />
-        <span className={`save ${saveState}`}>{saveState}</span>
+        {saveState === 'error' ? <span className="save error" title="the project could not be saved">not saved</span> : null}
         <LoadBar />
       </div>
       <Stages />
@@ -226,15 +270,12 @@ export const TopBar: React.FC = () => {
         <RenderStatus />
         <ViewMenu />
         <span className="tb-sep" />
-        <button className="tb-ico" disabled={!canUndo} onClick={() => store.doUndo()} title="undo (Ctrl+Z)" aria-label="undo"><L.Undo2 /></button>
-        <button className="tb-ico" disabled={!canRedo} onClick={() => store.doRedo()} title="redo (Ctrl+Y)" aria-label="redo"><L.Redo2 /></button>
         <button className="tb-ico" onClick={openStageHistory} title="history (H) — snapshots of this stage and every action of the session" aria-label="history"><L.History /></button>
-        <span className="tb-sep" />
-        <button className={`tb-ai ${aiOpen ? 'on' : ''}`} onClick={toggleAiLog} title="AI log: every request to a model, with its prompt and response"><L.Bot /> <span>AI log</span></button>
         <span className="tb-sep" />
         <JobsButton />
         <span className="tb-sep" />
         <button className="tb-ico" onClick={toggleShortcuts} title="keyboard shortcuts of this page (?)" aria-label="keyboard shortcuts"><L.Keyboard /></button>
+        <button className="tb-ico" onClick={toggleSettings} title="settings: AI agents (MCP), …" aria-label="settings"><L.Settings /></button>
         <PropsToggle />
         <FullscreenToggle />
       </div>

@@ -8,15 +8,18 @@
 // from the playhead (or the A/B range) are drawn into the cache while the editor is idle.
 import { frameAt } from '../core/frames';
 import { feedsVideo, songFile } from '../core/daw';
-import { withStreamed } from '../core/storyboard';
 import { auditionOf, containerOf } from '../core/timeline';
 import { assetsVersion } from '../gen/assets';
+import { scriptStamp } from '../gen/scriptGen';
 import { shaderStamp } from '../gen/userShaders';
 import { FrameCache } from '../render/frameCache';
 import { FrameHasher } from '../render/frameHash';
 import { Player } from '../render/player';
+import { soundSegs } from '../core/clipSound';
+import { loadSound } from '../render/clipSound';
 import { mixState, subscribeMix } from './daw/mixdown';
 import type { Project } from '../core/types';
+import { heardVolume } from './master';
 import { store, type UIState } from './store';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
@@ -49,14 +52,8 @@ function mixVersionOf(s: UIState): string | null | undefined {
   return feedsVideo(s.project) ? mixState().hash : undefined;
 }
 
-let mediaMemo: { sb: unknown; media: unknown; all: ReturnType<typeof withStreamed> } | null = null;
-/** the footage as the preview draws it: stock picks not downloaded yet stream from the CDN */
-export function previewMedia(s: UIState) {
-  if (!mediaMemo || mediaMemo.sb !== s.project.storyboard || mediaMemo.media !== s.media) {
-    mediaMemo = { sb: s.project.storyboard, media: s.media, all: withStreamed(s.project.storyboard, s.media) };
-  }
-  return mediaMemo.all;
-}
+/** the footage as the preview draws it */
+export const previewMedia = (s: UIState) => s.media;
 
 /** what the frame keys of the open composition hash, or null when frames aren't cached (a key view, an isolated clip) */
 function keyInputs(s: UIState) {
@@ -67,7 +64,7 @@ function keyInputs(s: UIState) {
     project: sceneProject(s.project), comp: s.comp, media: previewMedia(s),
     settings: `${st.scale}/${st.genScale}/${st.maskScale}/${st.useProxies ? 'p' : 'o'}`,
     song: `${songFile(s.project)}|${mixVersionOf(s) ?? ''}|${a ? `${a.duration}/${a.meta.beats?.length ?? 0}` : ''}`,
-    shaders: shaderStamp(),
+    shaders: shaderStamp() + scriptStamp(),
     session: String(assetsVersion()),
   };
 }
@@ -183,9 +180,33 @@ export async function clearCache() {
 
 // ---- the player ---------------------------------------------------------------------------------------------------
 
+/** video clips' sound for the preview (song seconds): the open composition's, heard where the song plays it */
+function clipSounds() {
+  const s = store.state;
+  const off = s.comp ? auditionOf(s.project, s.comp) : 0;
+  const p = s.project;
+  return { segs: soundSegs(p, s.media, s.comp, 0, Infinity, off), bpm: p.tempo[0]?.bpm || 120, load: (g: { src: string; key: string }) => loadSound(store.state.project, g.src, g.key) };
+}
+
+/** keep the playing preview's clip sound in step with the timeline (a clip moved, its sound switched on, edited…) */
+let soundWatch = false;
+function watchSounds() {
+  if (soundWatch) return;
+  soundWatch = true;
+  let last: unknown = null, lastComp: unknown = null, lastMedia: unknown = null, t: ReturnType<typeof setTimeout> | null = null;
+  store.subscribe(() => {
+    const s = store.state;
+    if (s.project === last && s.comp === lastComp && s.media === lastMedia) return;
+    last = s.project; lastComp = s.comp; lastMedia = s.media;
+    if (t) clearTimeout(t);
+    t = setTimeout(() => { if (player) { const x = clipSounds(); player.song.setSounds(x.segs, x.load, x.bpm); } }, 120);
+  });
+}
+
 /** the preview's player (made on first use) */
 export function getPlayer(): Player {
   if (player) return player;
+  watchSounds();
   cache = new FrameCache({ api: 'api/fcache', files: '_phantasma/fcache' });
   cache.subscribe(bump);
   void cache.init();
@@ -194,9 +215,11 @@ export function getPlayer(): Player {
     song: () => {
       const s = store.state;
       const mix = mixVersionOf(s);
-      const file = mix === null ? '' : songFile(s.project);
+      // a storyboard has no sound: the song stays out of it
+      const file = mix === null || s.project.comps?.find((c) => c.id === s.comp)?.kind === 'storyboard' ? '' : songFile(s.project);
       return { url: file ? enc(file) + (mix ? `?v=${mix}` : '') : '', offset: s.comp ? auditionOf(s.project, s.comp) : 0 };
     },
+    sounds: clipSounds,
     onTime: (f) => store.setTime(f / store.state.project.fps),
     onPlaying: (p) => store.set({ playing: p }),
     onProblem: (msg) => { if (msg !== (store.state.previewProblem ?? null)) store.set({ previewProblem: msg }); },
@@ -204,6 +227,7 @@ export function getPlayer(): Player {
   });
   player.fillFrames = () => (store.state.pcache && store.state.mode !== 'lyrics' ? cacheWindow(store.state, store.time).frames : []);
   player.onFill = (st) => store.set({ pcacheStatus: st ? { phase: 'rendering', done: st.done, total: st.total, error: '' } : null });
+  player.song.volume = heardVolume();
   (window as unknown as { __player: Player }).__player = player;
   return player;
 }
@@ -270,9 +294,9 @@ export function startPreviewCache() {
   store.seekHandler = (t) => p.seekTo(Math.round(t * store.state.project.fps));
   p.seekTo(frameAt(store.time, store.state.project.fps));
   // a shader file edited on disk: the frames that use it are drawn again
-  let stamp = shaderStamp();
+  let stamp = shaderStamp() + scriptStamp();
   setInterval(() => {
-    const now = shaderStamp();
+    const now = shaderStamp() + scriptStamp();
     if (now === stamp) return;
     stamp = now;
     bump();

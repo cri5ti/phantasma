@@ -3,11 +3,12 @@
 // preview of the exact request, and Generate, which puts waiting cards on the board.
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { cleanParams, composeRequest, fitDuration, fmtCost, focusCards, promptPlace, GEN_WHATS, mediaOf, refName, refNumbersOf, refTag, ROLE_LABEL, rolesFor, shapeOf, timesCost, type GatewayId, type GatewayInfo, type GenSpec, type GenWhat, type Preview, type RefRole, type TaskCard } from '../../../core/gen';
+import { cleanParams, composeRequest, fmtCost, focusCards, promptPlace, GEN_WHATS, mediaOf, refName, refNumbersOf, refTag, ROLE_LABEL, rolesFor, shapeOf, timesCost, type GatewayId, type GatewayInfo, type GenSpec, type GenWhat, type Preview, type RefRole, type TaskCard } from '../../../core/gen';
 import { priceWant, withKnownChoices } from '../../../core/genPrice';
 import { GEN_TYPES, cardLabel } from '../../../core/lyricBoard';
-import { boardCards, commonFrame, holderMap, holdersOf, imageUrl, isBlock, sectionOfRef, stillOf } from '../../../core/plan';
+import { boardCards, imageUrl, stillOf } from '../../../core/plan';
 import { findSkill, invocationOf } from '../../../core/skills';
+import type { BoardItem } from '../../../core/types';
 import { useStore } from '../../store';
 import { useLLM } from '../../usePersist';
 import { Img, TextEditor, useNames } from '../Card';
@@ -17,6 +18,7 @@ import { pl, usePlan } from '../state';
 import { fetchBalance, fetchGateways, fetchModels, fetchPreview, fetchPrices, type Models, type Prices } from './api';
 import { PreviewDialog, showHistory } from './Dialogs';
 import { ModelPicker } from './ModelPicker';
+import { blockLength, blockOf } from './block';
 import { Params, ShapeBox } from './Params';
 import { gen, useDraft, useSettings } from './state';
 import { generate, useFinished } from './watch';
@@ -34,21 +36,32 @@ const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 export interface Placer {
   /** the frame that takes them */
   frame?: string;
+  /** a block to make first, for them to go in (set by `spots`, with `frame`: wish.ts) */
+  newBlock?: BoardItem;
+  /** they go in a new frame with this label, drawn round them (wish.ts) */
+  wrap?: string;
+  /** the frame the new frame of `wrap` goes in (unset: the board itself) */
+  wrapIn?: string;
+  /** how the new frame of `wrap` lays them out (unset: across what it sits in) */
+  wrapLayout?: 'v' | 'h' | 'wrap';
+  /** in an auto layout: right after this card (in `frame`, or on the board itself); unset: at the end */
+  after?: string;
+  /** placed absolutely, where `spots` says (out of the auto layout) */
+  abs?: boolean;
   /** a spot for each of `n` cards of a result shaped `aspect` (stored positions, those of the frame) */
   spots: (n: number, aspect: number | undefined) => { x: number; y: number }[];
   /** they are on the board: bring them into view */
   shown: (ids: string[]) => void;
 }
 
-export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; close: () => void }> = ({ boardId, placer, close }) => {
+export const GenerateBar: React.FC<{ boardId: string; /** `ids`: the cards it is made from (default: the selected ones) */ placer: (ids?: string[]) => Placer; close: () => void }> = ({ boardId, placer, close }) => {
   const s = useSettings();
   const d = useDraft();
   const sel = usePlan((x) => x.sel);
-  const storyboard = useStore((x) => x.project.storyboard);
   const plan = useStore((x) => x.project.plan);
   const sheet = useStore((x) => x.project.sheet);
   const songLength = useStore((x) => x.project.duration);
-  const project = useMemo(() => ({ storyboard, plan }), [storyboard, plan]);
+  const project = useMemo(() => ({ plan }), [plan]);
   const cards = useMemo(() => boardCards(project, boardId) ?? NO_CARDS, [project, boardId]);
   const [llm] = useLLM();
   const what = s.what;
@@ -99,7 +112,7 @@ export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; clos
   const focus = useMemo(() => focusCards(project, boardId, sel), [project, boardId, sel]);
   const follow = focus.length ? '@card' : '';
   useEffect(() => { if (d.pristine && d.template !== follow) gen.write(follow, true); }, [follow, d.pristine, d.template]);
-  const typed = (v: string) => { if (v !== gen.get().d.template) gen.draft({ template: v, pristine: false }); };
+  const typed = (v: string) => { if (v !== gen.get().d.template) gen.draft({ template: v, pristine: false, proposal: undefined }); };
   const insert = (token: string) => gen.write(`${gen.get().d.template.trimEnd()}${gen.get().d.template.trim() ? ' ' : ''}${token} `);
   const names = useNames();
   const place = useMemo(() => promptPlace(project, boardId, sel), [project, boardId, sel]);
@@ -118,27 +131,23 @@ export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; clos
 
   // made inside a block: as long as its stretch of the song, rounded up to the second. Set once per block and model,
   // so a length picked by hand afterwards stays.
-  const block = useMemo(() => {
-    const f = commonFrame(sel, cards);
-    if (!f) return undefined;
-    const id = [f, ...holdersOf(f, holderMap(cards))].find((h) => { const c = cards.find((x) => x.id === h); return c && isBlock(c); });
-    const sec = id ? sectionOfRef({ plan, duration: songLength }, cards.find((x) => x.id === id)!.ref) : undefined;
-    return id && sec ? { id, secs: sec.end - sec.start } : undefined;
-  }, [sel, cards, plan, songLength]);
-  const fitted = model && block && what === 'video' ? fitDuration(controls, block.secs) : undefined;
+  const block = useMemo(() => blockOf(plan, songLength, cards, sel), [sel, cards, plan, songLength]);
+  const fitted = model && what === 'video' ? blockLength(controls, block) : undefined;
   const lengthSet = useRef('');
   useEffect(() => {
     if (!fitted || !block) return;
     const k = `${block.id}:${block.secs}:${pkey}:${JSON.stringify(controls.find((p) => p.key === fitted.key)?.options ?? null)}`;
     if (lengthSet.current === k) return;
     lengthSet.current = k;
+    // an agent named the length: it stays (until the selection or the model changes)
+    if (gen.get().d.fixedLength) return;
     if (values[fitted.key] !== fitted.value) gen.param(pkey, fitted.key, fitted.value);
   }, [fitted?.key, fitted?.value, block?.id, block?.secs, pkey]);
 
   const spec: GenSpec | null = useMemo(() => {
     if (!gateway || !model) return null;
     const prompt = x.text;
-    const textual = cards.filter((c) => !['group', 'ref', 'stock', 'media', 'frame'].includes(c.kind) && !c.gen);
+    const textual = cards.filter((c) => !['group', 'ref', 'media', 'frame'].includes(c.kind) && !c.gen);
     const task = what === 'text' ? {
       mode: s.textMode, types: s.textMode === 'cards' ? s.types : [], perType: s.perType,
       cards: textual.map((c): TaskCard => ({ id: c.id, kind: c.kind, title: c.title, text: c.text, tags: c.tags, links: c.links, pinned: c.pinned })),
@@ -146,7 +155,7 @@ export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; clos
       sheet,
     } : undefined;
     return { what, gateway: gateway.id, model: model.id, prompt, template: d.template, refs: x.refs, params, task, from: { board: boardId, cards: sel }, invalid: [...new Set(x.invalid.map((i) => i.token))], tagStyle: model.tagStyle };
-  }, [gateway?.id, model, what, x, params, s.textMode, s.types, s.perType, cards, sel, sheet, storyboard, d.template]);
+  }, [gateway?.id, model, what, x, params, s.textMode, s.types, s.perType, cards, sel, sheet, d.template]);
 
   // ---- what would be sent: price and problems, asked for as the request changes ------------------------------------
   const specKey = useMemo(() => (spec ? JSON.stringify({ ...spec, task: spec.task ? { ...spec.task, sheet: undefined } : undefined }) : ''), [spec]);
@@ -174,12 +183,19 @@ export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; clos
     if (!ready || !spec || !gateway) return;
     setSending(true);
     try {
-      await generate(spec, s.count, gateway.label, boardId, placer());
+      const ticket = gen.get().d.ticket;
+      await generate(spec, s.count, gateway.label, boardId, placer(), gen.get().d.wish, ticket);
+      gen.draft({ proposal: undefined, fixedLength: false, wish: undefined, ticket: undefined });
       setShowPreview(false);
+      // the bar steps aside; the placer has scrolled the new card(s) into view (what the bar covered is free again)
+      close();
     } catch (e) { pl.toast(`not sent: ${e instanceof Error ? e.message : e}`); }
     // a moment, so a double click does not buy it twice
     setTimeout(() => setSending(false), 600);
   };
+
+  // a request an agent prepared: its preview opens as soon as it is checked
+  useEffect(() => { if (d.look && current?.preview) { setShowPreview(true); gen.draft({ look: false }); } }, [d.look, current?.preview]);
 
   const [more, setMore] = useState(false);
   const cost = timesCost(current?.preview?.cost, s.count);
@@ -231,6 +247,7 @@ export const GenerateBar: React.FC<{ boardId: string; placer: () => Placer; clos
       <div className="gb-prompt">
         <TextEditor key={d.v} place={place} value={d.template} tags={[]} rows={2} grow={false} placeholder={what === 'text' && s.textMode === 'cards' ? 'a direction — @card = the selected cards, @name = a named card' : `describe the ${what === 'video' ? 'clip' : what === 'image' ? 'picture' : 'text'} — @card = the selected cards, @name = a named card, paste images`} onChange={typed} onCommit={typed} />
       </div>
+      {d.proposal ? <div className="gb-warn"><L.Bot /> {d.proposal} <button onClick={() => gen.draft({ proposal: undefined, wish: undefined })} title="dismiss this note (and the place the agent asked for)"><L.X /></button></div> : null}
       <div className="row gb-mentions">
         <button className="chip" onClick={() => insert('@card')} disabled={!focus.length} title={focus.length ? `@card stands for: ${focus.map((f) => cardLabel(f.card)).join(', ')}` : 'select cards on the board to use them as @card'}>@card{focus.length ? ` · ${focus.length === 1 ? cardLabel(focus[0].card).slice(0, 28) : `${focus.length} cards`}` : ' · nothing selected'}</button>
         {usedHandles.map((h) => { const pic = stillOf(h.card); return <button key={h.name} className="chip" onClick={() => insert(`@${h.name}`)} title={`@${h.name} is used in this request${h.away ? ` — from ${h.away}` : ''}; click to insert it again`}>{pic ? <img src={imageUrl(pic)} alt="" /> : null}@{h.name}{h.away ? <i> {h.away}</i> : null}</button>; })}

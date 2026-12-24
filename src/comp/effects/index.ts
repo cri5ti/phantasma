@@ -11,6 +11,7 @@ import { applyShader, isShaderId, shaderFile, shaderInfo, shaderLast } from '../
 import { drawKeyed, KEY_PARAMS, keySpec, type KeyView } from '../chromaKey';
 import { GRADE_PARAMS, gradeSpec, tintMatrix, type GradeSpec } from '../common';
 import { scratch } from '../draw';
+import { CADENCE_PARAMS } from './cadence';
 import { applyEdgeBlur, EDGE_PARAMS, edgePad, type Sides } from './edgeBlur';
 import { applyGrade } from './grade';
 import { MOTION_PARAMS } from './motion';
@@ -20,7 +21,7 @@ import { TRACK_PARAMS } from './track';
 export { NO_SIDES, type Sides } from './edgeBlur';
 
 /** track: moves the clip (its transform), no pixels of its own to run · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
-export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'motion' | 'sharpen';
+export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'motion' | 'sharpen' | 'cadence';
 
 export interface EffectDef {
   type: string;
@@ -39,6 +40,7 @@ export const EFFECTS: EffectDef[] = [
   { type: 'key', name: 'Green screen', kind: 'key', params: KEY_PARAMS, hint: 'key out a screen colour' },
   { type: 'track', name: 'Motion track', kind: 'track', params: TRACK_PARAMS, hint: 'follow a shape tracked on another clip: position, scale, rotation' },
   { type: 'motionblur', name: 'Motion blur', kind: 'motion', params: MOTION_PARAMS, hint: 'a camera shutter: blurs what the clip\'s keyframes, track and the project camera move' },
+  { type: 'cadence', name: 'Frame cadence', kind: 'cadence', params: CADENCE_PARAMS, hint: 'hold frames at a lower rate and blend source motion across a virtual shutter' },
   { type: 'sharpen', name: 'Sharpen', kind: 'sharpen', params: SHARPEN_PARAMS, hint: 'unsharp mask at the size the clip is shown at (enlarges it first), in its place in the stack: for footage enlarged to a bigger canvas' },
   { type: 'edgeblur', name: 'Edge blur', kind: 'edge', params: EDGE_PARAMS, hint: 'the edges of the picture bleed out into a large blur' },
 ];
@@ -67,7 +69,7 @@ export function effectSteps(layer: Layer, ec: EvalCtx, list = effectsOf(layer)):
   for (const e of list) {
     if (!e.enabled) continue;
     const def = effectDef(e.type);
-    if (!def || def.kind === 'track' || def.kind === 'motion') continue;
+    if (!def || def.kind === 'track' || def.kind === 'motion' || def.kind === 'cadence') continue;
     const v = evalParams(e.params, def.params, ec);
     if (def.kind !== 'color') out.push({ id: e.id, def, v });
     else {
@@ -203,6 +205,7 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
     }
     case 'track':
     case 'motion':
+    case 'cadence':
       return p;
     case 'shader': {
       const sh = shaderInfo(s.def.type);

@@ -5,14 +5,14 @@
 ## Project folder
 
 - `mv.project.json`: the project: lyrics sheet, word timing, Plan boards, DAW session, tempo map, timeline tracks and clips.
+- `script/`: the Script stage: `script.json` (order, characters and places, links to notes) and `n/<id>.fountain`, one text file per chapter or scene ([Script](script.md#files)).
 - `stems/*.wav`: DAW tracks, one file each.
 - `footage/**` and added media folders: pictures and clips.
 - `ideas/`: pictures on Plan boards and raw generation results.
 - `morph/<id>.json`, `morph/<id>/`: a morph's mesh and layers, and each layer's picture files.
 - `skills/<name>/SKILL.md`: project skills ([design/skills.md](../design/skills.md)).
-- `shaders/`, `rigs/`: GLSL files ([Shaders](shaders.md)) and character rigs ([Camera, 3D and character layers](camera-and-3d.md#skeleton-layers)).
-- `history/`, `lyrics/versions/`: named snapshots ([History](history.md)).
-- `stock/credits.json`: attribution for stock downloads.
+- `shaders/`, `generators/`, `rigs/`: GLSL files ([Shaders](shaders.md)), JavaScript generators ([Script generators](script-generators.md)) and character rigs ([Camera, 3D and character layers](camera-and-3d.md#skeleton-layers)).
+- `history/`, `lyrics/versions/`, `history/script/`: named snapshots ([History](history.md)).
 - `_phantasma/`: generated data: analysis, proxies, thumbnails, the DAW mix, optical flow, the frame cache, job history,
   backups.
 - `out/`: renders ([Render](render.md)).
@@ -42,7 +42,7 @@ More detail: [design/](../design/).
   the frame cache, export.
 - `src/comp/`: what clips are made of: transform and look params, masks, generator drawing, effects.
 - `src/editor/`: the React editor (Vite): player, timeline, inspector, Plan, Lyrics, DAW.
-- `server/`: the editor's API: AI gateways, stock providers, jobs, skills, media scanning.
+- `server/`: the editor's API: AI gateways, jobs, skills, media scanning.
 - `scripts/`: `manage`, `edit`, `render`, `media`, `analyze` command line tools.
 - `skills/`: the starter skills.
 - `design/`: design notes.

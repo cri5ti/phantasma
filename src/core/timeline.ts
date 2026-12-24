@@ -13,6 +13,7 @@
 import { alignProject, during } from './frames';
 import { isRemapped, remapSlowest, remapSpan, sourceTime } from './remap';
 import type { Comp, Layer, Lyrics, MediaItem, Project, Track } from './types';
+import { soundLen } from './wave';
 
 export type Container = Project | Comp;
 
@@ -30,16 +31,40 @@ export function containerOf<T extends Project>(p: T, id: string | null | undefin
 
 export const isMain = (c: Container): c is Project => 'fps' in c;
 
-export function nextTrackName(c: { tracks: Track[] }): string {
+/** audio clips (sound only, never drawn) and the tracks that hold them: the video code never sees them */
+export const isAudioClip = (l: Pick<Layer, 'kind'>) => l.kind === 'audio';
+export const isAudioTrack = (t: Pick<Track, 'kind'> | undefined) => t?.kind === 'audio';
+
+/** the next free track name: V1, V2… for video, A1, A2… for audio */
+export function nextTrackName(c: { tracks: Track[] }, kind?: 'audio'): string {
   const names = new Set(c.tracks.map((t) => t.name));
-  let n = c.tracks.length + 1;
-  while (names.has(`V${n}`)) n++;
-  return `V${n}`;
+  const pre = kind === 'audio' ? 'A' : 'V';
+  let n = c.tracks.filter((t) => isAudioTrack(t) === (kind === 'audio')).length + 1;
+  while (names.has(`${pre}${n}`)) n++;
+  return `${pre}${n}`;
 }
 
-export function newTrack(c: { tracks: Track[] }, name?: string): Track {
-  return { id: rid('t'), name: name ?? nextTrackName(c) };
+export function newTrack(c: { tracks: Track[] }, name?: string, kind?: 'audio'): Track {
+  return { id: rid('t'), name: name ?? nextTrackName(c, kind), ...(kind ? { kind } : {}) };
 }
+
+/**
+ * Where a new track of this kind goes in `tracks` (bottom → top) when asked for index `at`: the audio tracks are the
+ * first of the list (drawn below the video ones), so an audio track lands among them and a video track after them.
+ */
+export function insertIndex(c: { tracks: Track[] }, kind: 'audio' | undefined, at: number): number {
+  const n = c.tracks.filter(isAudioTrack).length;
+  const i = Math.max(0, Math.min(c.tracks.length, at));
+  return kind === 'audio' ? Math.min(i, n) : Math.max(i, n);
+}
+
+/** a clip can sit on this track: audio clips on audio tracks, everything else on video tracks */
+export const fitsTrack = (l: Pick<Layer, 'kind'>, t: Pick<Track, 'kind'> | undefined) => isAudioClip(l) === isAudioTrack(t);
+
+/** the seconds of source a clip's in-point (`params.offset`) counts in: footage, compositions and audio clips have one */
+export const hasInPoint = (l: Pick<Layer, 'kind'>) => l.kind === 'video' || l.kind === 'comp' || l.kind === 'audio';
+/** source seconds per second: footage and audio clips play at their speed (the pitch follows), comps at 1 */
+export const playRate = (l: Pick<Layer, 'kind' | 'params'>) => ((l.kind === 'video' || l.kind === 'audio') && typeof l.params.speed === 'number' ? Math.max(0, l.params.speed) : 1);
 
 /**
  * Pack clips (given bottom → top) onto as few tracks as possible without changing what renders. Every clip must stay
@@ -65,18 +90,27 @@ export function packRows(layers: Layer[]): Layer[][] {
  * packed onto new tracks on top. Returns the same object when there is nothing to fix.
  */
 export function normalizeContainer<C extends { tracks?: Track[]; layers: Layer[] }>(c: C): C & { tracks: Track[] } {
-  const have = new Set((c.tracks ?? []).map((t) => t.id));
-  const orphans = c.layers.filter((l) => !l.track || !have.has(l.track));
-  if (c.tracks && !orphans.length) return c as C & { tracks: Track[] };
+  const have = new Map((c.tracks ?? []).map((t) => [t.id, t]));
+  // a clip on a missing track, or an audio clip on a video track (or the other way round), is an orphan
+  const orphans = c.layers.filter((l) => !l.track || !have.has(l.track) || !fitsTrack(l, have.get(l.track)));
+  if (c.tracks && !orphans.length && audioFirst(c.tracks)) return c as C & { tracks: Track[] };
   const tracks = [...(c.tracks ?? [])];
   const assign = new Map<string, string>();
-  for (const row of packRows(orphans)) {
+  for (const row of packRows(orphans.filter((l) => !isAudioClip(l)))) {
     const t = newTrack({ tracks });
     tracks.push(t);
     row.forEach((l) => assign.set(l.id, t.id));
   }
-  return { ...c, tracks, layers: c.layers.map((l) => (assign.has(l.id) ? { ...l, track: assign.get(l.id) } : l)) };
+  for (const row of packRows(orphans.filter(isAudioClip))) {
+    const t = newTrack({ tracks }, undefined, 'audio');
+    tracks.push(t);
+    row.forEach((l) => assign.set(l.id, t.id));
+  }
+  return { ...c, tracks: [...tracks.filter(isAudioTrack), ...tracks.filter((t) => !isAudioTrack(t))], layers: c.layers.map((l) => (assign.has(l.id) ? { ...l, track: assign.get(l.id) } : l)) };
 }
+
+/** the audio tracks come first in the list (bottom → top): they are drawn below the video ones */
+export const audioFirst = (tracks: Track[]) => !tracks.some((t, i) => isAudioTrack(t) && tracks.slice(0, i).some((x) => !isAudioTrack(x)));
 
 const normCache = new WeakMap<Project, Project>();
 /** Project with every composition on tracks (idempotent, memoised per object). */
@@ -96,12 +130,13 @@ export function normalizeProject(p: Project): Project {
 // ---- compositing order ----------------------------------------------------------------------------------------
 
 const orderCache = new WeakMap<Layer[], { tracks: Track[]; out: Layer[] }>();
-/** clips bottom → top, as they composite */
+/** the picture clips bottom → top, as they composite (audio clips have no picture) */
 export function stackOrder(c: { tracks: Track[]; layers: Layer[] }): Layer[] {
   const hit = orderCache.get(c.layers);
   if (hit && hit.tracks === c.tracks) return hit.out;
   const ti = new Map(c.tracks.map((t, i) => [t.id, i]));
   const out = c.layers
+    .filter((l) => !isAudioClip(l))
     .map((l, i) => ({ l, i, k: ti.get(l.track ?? '') ?? 0 }))
     .sort((a, b) => a.k - b.k || a.l.start - b.l.start || a.i - b.i)
     .map((x) => x.l);
@@ -139,7 +174,7 @@ export function trackFree(c: { layers: Layer[] }, trackId: string, a: number, b:
 /** Drop tracks that hold no clips (keeps at least `keep` tracks). Mutates. */
 export function dropEmptyTracks(c: { tracks: Track[]; layers: Layer[] }, keep = 1) {
   const used = new Set(c.layers.map((l) => l.track));
-  let tracks = c.tracks.filter((t) => used.has(t.id));
+  let tracks = c.tracks.filter((t) => used.has(t.id) || isAudioTrack(t));
   if (tracks.length < keep) tracks = c.tracks.slice(0, Math.max(keep, tracks.length));
   c.tracks = tracks;
 }
@@ -149,10 +184,12 @@ export function dropEmptyTracks(c: { tracks: Track[]; layers: Layer[] }, keep = 
  * (names / flags kept); extra empty ones are dropped. Mutates.
  */
 export function compactTracks(c: { tracks: Track[]; layers: Layer[] }) {
+  const vid = c.tracks.filter((t) => !isAudioTrack(t));
   const rows = packRows(stackOrder(c));
-  const tracks: Track[] = rows.map((_, i) => c.tracks[i] ?? newTrack({ tracks: c.tracks.slice(0, i) }));
+  const tracks: Track[] = rows.map((_, i) => vid[i] ?? newTrack({ tracks: vid.slice(0, i) }));
   rows.forEach((row, i) => row.forEach((l) => { l.track = tracks[i].id; }));
-  c.tracks = tracks.length ? tracks : c.tracks.slice(0, 1);
+  // the audio tracks stay as they are, below the video ones (the first of the list)
+  c.tracks = [...c.tracks.filter(isAudioTrack), ...(tracks.length ? tracks : vid.slice(0, 1))];
 }
 
 // ---- compositions -------------------------------------------------------------------------------------------
@@ -170,6 +207,47 @@ export function compUses(p: Project, id: string): { in: Container; layer: Layer 
   const out: { in: Container; layer: Layer }[] = [];
   for (const c of [p as Container, ...(p.comps ?? [])]) for (const l of c.layers) if (l.kind === 'comp' && l.comp === id) out.push({ in: c, layer: l });
   return out;
+}
+
+export interface CompNode {
+  /** null = the main timeline */
+  id: string | null;
+  name: string;
+  duration: number;
+  /** a storyboard is marked in the switcher */
+  kind?: 'storyboard';
+  children: CompNode[];
+}
+
+/**
+ * The project's timelines as a tree: the main one, then every composition nothing places (a timeline of its own),
+ * each with the compositions it places nested under it (in the order they first play). A comp placed in several
+ * timelines shows under each of them.
+ */
+export function compTree(p: Project): CompNode[] {
+  const comps = p.comps ?? [];
+  const byId = new Map(comps.map((c) => [c.id, c]));
+  const used = new Set<string>();
+  for (const c of [p as Container, ...comps]) for (const l of c.layers) if (l.kind === 'comp' && l.comp) used.add(l.comp);
+  const kids = (c: Container, path: Set<string>): CompNode[] => {
+    const ids = [...new Set([...c.layers].sort((a, b) => a.start - b.start).filter((l) => l.kind === 'comp' && l.comp && byId.has(l.comp)).map((l) => l.comp!))];
+    return ids.filter((id) => !path.has(id)).map((id) => node(byId.get(id)!, path));
+  };
+  const node = (c: Comp, path: Set<string>): CompNode => ({ id: c.id, name: c.name, duration: c.duration, kind: c.kind, children: kids(c, new Set([...path, c.id])) });
+  return [
+    { id: null, name: 'Main', duration: p.duration, children: kids(p, new Set()) },
+    ...comps.filter((c) => !used.has(c.id)).map((c) => node(c, new Set())),
+  ];
+}
+
+/** the path of ids from a root of `compTree` down to `id` (inclusive; first found), or null */
+export function compPath(tree: CompNode[], id: string | null): (string | null)[] | null {
+  for (const n of tree) {
+    if (n.id === id) return [n.id];
+    const sub = compPath(n.children, id);
+    if (sub) return [n.id, ...sub];
+  }
+  return null;
 }
 
 /** does comp `from` show comp `target` (itself or anywhere nested inside)? */
@@ -214,23 +292,27 @@ export function sourceLen(l: Layer, p: Project, media: MediaItem[]): number | nu
     const c = p.comps?.find((x) => x.id === l.comp);
     return c ? Math.max(0.05, c.duration - off) : null;
   }
+  const sp = typeof l.params.speed === 'number' ? Math.max(0, l.params.speed) : 1;
+  if (l.kind === 'audio') {
+    const n = soundLen(p, l);
+    return typeof n === 'number' && n > 0 && sp > 0 ? Math.max(0.05, (n - off) / sp) : null;
+  }
   if (l.kind !== 'video' || !l.media) return null;
   const it = media.find((m) => m.id === l.media);
   if (!it || !(it.duration > 0)) return null;
-  const sp = typeof l.params.speed === 'number' ? Math.max(0, l.params.speed) : 1;
   if (sp <= 0) return null; // frozen: one frame, any length
   return Math.max(0.05, (it.duration - off) / sp);
 }
 
-/** does the clip repeat its source past the end? (video default on, comps default off) */
-export const clipLoops = (l: Layer) => (l.kind === 'comp' ? compLoops(l) : l.params.loop !== false);
+/** does the clip repeat its source past the end? (video default on, comps and audio clips default off) */
+export const clipLoops = (l: Layer) => (l.kind === 'comp' || l.kind === 'audio' ? compLoops(l) : l.params.loop !== false);
 
 /**
  * The longest a clip can be stretched to (s, whole frames): footage with Loop and Hold last frame both off ends where
  * its source does, counted from the in-point. null = no limit.
  */
 export function lengthLimit(l: Layer, p: Project, media: MediaItem[]): number | null {
-  if (l.kind !== 'video' || clipLoops(l) || l.params.hold === true) return null;
+  if ((l.kind !== 'video' && l.kind !== 'audio') || clipLoops(l) || l.params.hold === true) return null;
   return footageLen(l, p, media);
 }
 

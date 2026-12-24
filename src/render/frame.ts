@@ -24,12 +24,13 @@ import {
 import type { KeyView } from '../comp/chromaKey';
 import { buildMask, commonAt, drawGen, evalCtx, frameCtx, scratch, type Env } from '../comp/draw';
 import { effectPad, layerEffects, NO_SIDES, runEffects, type Step } from '../comp/effects';
+import { CADENCE_BUDGET, cadenceEffect, cadenceSamples } from '../comp/effects/cadence';
 import { applyMotionBlur, genPlacement, mediaPlacement, MOTION_PARAMS, motionEffect, planBlur } from '../comp/effects/motion';
 import { feedbackFrame } from '../comp/feedback';
 import { cssOps, gradeOps, type LookOp } from './look';
 import { setSourceFrame } from './sourceFrames';
 import { reportProblem } from './problems';
-import type { Buf, Compositor, Tex } from './gl';
+import { sizeOf, type Buf, type Compositor, type Tex } from './gl';
 
 /** nesting deeper than this renders nothing (guards against comp loops) */
 export const MAX_DEPTH = 6;
@@ -76,11 +77,11 @@ export interface Need { kind: 'video' | 'image'; url: string; t: number }
 export const needKey = (url: string, t: number) => `${url}|${t.toFixed(5)}`;
 
 /** the file a footage clip plays, and the second of it shown now (null: nothing shows) */
-export function videoAt(l: Layer, env: Env, item: MediaItem, useProxies: boolean, asset: (p: string) => string): { url: string; t: number } | null {
+export function videoAt(l: Layer, env: Env, item: MediaItem, useProxies: boolean, asset: (p: string) => string, fullRate = false): { url: string; t: number } | null {
   const m = evalParams(l.params, VIDEO_PARAMS, evalCtx(env, l));
   // optical flow: its interpolated copy, the same timing with more frames, starting at source second `from`
   const flow = m.flow && item.flow && flowCovers(item.flow, l, item) ? item.flow : null;
-  const file = flow ? (useProxies && flow.proxy ? flow.proxy : flow.src) : useProxies && item.proxy ? item.proxy : item.src;
+  const file = flow ? (useProxies && flow.proxy ? flow.proxy : flow.src) : useProxies && item.proxy && !fullRate ? item.proxy : item.src;
   if (!file) return null;
   const base = flow ? flow.from ?? 0 : 0;
   const srcDur = flow ? (flow.to ?? item.duration) - base : item.duration;
@@ -102,23 +103,40 @@ function ranOut(l: Layer, env: Env, item: MediaItem): boolean {
 
 export const absolute = (u: string) => (typeof location !== 'undefined' ? new URL(u, location.href).href : u);
 
+type SourceOpts = { useProxies: boolean; asset: (p: string) => string };
+const atTime = (env: Env, t: number): Env => t === env.t ? env : { ...env, t };
+const exposures = (layer: Layer, env: Env) => cadenceSamples(layer, evalCtx(env, layer), env.fps, env.cadenceBudget);
+
+function videoExposures(layer: Layer, env: Env, item: MediaItem, o: SourceOpts) {
+  const out = new Map<string, { url: string; t: number; weight: number }>();
+  if (ranOut(layer, env, item)) return out;
+  const fullRate = item.fps > 30 && (env.cadenceSource || !!cadenceEffect(layer));
+  for (const { t, weight } of exposures(layer, env)) {
+    const e = atTime(env, t);
+    if (ranOut(layer, e, item)) continue;
+    const v = videoAt(layer, e, item, o.useProxies, o.asset, fullRate);
+    if (!v) continue;
+    const key = needKey(v.url, v.t);
+    out.set(key, { ...v, weight: (out.get(key)?.weight ?? 0) + weight });
+  }
+  return out;
+}
+
 /** everything frame `env.t` of a composition draws from (footage frames, pictures), into `out` */
-export function collectNeeds(c: { tracks: Comp['tracks']; layers: Layer[] }, env: Env, o: { useProxies: boolean; asset: (p: string) => string; keyView?: KeyView | null }, out: Map<string, Need>, solo?: string | null) {
+export function collectNeeds(c: { tracks: Comp['tracks']; layers: Layer[] }, env: Env, o: SourceOpts & { keyView?: KeyView | null }, out: Map<string, Need>, solo?: string | null) {
   for (const l of stackFor(c, o.keyView, solo).stack) {
     const span = clipSpan(c.layers, l);
     if (!during(env.t, span.start, span.end)) continue;
     if (l.kind === 'comp') {
-      const f = compFrame(l, env, evalCtx(env, l));
       // (a precomposed composition draws its clips without the key view: drawCompLayer)
-      if (f) collectNeeds(f.sub, f.inner, isPrecomposed(l) ? { ...o, keyView: null } : o, out);
+      const opts = isPrecomposed(l) ? { ...o, keyView: null } : o;
+      for (const f of compExposures(l, env)) collectNeeds(f.sub, f.inner, opts, out);
       continue;
     }
     const item = l.media ? env.media.get(l.media) : undefined;
     if (!item) continue;
     if (l.kind === 'video') {
-      if (ranOut(l, env, item)) continue;
-      const v = videoAt(l, env, item, o.useProxies, o.asset);
-      if (v) out.set(needKey(v.url, v.t), { kind: 'video', ...v });
+      for (const [key, { url, t }] of videoExposures(l, env, item, o)) out.set(key, { kind: 'video', url, t });
     } else if (l.kind === 'image') {
       const url = absolute(o.asset(item.src));
       out.set(url, { kind: 'image', url, t: 0 });
@@ -412,27 +430,59 @@ function drawGenLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerAr
 
 // ---- footage and stills ---------------------------------------------------------------------------------------------
 
+/** Stream the samples through the shader so only the running average and one new picture are needed at a time. */
+function averageExposures<T>(gl: Compositor, samples: Iterable<{ picture: T; weight: number }>, texture: (picture: T) => { tex: Tex; owned?: Buf }): { tex: Tex; owned?: Buf } | undefined {
+  let average: { tex: Tex; owned?: Buf } | undefined;
+  let total = 0;
+  try {
+    for (const { picture, weight } of samples) {
+      const next = texture(picture);
+      if (!average) average = next;
+      else {
+        const prior = average;
+        try {
+          const mixed = gl.mixExposures(prior.tex, next.tex, weight / (total + weight));
+          average = { tex: mixed, owned: mixed };
+        } finally {
+          gl.release(prior.owned);
+          gl.release(next.owned);
+        }
+      }
+      total += weight;
+    }
+    return average;
+  } catch (e) {
+    gl.release(average?.owned);
+    throw e;
+  }
+}
+
+function videoPicture(layer: Layer, env: Env, item: MediaItem, o: DrawOpts): VideoFrame | HTMLCanvasElement | undefined {
+  const samples = [...videoExposures(layer, env, item, o)].flatMap(([key, { weight }]) => {
+    const picture = o.frames.get(key);
+    return picture ? [{ picture, weight }] : [];
+  });
+  if (samples.length <= 1) return samples[0]?.picture;
+  const { gl } = o;
+  let slot = 0;
+  const average = averageExposures(gl, samples, (picture) => ({ tex: gl.upload(`exposure:${slot++ % 2}`, picture) }))!;
+  try { return gl.snapshot(average.tex, 'video-exposure'); }
+  finally { gl.release(average.owned); }
+}
+
 function drawMediaLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerArgs, o: DrawOpts): Buf {
   const item = layer.media ? env.media.get(layer.media) : undefined;
   if (!item) return acc;
   const ec = evalCtx(env, layer);
   const c = commonAt(env, layer, ec);
   const m = evalParams(layer.params, layer.kind === 'video' ? VIDEO_PARAMS : MEDIA_PARAMS, ec);
-  if (ranOut(layer, env, item)) return acc;
-  // the source picture
-  let src: VideoFrame | ImageBitmap | undefined;
-  if (layer.kind === 'video') {
-    const v = videoAt(layer, env, item, o.useProxies, o.asset);
-    src = v ? o.frames.get(needKey(v.url, v.t)) : undefined;
-  } else {
-    src = o.images.get(absolute(o.asset(item.src)));
-  }
-  if (!src) return acc; // (an export has stopped already: engine.ts)
   const fx = layerEffects(layer, ec, o.keyView);
   const look = fx.view;
   const opacity = look ? 1 : c.opacity * fadeFactor(layer, env.t) * tmul;
   if (!look && opacity <= 0) return acc;
-  const sw = src instanceof VideoFrame ? src.displayWidth : src.width, sh = src instanceof VideoFrame ? src.displayHeight : src.height;
+  const src = layer.kind === 'video' ? videoPicture(layer, env, item, o) : o.images.get(absolute(o.asset(item.src)));
+  if (!src) return acc; // (an export has stopped already: engine.ts)
+  const { w: sw, h: sh } = sizeOf(src);
   // where the fitted footage sits, in stage px: with `cover` it reaches past the stage
   const r = mediaRect(m, item.width || sw, item.height || sh, env.W, env.H);
   // an edge blur grows the picture past the footage, as far as the frame shows nothing there
@@ -463,7 +513,7 @@ function drawMediaLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: Layer
     const tex = o.gl.upload(`blur:${layer.id}`, placed);
     return placeOnto(acc, o, tex, { x: 0, y: 0, w: env.W, h: env.H }, [1, 0, 0, 0, 1, 0, 0, 0, 1], lookOf(c, fx.filters, c.blur * Math.abs(c.scale)), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
   }
-  const tex = (pic.img === src || pic.img === input) && !(src instanceof VideoFrame)
+  const tex = (pic.img === src || pic.img === input) && src instanceof ImageBitmap
     ? o.gl.stillTexture(absolute(o.asset(item.src)), src)
     : o.gl.upload(`media:${layer.id}`, pic.img, pic.w > out.w * o.scale * Math.abs(c.scale) * 1.5);
   let M = mul3(camOf(cam, c.depth, env.W, env.H), layerHomography(c as LayerXform, env.W, env.H));
@@ -595,6 +645,17 @@ export function compFrame(layer: Layer, env: Env, ec: ReturnType<typeof evalCtx>
   return { sub, inner };
 }
 
+function compExposures(layer: Layer, env: Env) {
+  const samples = exposures(layer, env);
+  const budget = Math.max(1, Math.floor((env.cadenceBudget ?? CADENCE_BUDGET) / samples.length));
+  const cadenceSource = env.cadenceSource || !!cadenceEffect(layer);
+  return samples.flatMap(({ t, weight }) => {
+    const e = atTime(env, t);
+    const f = compFrame(layer, e, evalCtx(e, layer));
+    return f ? [{ ...f, inner: { ...f.inner, cadenceBudget: budget, cadenceSource }, weight }] : [];
+  });
+}
+
 /**
  * A composition placed as a clip: its clips drawn on the comp's local clock into a picture the size of the stage (its
  * background inside), which then gets this clip's look, transform, opacity, blend and masks. A precomposed one also
@@ -604,15 +665,19 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
   const { gl } = o;
   const ec = evalCtx(env, layer);
   const c = commonAt(env, layer, ec);
-  const frame = compFrame(layer, env, ec);
-  if (!frame) return acc;
   const pre = isPrecomposed(layer);
   const fx = pre ? layerEffects(layer, ec, o.keyView) : layerEffects(layer, ec, null, false);
   const look = fx.view;
   const opacity = look ? 1 : c.opacity * fadeFactor(layer, env.t) * tmul;
   if (!look && opacity <= 0) return acc;
-  // the clips inside, on their own clock (a precomposed one doesn't pass the key view in)
-  const inner = drawStack(frame.sub, frame.inner, CAM_IDENTITY, { ...o, keyView: pre ? null : o.keyView, resample: frame.sub.resample ?? o.resample }, null, frame.sub.background);
+  // the clips inside, at each exposure on their own clock (a precomposed one doesn't pass the key view in)
+  const frames = compExposures(layer, env);
+  if (!frames.length) return acc;
+  const average = averageExposures(gl, frames.map((picture) => ({ picture, weight: picture.weight })), ({ sub, inner }) => {
+    const buf = drawStack(sub, inner, CAM_IDENTITY, { ...o, keyView: pre ? null : o.keyView, resample: sub.resample ?? o.resample }, null, sub.background);
+    return { tex: buf, owned: buf };
+  })!;
+  const inner = average.owned!;
   const stage = { x: 0, y: 0, w: env.W, h: env.H };
   const mask = look ? null : buildMask(layer, below, env, o.maskScale);
   const maskM = maskMatrix(cam, c.depth, env, o.scale);

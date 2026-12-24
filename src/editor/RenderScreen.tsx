@@ -2,7 +2,6 @@
 // this page with the renderer the preview uses (render/export.ts): what the editor shows is what the file gets.
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import { downloadPicks, streamedInTimeline } from './storyActions';
 import { exportTimeline } from './timelineExport';
 import { usePersist } from './usePersist';
 import { fmtTime, store, useStore, type Mode } from './store';
@@ -11,6 +10,7 @@ import { mixState } from './daw/mixdown';
 import { feedsVideo } from '../core/daw';
 import { getPlayer } from './previewCache';
 import { chime } from './chime';
+import { compTree, containerOf, type CompNode } from '../core/timeline';
 
 // ---- shared job state (topbar status + this screen) --------------------------------------------------
 interface Job extends Partial<ExportProgress> {
@@ -46,17 +46,8 @@ export function etaSeconds(j: Job): number | null {
 }
 
 // ---- starting a render ---------------------------------------------------------------------------------
-export async function startRender(opts: { preset?: ExportPreset; from?: number; to?: number; mbps?: number; codec?: 'avc' | 'hevc'; still?: number }) {
+export async function startRender(opts: { preset?: ExportPreset; from?: number; to?: number; mbps?: number; codec?: 'avc' | 'hevc'; still?: number; comp?: string | null }) {
   if (job.running) return;
-  const streamed = streamedInTimeline();
-  if (streamed.length) {
-    // renders read local files only - streamed stand-ins would be missing from the output
-    const ok = confirm(`${streamed.length} timeline clip(s) still stream from the stock CDN and would be missing from the render.\n\nOK = download them first, then render\nCancel = render without them`);
-    if (ok) {
-      await downloadPicks(streamed);
-      if (streamedInTimeline().length) return; // download failed - the busy bar has the error
-    }
-  }
   await store.save();
   // the preview stops playing (the export wants the machine)
   getPlayer().pause();
@@ -115,6 +106,18 @@ function parseTime(v: string): number | null {
   return p.reduce((acc, x) => acc * 60 + x, 0);
 }
 
+/** the timelines as <option>s, sub-compositions indented under the timeline they play in */
+const treeOptions = (ns: CompNode[], path = '', seen = new Set<string>()): React.ReactNode[] => ns.flatMap((n) => {
+  const key = n.id ?? 'main', at = `${path}/${key}`, depth = path.split('/').length - 1;
+  // a comp placed in several timelines shows under each; only its first entry is pickable (one value per option)
+  const dup = seen.has(key);
+  seen.add(key);
+  return [
+    <option key={at} value={key} disabled={dup}>{'\u00a0\u00a0\u00a0'.repeat(depth)}{depth ? '└ ' : ''}{n.name} · {fmtTime(n.duration)}</option>,
+    ...treeOptions(n.children, at, seen),
+  ];
+});
+
 const Stat: React.FC<{ k: string; v: React.ReactNode }> = ({ k, v }) => <div className="rstat"><span className="dim">{k}</span><b>{v}</b></div>;
 
 export const RenderScreen: React.FC = () => {
@@ -130,6 +133,15 @@ export const RenderScreen: React.FC = () => {
   const [from, setFrom] = useState('0:00');
   const [to, setTo] = useState(fmtTime(project.duration));
   const [pLen, setPLen] = usePersist<number>('mv.render.plen', 10);
+  // which timeline: the main one, or a composition on its own (the one open in Edit when there's no pick yet)
+  const openComp = useStore((s) => s.comp);
+  const [pick, setPick] = useState<string>(() => openComp ?? 'main');
+  const comp = pick !== 'main' && project.comps?.some((c) => c.id === pick) ? pick : null;
+  const target = containerOf(project, comp);
+  const tree = compTree(project);
+  // A/B points and the playhead are on the timeline open in Edit
+  const sameAsOpen = comp === openComp;
+  const openName = openComp ? project.comps?.find((c) => c.id === openComp)?.name ?? '?' : 'Main';
   const [files, setFiles] = useState<{ dir: string; files: { name: string; path: string; size: number; mtime: number }[] }>({ dir: '', files: [] });
 
   useEffect(() => { const id = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(id); }, []);
@@ -142,10 +154,13 @@ export const RenderScreen: React.FC = () => {
   useEffect(() => { fetch('api/render/files').then((r) => r.json()).then(setFiles).catch(() => {}); }, [running, j.out]);
 
   // the range this render will cover
-  const dur = project.duration;
+  const dur = target.duration;
+  useEffect(() => { setTo(fmtTime(dur)); }, [comp]);
   let range: { from?: number; to?: number } = {};
   let rangeNote = '';
-  if (rangeMode === 'ab') {
+  if ((rangeMode === 'ab' || rangeMode === 'playhead') && !sameAsOpen) {
+    rangeNote = `${rangeMode === 'ab' ? 'A/B points' : 'The playhead'} belong to the timeline open in Edit (${openName}) — open this one there, or pick Whole / Custom.`;
+  } else if (rangeMode === 'ab') {
     if (inP === null && outP === null) rangeNote = 'No A/B points set - set them in the timeline (I / O keys).';
     else range = { from: inP ?? 0, to: outP ?? dur };
   } else if (rangeMode === 'custom') {
@@ -162,7 +177,7 @@ export const RenderScreen: React.FC = () => {
   const outW = Math.round(project.width * pr.scale / 2) * 2, outH = Math.round(project.height * pr.scale / 2) * 2;
   const autoMbps = (outW * outH * project.fps * pr.bpp) / 1e6;
 
-  const go = () => startRender({ preset, codec, mbps: Number(mbps) > 0 ? Number(mbps) : undefined, ...range });
+  const go = () => startRender({ preset, codec, mbps: Number(mbps) > 0 ? Number(mbps) : undefined, comp, ...range });
 
   const eta = etaSeconds(j);
   const elapsed = j.startedAt ? ((j.running ? Date.now() : j.finishedAt ?? Date.now()) - j.startedAt) / 1000 : 0;
@@ -173,11 +188,18 @@ export const RenderScreen: React.FC = () => {
       <div className="find-head">
         <button onClick={closeRender} title="back (Esc)"><L.ArrowLeft /> Back</button>
         <b>Render</b>
-        <span className="dim">{project.name} · {project.width}×{project.height} @ {project.fps} fps · {fmtTime(dur)}</span>
+        <span className="dim">{project.name}{comp ? ` · ${target.name}` : ''} · {project.width}×{project.height} @ {project.fps} fps · {fmtTime(dur)}</span>
       </div>
 
       <div className="render-body">
         <div className="render-col">
+          <div className="isec-h static">Timeline</div>
+          <div className="row">
+            <select value={comp ?? 'main'} disabled={running} onChange={(e) => setPick(e.target.value)} title="what to render: the main timeline, or any composition on its own (its own length; the song plays from where it lines up — its Audition point)">
+              {treeOptions(tree)}
+            </select>
+          </div>
+
           <div className="isec-h static">Quality</div>
           <div className="presets">
             {PRESETS.map((p) => (
@@ -189,7 +211,7 @@ export const RenderScreen: React.FC = () => {
 
           <div className="isec-h static">Range</div>
           <div className="seg">
-            {([['all', 'Whole song'], ['ab', 'A → B'], ['custom', 'Custom'], ['playhead', 'From playhead']] as [RangeMode, string][]).map(([id, name]) => (
+            {([['all', comp ? 'Whole' : 'Whole song'], ['ab', 'A → B'], ['custom', 'Custom'], ['playhead', 'From playhead']] as [RangeMode, string][]).map(([id, name]) => (
               <button key={id} className={rangeMode === id ? 'on' : ''} disabled={running} onClick={() => setRangeMode(id)}>{name}</button>
             ))}
           </div>
@@ -227,14 +249,14 @@ export const RenderScreen: React.FC = () => {
             {running
               ? <button className="accent" onClick={cancelRender}><L.X /> Cancel render</button>
               : <button className="accent" disabled={invalid || !frames} onClick={go}><L.Play /> Render {preset}{rangeMode === 'all' ? '' : ' (range)'}</button>}
-            <button disabled={running} onClick={() => startRender({ preset: 'final', still: store.time })} title="PNG of the frame under the playhead, full quality">Still at playhead</button>
+            <button disabled={running || !sameAsOpen} onClick={() => startRender({ preset: 'final', still: store.time, comp })} title={sameAsOpen ? 'PNG of the frame under the playhead, full quality' : `the playhead is on ${openName}: open this timeline in Edit for a still of it`}>Still at playhead</button>
           </div>
 
           <div className="isec-h static">Editing app</div>
           <div className="render-go">
-            <button onClick={() => exportTimeline(null)} title="the main timeline as FCPXML in timelines/ — video tracks, timing, retimes, transforms, opacity, cross fades, compositions as compound clips, the song"><L.Upload /> Export timeline for DaVinci Resolve</button>
+            <button onClick={() => exportTimeline(comp)} title="the timeline picked above as FCPXML in timelines/ — video tracks, timing, retimes, transforms, opacity, cross fades, compositions as compound clips, the song"><L.Upload /> Export timeline for DaVinci Resolve</button>
           </div>
-          <div className="hint">Writes <code>timelines/{project.name}.fcpxml</code>; in Resolve: File ▸ Import ▸ Timeline. Compositions can be exported on their own from their right-click menu in Media.</div>
+          <div className="hint">Writes the timeline picked above into <code>timelines/</code> as FCPXML; in Resolve: File ▸ Import ▸ Timeline.</div>
         </div>
 
         <div className="render-col">

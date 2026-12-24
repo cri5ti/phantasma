@@ -26,6 +26,14 @@ interface Cursor {
   done: boolean;
 }
 
+/** why this browser can't decode a file: no WebCodecs at all (an insecure page, e.g. http://<lan-ip>) vs. a codec it lacks */
+function why(codec: string | null, src: string): string {
+  const name = src.split('/').pop();
+  if (typeof VideoDecoder === 'undefined')
+    return `this page has no WebCodecs${self.isSecureContext ? '' : ` (not a secure context: open it as http://localhost or over https, not http://${self.location.hostname})`} — can't decode ${codec ?? 'the video'} (${name})`;
+  return `this browser can't decode ${codec ?? 'the video'} (${name}); use Chrome or Edge, which include H.264`;
+}
+
 class Source {
   private ready: Promise<{ sink: VideoSampleSink; first: number; frameLen: number } | null>;
   private cursor: Cursor | null = null;
@@ -40,7 +48,7 @@ class Source {
         const input = new Input({ source: new UrlSource(src), formats: ALL_FORMATS });
         const track = await input.getPrimaryVideoTrack();
         if (!track) throw new Error('no video track');
-        if (!(await track.canDecode())) throw new Error(`this browser can't decode ${track.codec ?? 'the video'} (${src.split('/').pop()})`);
+        if (!(await track.canDecode())) throw new Error(why(track.codec, src));
         const first = await track.getFirstTimestamp();
         const stats = await track.computePacketStats(60).catch(() => null);
         const frameLen = stats?.averagePacketRate ? 1 / stats.averagePacketRate : 1 / 30;

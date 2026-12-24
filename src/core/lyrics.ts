@@ -187,7 +187,7 @@ export function fromTranscript(asr: AsrWord[], segments: AsrSegment[]): Lyrics {
   return { lines, source: { kind: 'transcript', at: new Date().toISOString(), matched: k, total: k } };
 }
 
-/** Lines → LRC text ([mm:ss.xx] per line), e.g. to feed the storyboard brief. */
+/** Lines → LRC text ([mm:ss.xx] per line), e.g. to feed an export. */
 export function toLRC(l: Lyrics): string {
   const ts = (t: number) => { const m = Math.floor(t / 60); return `[${String(m).padStart(2, '0')}:${(t - m * 60).toFixed(2).padStart(5, '0')}]`; };
   const out: string[] = [];
@@ -227,4 +227,16 @@ export function applyRefined(l: Lyrics, refined: ({ t: number; e: number; p: num
     }),
   }));
   return { ...l, lines, source: { ...(l.source ?? { kind: 'aligned', at: '' }), kind: 'refined', at: new Date().toISOString() } };
+}
+
+/** [mm:ss.xx] / [m:ss] LRC lines → timed lyrics; null when the text has no timestamps. */
+export function parseLRC(text: string): { t: number; text: string }[] | null {
+  const out: { t: number; text: string }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const tags = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    if (!tags.length) continue;
+    const words = line.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of tags) out.push({ t: Number(m[1]) * 60 + Number(m[2]), text: words });
+  }
+  return out.length ? out.sort((a, b) => a.t - b.t) : null;
 }

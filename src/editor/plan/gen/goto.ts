@@ -14,3 +14,10 @@ export function goToGen(id: string) {
   pl.open(hit.board);
   pl.set({ sel: [hit.card], focus: { id: hit.card, n: Date.now() } });
 }
+
+/** show a card on its board, selected */
+export function goToCard(board: string, card: string) {
+  store.set({ mode: 'plan' });
+  pl.open(board);
+  pl.set({ sel: [card], focus: { id: card, n: Date.now() } });
+}

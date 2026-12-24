@@ -22,9 +22,11 @@ import { anthropicGateway } from './gateways/anthropic';
 import { createApimart } from './gateways/apimart';
 import { fakeGateway } from './gateways/fake';
 import { localGateway } from './gateways/local';
+import { sdxlGateway } from './gateways/sdxl';
 import { openaiGateway } from './gateways/openai';
 import type { Gateway, RunCtx, TextRequest } from './gateways/types';
 import type { ImageApi } from './imageApi';
+import type { SdxlApi } from './sdxlApi';
 import { measure } from './mediaInfo';
 import { asBoardCards, boardCardsRequest } from './sheetApi';
 
@@ -64,7 +66,7 @@ export function parseCards(text: string) {
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'out';
 
-export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: { gateways?: Gateway[]; fakeSpeed?: number } = {}) {
+export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: { gateways?: Gateway[]; fakeSpeed?: number; sdxl?: SdxlApi } = {}) {
   const file = path.join(project, '_phantasma', 'gen-jobs.json');
   /** generations that fell off the end of that file, one per line */
   const archiveFile = path.join(project, '_phantasma', 'gen-history.jsonl');
@@ -76,6 +78,7 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
       why: 'set APIMART_API_KEY in .env (apimart.ai/keys), then restart phantasma (npm start)', pollMs: (what) => (what === 'video' ? 4000 : 2000),
     }),
     localGateway(project, image),
+    ...(opts.sdxl ? [sdxlGateway(opts.sdxl)] : []),
     fakeGateway(project, opts.fakeSpeed),
   ];
   const gateway = (id: string) => {
@@ -183,6 +186,7 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
       params: m.params.filter((p) => s.params[p.key] !== undefined || p.def !== undefined).map((p) => ({ key: p.key, label: p.label, sent: s.params[p.key] !== undefined, value: typeof effective[p.key] === 'object' ? JSON.stringify(effective[p.key]) : String(effective[p.key]) })),
       shape,
       cost: await quote(g, s, m),
+      expect: s.what === 'video' || s.what === 'image' ? expectedTime([...archived(), ...st.jobs], s, effective) : undefined,
       warnings: [...b.warnings, ...(s.what === 'video' ? durationWarnings(s.prompt, shape.duration) : [])], errors: [...(bad ? [bad] : []), ...b.errors],
     };
   }
@@ -212,7 +216,7 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
       // even for a cancelled job: the task exists now, and must stay findable
       remote: (ids) => { job.remote = ids; write(); },
     };
-    if (s.what === 'video' && !job.expect) {
+    if ((s.what === 'video' || s.what === 'image') && !job.expect) {
       const defs = Object.fromEntries(m.params.filter((p) => p.def !== undefined).map((p) => [p.key, p.def]));
       job.expect = expectedTime([...archived(), ...st.jobs].filter((x) => x !== job), s, defs);
     }

@@ -1,5 +1,5 @@
-// Media folders on the server side (stale check, stock downloads). Mirrors scripts/lib.mjs — keep the two in sync.
-// Footage comes only from the project's media folders (default footage/) plus the stock download folder.
+// Media folders on the server side (stale check). Mirrors scripts/lib.mjs — keep the two in sync.
+// Footage comes only from the project's media folders (default footage/) plus the stock/ folder of an older project, while it exists.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,8 +10,8 @@ const SKIP = new Set(['_phantasma', 'node_modules', 'out']);
 const readJson = (f: string): any => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const cleanRel = (s: unknown) => String(s).replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
 
-/** where stock downloads land: stock/ when a project already has it, else footage/stock/ */
-export const stockDir = (project: string) => (fs.existsSync(path.join(project, 'stock')) ? 'stock' : 'footage/stock');
+/** the stock/ folder of an older project (downloads of the retired stock search): still media while it exists; '' otherwise */
+export const legacyStockDir = (project: string) => (fs.existsSync(path.join(project, 'stock')) ? 'stock' : '');
 
 export function mediaFolders(project: string): { folders: string[]; configured: boolean } {
   const p = readJson(path.join(project, 'mv.project.json'));
@@ -29,10 +29,10 @@ function walk(project: string, rel: string): string[] {
   });
 }
 
-/** media files on disk in the media folders + the stock folder (relative paths) */
+/** media files on disk in the media folders + a legacy stock folder (relative paths) */
 export function mediaOnDisk(project: string): string[] {
   const out = new Set<string>();
-  for (const entry of [...mediaFolders(project).folders, stockDir(project)]) {
+  for (const entry of [...mediaFolders(project).folders, legacyStockDir(project)].filter(Boolean)) {
     const abs = path.join(project, entry);
     if (!fs.existsSync(abs)) continue;
     const files = fs.statSync(abs).isDirectory() ? walk(project, entry) : [entry];
@@ -63,11 +63,13 @@ const sameFile = (a: string, b: string) => {
 };
 
 /**
- * Make a project file (a generated picture / clip in ideas/) footage: it appears in <media folder>/generated/ as a hard
- * link (a copy where the disk can't), so the card, undo and the generation history keep their path. A file that already
- * is footage, or was accepted before, is returned as it is. Returns the footage's project-relative path.
+ * Make a project file (a picture / clip in ideas/) footage: it appears in <media folder>/generated/. `link` (generated
+ * results): a hard link (a copy where the disk can't), so the card, undo and the generation history keep their path.
+ * `move` (pictures the person put on a board): the file itself goes there, nothing is left behind and no second copy
+ * exists; the caller points the cards at the new path. A file that already is footage, or was accepted before, is
+ * returned as it is. Returns the footage's project-relative path.
  */
-export function acceptIntoFootage(project: string, src: string): string {
+export function acceptIntoFootage(project: string, src: string, how: 'link' | 'move' = 'link'): string {
   const rel = cleanRel(src);
   if (!rel || rel.split('/').some((x) => !x || x.startsWith('.'))) throw new Error(`not a project file: ${src}`);
   const from = path.join(project, rel);
@@ -85,9 +87,17 @@ export function acceptIntoFootage(project: string, src: string): string {
   for (let i = 1; ; i++) {
     const to = `${dir}/${stem}${i > 1 ? `-${i}` : ''}${ext}`;
     const abs = path.join(project, to);
-    if (fs.existsSync(abs)) { if (sameFile(from, abs)) return to; continue; }
+    if (fs.existsSync(abs)) {
+      if (!sameFile(from, abs)) continue;
+      if (how === 'move') fs.unlinkSync(from); // the same file is already there: the one on the board is the extra
+      return to;
+    }
     if (taken.has(slug(path.basename(to)))) continue;
-    try { fs.linkSync(from, abs); } catch { fs.copyFileSync(from, abs); }
+    if (how === 'move') {
+      try { fs.renameSync(from, abs); } catch { fs.copyFileSync(from, abs); fs.unlinkSync(from); } // another disk: copy, then remove
+    } else {
+      try { fs.linkSync(from, abs); } catch { fs.copyFileSync(from, abs); }
+    }
     return to;
   }
 }

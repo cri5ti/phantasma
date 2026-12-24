@@ -93,7 +93,7 @@ function flush(r: Run, bins: Float32Array) {
 export function footageUse(ctx: Pick<AnalyzerCtx, 'project' | 'media' | 'audio' | 'tempo'>, nbins = USE_BINS): Map<string, FootageUse> {
   const { project: p, media, audio, tempo } = ctx;
   const fps = p.fps;
-  const items = new Map(media.filter((m) => m.kind === 'video' && !m.remote && m.duration > 0).map((m) => [m.id, m]));
+  const items = new Map(media.filter((m) => m.kind === 'video' && m.duration > 0).map((m) => [m.id, m]));
   const bins = new Map<string, Float32Array>();
   const binsOf = (id: string) => { let b = bins.get(id); if (!b) bins.set(id, (b = new Float32Array(nbins))); return b; };
   const runs = new Map<string, Run>();

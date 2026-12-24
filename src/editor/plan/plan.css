@@ -43,14 +43,15 @@
 .ps-board.ps-frame .ps-kind { color: #7a86ad; }
 .ps-board .ps-global { flex: none; display: inline-flex; color: var(--accent-2); }
 .ps-board .ps-global svg { width: 11px; height: 11px; }
-.ps-board:hover .ps-global { display: none; } /* the toggle among the row's buttons shows it then */
-.ps-act button.on { color: var(--accent-2); }
 .ps-board input { flex: 1; min-width: 0; padding: 0 4px; }
+.ps-board button.ps-ask { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 5px; min-width: 0; height: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #111; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 15px; }
+.ps-board button.ps-ask.judge { background: var(--accent-2); color: #fff; }
+.ps-board button.ps-ask.making { background: var(--bg-3); color: var(--fg); }
+.ps-board button.ps-ask.making svg { animation: ps-spin 1.4s linear infinite; }
+@keyframes ps-spin { to { transform: rotate(360deg); } }
+.ps-board button.ps-ask:hover { filter: brightness(1.15); }
+.ps-board button.ps-ask svg { width: 10px; height: 10px; }
 .ps-board i { font-style: normal; color: var(--fg-dim); font-size: 10px; }
-.ps-act { display: none; gap: 1px; }
-.ps-board:hover .ps-act { display: inline-flex; }
-.ps-act button { padding: 0 3px; background: none; border-color: transparent; }
-.ps-act button svg { width: 12px; height: 12px; }
 .ps-note { padding: 4px 10px; font-size: 10.5px; }
 .ps-tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px; }
 .ps-tags code, .pi-tips code { background: var(--bg-3); padding: 0 4px; border-radius: 3px; }
@@ -163,6 +164,12 @@ body.pg-carrying, body.pg-carrying * { cursor: grabbing !important; }
 .bcard.fixed-h > .bc-fit::-webkit-scrollbar-thumb, .bcard.fixed-h .bc-edit textarea::-webkit-scrollbar-thumb { background: #ffffff30; border-radius: 4px; cursor: default; }
 .bcard.fixed-h > .bc-fit::-webkit-scrollbar-thumb:hover, .bcard.fixed-h .bc-edit textarea::-webkit-scrollbar-thumb:hover { background: #ffffff55; }
 @supports not selector(::-webkit-scrollbar) { .bcard.fixed-h > .bc-fit, .bcard.fixed-h .bc-edit textarea { scrollbar-width: thin; scrollbar-color: #ffffff30 transparent; } }
+.bc-hd { font-weight: 700; line-height: 1.25; margin: 0.35em 0 0.15em; }
+.bc-text > .bc-hd:first-child { margin-top: 0; }
+.bc-hd1 { font-size: 1.45em; }
+.bc-hd2 { font-size: 1.25em; }
+.bc-hd3 { font-size: 1.1em; }
+.bc-hd4 { font-size: 1em; color: var(--fg-dim); }
 .bc-li { padding-left: calc(var(--depth, 0) * 1.2em + 1.5em); text-indent: -1.5em; }
 .bc-mk { display: inline-block; min-width: 1.5em; text-indent: 0; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
 .bc-ic, .bc-code pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
@@ -251,6 +258,29 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 @supports not selector(::-webkit-scrollbar) { .bf-view.scroll { scrollbar-width: thin; scrollbar-color: #ffffff30 transparent; } }
 .bf-pane { position: absolute; width: 0; height: 0; cursor: default; }
 .bf-size { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+/* auto layout (core/plan.ts: flowsOf): the board's own row / column and frames lay out what is directly in them; the
+   cross axis stretches (a column's cards are as wide as it is, a row's items as tall as the row). Cards set absolute
+   sit in .bf-pane on top, where their x / y say. */
+.bflow { display: flex; gap: 20px; align-items: stretch; align-content: flex-start; box-sizing: border-box; }
+.bflow.l-v { flex-direction: column; }
+.bflow.l-h { flex-direction: row; }
+.bflow.l-wrap { flex-direction: row; flex-wrap: wrap; }
+.bflow-root { position: absolute; width: max-content; gap: 40px; min-width: 40px; min-height: 40px; }
+.bflow-root.l-wrap { gap: 40px 20px; }
+.bframe.bflow { padding: 20px; min-height: 60px; min-width: 80px; }
+.bframe.bflow.l-v, .bframe.bflow.l-h { min-width: max-content; }
+.bframe.bflow.l-wrap { min-width: min-content; }
+.bframe.bflow > .bf-pane { position: absolute; width: 0; height: 0; }
+.bframe.bflow.labelled.placed { margin-top: 18px; } /* room for the label above it */
+.bflow-root.l-h > .bframe.labelled.placed, .bframe.bflow.l-h > .bframe.labelled.placed { margin-top: 18px; }
+.bf-empty { align-self: center; margin: auto; font-size: 11px; pointer-events: none; white-space: nowrap; }
+.bflow > .bcard, .bflow > .bref, .bflow > .bgroup, .bflow > .bframe.placed { position: relative; flex: none; }
+.bflow.l-v > .bcard { width: auto !important; contain: inline-size; min-width: var(--cw); }
+.bflow.l-v.fixed > .bcard { min-width: 0; }
+.bflow > .bref, .bflow > .bcard.img-only, .bflow > .bgroup { align-self: flex-start; }
+.bflow-root.l-h > .bcard, .bflow-root.l-wrap > .bcard { align-self: flex-start; } /* a card on the board itself keeps its height: frames share the row's */
+.bflow.l-v > .bcard.img-only { align-self: stretch; }
+.flow-slot { position: absolute; z-index: 50; background: var(--accent-2); border-radius: 2px; pointer-events: none; box-shadow: 0 0 0 1px #0008; }
 /* beside a scrollbar the resize edges move just outside the frame */
 .bf-view.scroll ~ .rz-e { right: calc(-1 * var(--t)); }
 .bf-view.scroll ~ .rz-s { bottom: calc(-1 * var(--t)); }
@@ -312,6 +342,12 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .pi-row > label { width: 52px; flex: none; color: var(--fg-dim); font-size: 11px; }
 .pi-row > input:not([type=number]) { flex: 1; min-width: 0; }
 .pi-row input[type=number] { width: 62px; }
+.pi-alt { flex-wrap: nowrap; }
+.pi-alt-pic { width: 36px; height: 36px; flex: none; object-fit: cover; border-radius: 3px; background: #0006; display: inline-flex; align-items: center; justify-content: center; }
+.pi-alt-pic svg { width: 14px; height: 14px; color: var(--fg-dim); }
+.pi-row > label[title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pi-meta-new { flex-wrap: nowrap; }
+.pi-meta-new > input:first-child { width: 52px; flex: none; }
 .pi-sec { margin-top: 8px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); border-top: 1px solid var(--line); padding-top: 8px; }
 .pi-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .pi-chips .chip.link { display: inline-flex; gap: 3px; align-items: center; }

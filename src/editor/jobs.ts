@@ -5,7 +5,7 @@ import { isGenActive, isUnread, type GenRow } from '../core/gen';
 import { reloadTrack } from '../gen/trackData';
 import { chime } from './chime';
 import { trackProgress } from './trackProgress';
-import { reloadMedia } from './storyActions';
+import { reloadMedia } from './mediaActions';
 import { store } from './store';
 
 export interface JobView {

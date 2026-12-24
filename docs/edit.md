@@ -13,7 +13,10 @@ The Edit stage is the video timeline. Related pages: [Animation](animation.md), 
 - **Media panel** (top left): compositions and footage ([Media](media.md)). Items are dragged onto a track, or onto the edge
   between tracks for a new track. **Alt+drop** onto a clip replaces its source. **F2** hides the panel.
 - **Player** (centre): live preview. **Space** plays. Below the player: frame counter, beat lamps, tempo label,
-  **transform** ([Camera, 3D and character layers](camera-and-3d.md#transform-handles)), loop, **A / B** range, **auto-key**.
+  **transform** ([Camera, 3D and character layers](camera-and-3d.md#transform-handles)), the **master volume** (speaker:
+  mute; slider: double-click for full; the pulse button shows or hides the stereo peak meter — a listening setting of this
+  browser, never part of a render), loop, **A / B** range, **auto-key**. On a narrow player the beat lamps and then the
+  meter hide.
 - **Inspector** (right): the selected clip, transition, tempo section or the project. A search box filters the rows. The ◇
   button next to it shows only rows with keyframes.
 - **Timeline** (bottom): tracks of clips, with analysis lanes above them.
@@ -29,13 +32,18 @@ The timeline is a stack of tracks. A track holds any number of clips: footage (v
   the earlier one, and the overlap is hatched ([Transitions](transitions.md)).
 - Track heads: hide (●), solo (**S**), lock, expand keyframe rows (▸). Double-click renames. Dragging reorders. Clicking a
   head targets the track for new clips. **Compact** packs clips onto the fewest tracks without changing the picture.
+- **Audio tracks** (green head, speaker icon, named A1, A2…) hold sound clips and always sit below the picture tracks:
+  clips and tracks of the two kinds don't mix. Make one with the speaker button in the toolbar or right-click → **New audio
+  track**. See [Audio tracks](#audio-tracks).
 
 ### Creating clips
 
 - Dragging footage from the Media panel. Double-clicking a thumbnail places it at the playhead.
 - **+ Generator** adds a generator clip.
 - Dropping files from the desktop onto a track, onto a track edge (new track) or onto a track head, or pasting with **⌘V**.
-  Files are copied to a media folder, scanned and placed end to end. Alt+drop onto a clip replaces its source.
+  Files are copied to a media folder, scanned and placed end to end. Alt+drop onto a clip replaces its source. **Sound
+  files** (wav, mp3, m4a…) dropped anywhere on the timeline become audio clips: on the audio track you point at, else on a
+  free one (a new one if none is free), at the pointer's time. They are copied to the project's `audio/` folder.
 - **S** splits the selected clip at the playhead. **Ctrl+D** or **Alt+drag** duplicates. **Delete** removes.
 
 ### Moving and trimming
@@ -129,6 +137,14 @@ For a selected clip the sections are:
 
 - **Timing**: start, end, fade in, fade out, **clip to below** (clips the clip to the picture under it),
   enabled, track.
+- **Sound** (video clips): **Play its sound** mixes the video's own audio with the song, in the preview and the render.
+  The first time, the audio is extracted to a WAV in `_phantasma/clipaudio/`; a video without sound says so. It plays from
+  the clip's in-point at its speed (the pitch follows), loops with the picture and follows the clip's fades; **Level** sets
+  it in dB. Clips that are off, on hidden tracks or time-remapped are silent. **Edit in Wave** opens the sound in the
+  [Wave](wave.md) editor, with the stretch the clip plays selected. Right-click a clip for **Sound on / off** (all
+  selected clips) and **Edit its sound in Wave**. A clip with its sound on shows a green speaker before its name.
+  **Split audio to its own track** turns the video's sound into an [audio clip](#audio-tracks) (the video goes silent;
+  **Put it back** undoes that).
 - **Transition in / out**: the cut at each end ([Transitions](transitions.md)).
 - **Effects**: effect stack ([Effects](effects.md)).
 - **Layer**: opacity, offset, scale, rotation, centre and the blend mode.
@@ -274,10 +290,62 @@ footage file that can't be decoded shows a note in the preview's corner.
 **I** and **O** set A and B at the playhead (**Shift** clears). **L** loops the range. [Render](render.md) can render the
 range.
 
+## Audio tracks
+
+Sound is edited on the timeline like pictures: as clips on audio tracks, next to the picture they belong to.
+
+- **Audio clips** are moved, trimmed, split (**S**), duplicated, copied, grouped and deleted like any clip. Their body draws the
+  waveform, with the fades, the level in dB and loop marks. Trimming the end stops at the end of the file unless **Loop**
+  is on. Overlapping clips on a track are mixed (not a transition). Double-click one to open it in the
+  [Wave](wave.md) editor; **Bake** there swaps the clip's file for the edited WAV (the clip keeps its place).
+- **Generating a picture**: right-click a video track → **Generate a picture here…** opens the Generate popup; the picture is added to the footage and placed on that track at the time you clicked.
+- **Adding sounds**: drop files on the timeline, right-click a track → **Add sounds…** (from the computer, the project's
+  `audio/` folder, or the DAW stems), the Import panel's **A sound**, or **Split audio to its own track** on a video clip:
+  the video's audio is extracted once to a WAV in `_phantasma/clipaudio/` (shared by every clip of that file), and the audio
+  clip points into it with its in-point and speed, so it can be trimmed longer again. The video clip then shows a split icon;
+  moving the video does not move its audio (no linking yet).
+- **Clip inspector**: level, speed, in-point, loop, fades, and the track it is on.
+- **Track = mixer strip**: select an audio track for its **level** (dB), **pan** and **effects**, the same effect rack
+  as the [DAW](daw.md) (EQ, compressor, reverb…). The head's speaker mutes it and **S** solos it; soloing an audio track
+  silences all other sound, including video clips' own sound.
+- The **Audio** row at the top (the song, or the DAW mix) is unchanged: it still drives the audio-reactive animation and the
+  analysers. Audio clips play in the preview and are mixed into the render.
+- Audio clips are not in the FCPXML export.
+
 ## Files on the timeline
 
-Pictures and videos dragged from the desktop or pasted with **⌘V** are copied into a media folder, scanned and placed in
-one step. Several files are placed end to end. Pictures share the time that one would fill.
+Pictures, videos and sounds dragged from the desktop or pasted with **⌘V** are copied into a media folder, scanned and placed in
+one step. Several files are placed end to end. Pictures share the time that one would fill. Zips and a song for the project
+go through the Import panel, which asks what they are.
+
+## Outside agents (MCP)
+
+An MCP agent connected as described in [Outside agents](plan.md#outside-agents-mcp) can edit the timeline with the same
+undoable steps as by hand ("Agent · …" in the history). All the tools act on the **composition open in the editor**
+(the main timeline unless `edit_composition` opened another); times are seconds or `m:ss.s` on its clock, and ids are the
+ones in brackets that `edit_get_timeline` prints.
+
+- **Read:** `edit_get_timeline` (tracks top first, every clip with its time, speed, fades, effects and what is keyed),
+  `edit_get_clip` (all parameters of a clip, effects and masks with their current values, keys and modulation),
+  `edit_list_media` (footage and compositions you can place), `edit_list_edit_options` (generators, effects, transitions, with
+  every parameter, range and default).
+- **Place and move:** `edit_add_clips` puts footage, a composition or a generator on the timeline (start / end / duration,
+  track or a new one, in-point, speed, parameters; with no start a clip follows the last one on its track),
+  `edit_move_clips` (to a time, by an amount, to another track, optionally rippling later clips), `edit_trim_clip`,
+  `edit_split_clip` (at one or several times), `edit_duplicate_clips`, `edit_delete_clips` (optionally rippling).
+- **Properties:** `edit_set_clips` (name, on / off, solo, lock, blend, fades, tag, colour), `edit_set_params` (any parameter of a
+  clip or of one of its effects: a plain value, or keyframes with easing, or modulation by a beat / band /
+  audio source, or `clear`; `at` keys the value at a time, `relative` adds to the current value), `edit_add_effect`,
+  `edit_set_effect` (on / off, order in the stack, remove), `edit_set_transition` (the cut into a clip: type, length, parameters).
+- **Sound:** `edit_list_sounds` (audio files of the project), `edit_add_audio` (a file as an audio clip: start, track or a new
+  one, in-point, speed, loop, level), `edit_split_audio` (a video clip's sound onto its own audio track). On audio
+  clips `edit_set_clips` takes `soundGain`, `speed`, `in` and `loop`.
+- **Structure:** `edit_tracks` (add, rename, hide, solo, lock, colour, move, delete; `kind: "audio"`, `volume`, `pan` and
+  `effects` on audio tracks), `edit_composition` (create, open, duplicate,
+  rename, length), `edit_set_project` (background, camera, output), `edit_go_to` (playhead and selection).
+
+Out-of-range values are clamped and the answer says so; locked clips and tracks are left alone and named. Footage
+must be in the media list first (`edit_list_media`).
 
 ## Shortcuts
 

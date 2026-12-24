@@ -56,7 +56,7 @@ const NEXT = { image: { label: 'Generate image…', icon: <L.Image /> }, video: 
 /** under a card on a board: what a skill lets you do with it */
 export const SkillFooter: React.FC<{ b: BoardItem; at: At }> = ({ b, at }) => {
   const skills = useSkills();
-  if (b.gen || b.ask) return null;
+  if (b.gen || b.proposal || b.ask) return null;
   const inv = skills.loaded ? recipeSkill(b) : undefined;
   if (inv) return <RunLine b={b} at={at} name={inv.name} />;
   const run = b.source?.job ? cardSkill(b) : undefined;

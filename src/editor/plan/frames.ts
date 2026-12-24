@@ -1,26 +1,33 @@
 // Frames in the editor: how far each overflowing frame is scrolled (a view setting, not part of the project), and the
 // moves in and out of them. A card's x / y are board units as if nothing were scrolled; it is drawn that much less by
 // the scroll of every frame around it.
-import { bbox, boardCards, fitBlock, frameMap, framesAround, GRID, holderMap, holdersOf, outermost, parentMap, setFrame, shiftCards, snapTo, withMembers } from '../../core/plan';
+import { bbox, boardCards, fitBlock, flowKids, frameMap, framesAround, GRID, holderMap, holdersOf, insertCards, outermost, ROOT, setFrame, shiftCards, snapTo, withMembers, type Flows } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { store } from '../store';
 
 export const scrolls = new Map<string, { x: number; y: number }>();
+/** where each frame was last drawn (its top-left, board units), set as the canvas measures: a frame laid out by the
+ *  board or by the frame it is in is not drawn where its own x / y say */
+export const frameSeen = new Map<string, { x: number; y: number }>();
 type Pt = { x: number; y: number };
 
-/** the scroll that applies to what is directly in `frame`: its own and that of the frames around it */
+/** what turns a spot as drawn into the x / y of something directly in `frame` (x / y are board units as if the frame
+ *  were drawn at its own x / y and nothing were scrolled): the frame's scroll, and how far from its own x / y it is drawn */
 export function scrollIn(cards: BoardItem[], frame: string | undefined): Pt {
   const out = { x: 0, y: 0 };
   if (!frame) return out;
-  for (const f of [frame, ...framesAround(frame, cards)]) { const s = scrolls.get(f); if (s) { out.x += s.x; out.y += s.y; } }
+  const f = cards.find((c) => c.id === frame), at = frameSeen.get(frame);
+  if (f && at) { const s = scrolls.get(frame); return { x: f.x - at.x + (s?.x ?? 0), y: f.y - at.y + (s?.y ?? 0) }; }
+  for (const id of [frame, ...framesAround(frame, cards)]) { const s = scrolls.get(id); if (s) { out.x += s.x; out.y += s.y; } }
   return out;
 }
 
-/** where cards are drawn, in board units. Cards in a group are placed by the group: `rects` (as measured) says where. */
+/** where cards are drawn, in board units: as measured (`rects`), else where their x / y and their frames' scroll say */
 export function drawer(cards: BoardItem[], rects: Map<string, Pt>): (b: BoardItem) => Pt {
-  const grouped = parentMap(cards), framed = frameMap(cards);
+  const framed = frameMap(cards);
   return (b) => {
-    if (grouped.has(b.id)) { const r = rects.get(b.id); return r ? { x: Math.round(r.x), y: Math.round(r.y) } : { x: b.x, y: b.y }; }
+    const r = rects.get(b.id);
+    if (r) return { x: Math.round(r.x), y: Math.round(r.y) };
     const s = scrollIn(cards, framed.get(b.id));
     return { x: Math.round(b.x - s.x), y: Math.round(b.y - s.y) };
   };
@@ -30,17 +37,17 @@ export const drawnAt = (cards: BoardItem[], b: BoardItem, rects: Map<string, Pt>
 /** a copy of the board with each outermost card of `ids` put where it is seen, what is inside it moving along: what a
  *  drag or a copy of them starts from */
 export function seenBoard(cards: BoardItem[], ids: string[], rects: Map<string, Pt>): BoardItem[] {
-  const held = holderMap(cards), grouped = parentMap(cards), seen = drawer(cards, rects);
+  const seen = drawer(cards, rects);
   const byId = new Map(cards.map((c) => [c.id, c]));
   const move = new Map<string, Pt>();
   for (const id of outermost(ids, cards)) {
     const b = byId.get(id);
-    if (!b || !held.has(id)) continue;
+    if (!b) continue;
     const at = seen(b);
+    if (at.x === b.x && at.y === b.y) continue;
     for (const m of withMembers([id], cards)) move.set(m, { x: at.x - b.x, y: at.y - b.y });
   }
   return cards.map((c) => {
-    if (grouped.has(c.id) && rects.has(c.id)) return { ...c, ...seen(c) };
     const d = move.get(c.id);
     return d ? { ...c, x: c.x + d.x, y: c.y + d.y } : c;
   });
@@ -58,10 +65,13 @@ export function intoFrame(cards: BoardItem[], ids: string[], frame: string | und
 }
 
 /** take cards off a board. What a removed group or frame held, and is not removed with it, stays where it is seen, in
- *  the nearest frame that remains; a group left empty goes too. `before` is the board as it is on screen. */
-export function takeOff(d: { board: BoardItem[] }, ids: Set<string>, before: BoardItem[], rects: Map<string, Pt>) {
+ *  the nearest frame that remains — where the removed one was in that frame's (or the board's) layout; a group left
+ *  empty goes too. `before` is the board as it is on screen, `flows` its layout. */
+export function takeOff(d: { board: BoardItem[] }, ids: Set<string>, before: BoardItem[], rects: Map<string, Pt>, flows?: Flows) {
   const held = holderMap(before);
   const frames = new Set(before.filter((c) => c.kind === 'frame').map((c) => c.id));
+  // what a removed box laid out takes its place, in its order
+  const inPlace = new Map<string, string[]>();
   for (const c of before) {
     const h = held.get(c.id);
     if (!h || ids.has(c.id) || !ids.has(h)) continue;
@@ -71,6 +81,17 @@ export function takeOff(d: { board: BoardItem[] }, ids: Set<string>, before: Boa
     if (!now) continue;
     shiftCards(d.board, [c.id], at.x + s.x - now.x, at.y + s.y - now.y);
     setFrame(d.board, [c.id], stays);
+    if (flows?.placed.has(c.id) && flows.layout.get(stays ?? ROOT) !== 'free') {
+      // the outermost removed box it was in: they go where that one was
+      const gone = [h, ...holdersOf(h, held)].filter((x) => ids.has(x) && (holdersOf(x, held).find((f) => frames.has(f) && !ids.has(f)) ?? ROOT) === (stays ?? ROOT)).pop()!;
+      inPlace.set(gone, [...(inPlace.get(gone) ?? []), c.id]);
+    }
+  }
+  for (const [gone, kids] of inPlace) {
+    const stays = holdersOf(gone, held).find((f) => frames.has(f) && !ids.has(f)) ?? ROOT;
+    const order = flows ? flowKids(before, flows, flows.in.get(kids[0]) ?? ROOT) : [];
+    kids.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    insertCards(d.board, kids, stays, gone);
   }
   const had = new Set(d.board.filter((g) => g.kind === 'group' && g.members?.length).map((g) => g.id));
   d.board = d.board.filter((b) => !ids.has(b.id));

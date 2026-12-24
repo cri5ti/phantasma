@@ -1,14 +1,16 @@
 // History (the Jobs panel's link, the clock in the Generate bar): every generation of the project in a table — what it
 // made, type, model, size, what it cost — filtered by type, model and outcome; and, apart, the other background jobs.
 import * as L from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { costShown, fmtCost, GEN_WHATS, isGenActive, sizeText, spentOn, type Cost, type GenRow, type GenWhat } from '../../../core/gen';
 import type { PastJob } from '../../../core/jobs';
+import type { Project } from '../../../core/types';
 import { fmtMs } from '../../JobsPanel';
 import { useStore } from '../../store';
 import { fetchHistory } from './api';
 import { Modal, showJob } from './Dialogs';
 import { goToGen } from './goto';
+import { historyCosts } from './historyCosts';
 import { Thumb } from './Thumb';
 import { cardsOfJob } from './watch';
 import { Zoom } from './Zoom';
@@ -27,6 +29,43 @@ const Pick: React.FC<{ value: string; all: string; options: string[]; onChange: 
     {options.map((o) => <option key={o} value={o}>{o}</option>)}
   </select>
 );
+
+const Costs: React.FC<{ gens: GenRow[]; project: Project }> = ({ gens, project }) => {
+  const media = useStore((s) => s.media);
+  const costs = useMemo(() => historyCosts(gens, project, media), [gens, project, media]);
+  return (
+    <section className="gh-costs" aria-label="Project generation costs">
+      <div className="gh-costs-scroll">
+        <table>
+          <caption>Project generation costs</caption>
+          <thead>
+            <tr>
+              <th scope="col">Asset type</th>
+              <th scope="col">Generated</th>
+              <th scope="col" title="Known charges, including charged runs with no output">Charged</th>
+              <th scope="col" title="Unique assets in enabled clips on the main timeline or in compositions it uses">In timeline</th>
+              <th scope="col">Unused</th>
+              <th scope="col">Unused cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {costs.map((c) => (
+              <tr key={c.kind}>
+                <th scope="row">{c.kind === 'image' ? 'Images' : 'Videos'}</th>
+                <td>{c.count}</td>
+                <td>{fmtCost(c.charged)}</td>
+                <td>{c.inTimeline}</td>
+                <td>{c.unused}</td>
+                <td>{fmtCost(c.unusedCost)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <small className="dim">Known charges only. Batch charges are split evenly across returned files.</small>
+    </section>
+  );
+};
 
 export const JobsHistory: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [f, setF] = useState(kept);
@@ -55,6 +94,7 @@ export const JobsHistory: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     <>
       <span className="gh-total">{rows.length} generation{rows.length === 1 ? '' : 's'} · charged <b>{+spent.credits.toFixed(2)} credits</b> · <b>${spent.usd.toFixed(spent.usd < 1 ? 3 : 2)}</b></span>
       <span className="dim">{[spent.unknown ? `${spent.unknown} without a known price` : '', spent.fake ? `${spent.fake} from the fake gateway not counted` : ''].filter(Boolean).join(' · ')}</span>
+      {gens ? <Costs gens={gens} project={project} /> : null}
     </>
   ) : <span className="dim">{jobs.length} job{jobs.length === 1 ? '' : 's'}</span>;
 

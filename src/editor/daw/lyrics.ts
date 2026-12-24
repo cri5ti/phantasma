@@ -28,14 +28,14 @@ export function followLyrics(t: DawTrack) {
   const cur = store.state.project.lyrics;
   editDaw((d) => {
     const base = { ...session(), lyrics: undefined };
-    d.lyrics = cur?.lines.length ? adoptLyrics(base, t.src, cur) : { src: t.src, lines: [] };
+    d.lyrics = cur?.lines.length ? adoptLyrics(base, t.src, cur, store.state.project.waves) : { src: t.src, lines: [] };
   }, { label: `Lyrics follow ‘${t.name}’` });
 }
 
 /** stop following: the timeline keeps the lyrics as they are now */
 export const detachLyrics = () => editDaw((d) => { delete d.lyrics; }, { label: 'Lyrics no longer follow the DAW' });
 
-/** Whisper on the stem, aligned to the lyric sheet (or the brief's lyrics) — replaces the stem's words */
+/** Whisper on the stem, aligned to the lyric sheet (or the transcript's own words) — replaces the stem's words */
 export async function transcribeTrack(t: DawTrack, language?: string) {
   if (lyricsStem() !== t.src) followLyrics(t);
   await transcribe({ useVocals: false, language });

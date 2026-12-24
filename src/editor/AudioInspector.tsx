@@ -1,0 +1,127 @@
+// The inspector of sound on the timeline: an audio clip (its level, speed, in-point, fades, the Wave editor) and the audio
+// track it sits on, which is a mixer strip — level, pan and the DAW's effects, in the DAW's own rack.
+import * as L from 'lucide-react';
+import React from 'react';
+import type { Draft } from 'immer';
+import { newEffect } from '../core/daw';
+import { containerOf, trimLimits, type Container } from '../core/timeline';
+import { soundLen } from '../core/wave';
+import type { DawEffect, Layer, Track } from '../core/types';
+import { uid } from '../core/project';
+import { setSoundGain, setStrip } from './clipSoundActions';
+import { FxRack, type FxEdit } from './daw/Fx';
+import './daw/daw.css';
+import { BoolProp, EditName, NumProp, PlainProp, Section } from './Props';
+import { store, useStore } from './store';
+import { openClip } from './wave/state';
+
+const fps = () => store.state.project.fps;
+
+function editClip(id: string, fn: (l: Draft<Layer>) => void, merge?: string) {
+  store.edit((p) => {
+    const l = (containerOf(p, store.state.comp) as Draft<Container>).layers.find((x) => x.id === id);
+    if (l) fn(l);
+  }, merge);
+}
+
+/** an audio track's strip: level, pan, effects */
+export const TrackStrip: React.FC<{ track: Track }> = ({ track }) => {
+  const edit: FxEdit = (fn, merge) => store.edit((p) => {
+    const t = containerOf(p, store.state.comp).tracks.find((x) => x.id === track.id);
+    if (!t) return;
+    t.fx ??= [];
+    fn(t as { fx: DawEffect[] });
+  }, merge);
+  const host = {
+    edit,
+    add: (type: DawEffect['type']) => { const fx = newEffect(uid('fx'), type); edit((d) => { d.fx.push(fx); }); },
+  };
+  return (
+    <>
+      <NumProp id={`t.volume.${track.id}`} label="Level (dB)" hint="the track's fader: everything on it, after its effects" value={track.volume ?? 0} step={0.1} min={-60} max={12} slider
+        onChange={(v) => setStrip(track.id, { volume: v })} />
+      <NumProp id={`t.pan.${track.id}`} label="Pan" hint="-1 all left … 1 all right" value={track.pan ?? 0} step={0.01} min={-1} max={1} slider
+        onChange={(v) => setStrip(track.id, { pan: v })} />
+      <div className="tl-fx">
+        <FxRack t={{ id: track.id, color: track.color ?? '#3ddc97', fx: track.fx ?? [] }} host={host} />
+      </div>
+    </>
+  );
+};
+
+export const AudioTrackInspector: React.FC<{ id: string }> = ({ id }) => {
+  const track = useStore((s) => containerOf(s.project, s.comp).tracks.find((t) => t.id === id));
+  const n = useStore((s) => containerOf(s.project, s.comp).layers.filter((l) => l.track === id).length);
+  if (!track) return null;
+  return (
+    <div className="inspector">
+      <div className="ititle">
+        <EditName key={track.id} value={track.name} onChange={(v) => store.edit((p) => { const t = containerOf(p, store.state.comp).tracks.find((x) => x.id === id); if (t && v.trim()) t.name = v.trim(); }, `track-name-${id}`)} />
+        <span className="tag">audio track</span>
+      </div>
+      <Section title="Mixer strip">
+        <BoolProp id="t.mute" label="Muted" hint="nothing on the track is heard" value={!!track.hidden}
+          onChange={(v) => store.edit((p) => { const t = containerOf(p, store.state.comp).tracks.find((x) => x.id === id); if (t) t.hidden = v || undefined; })} />
+        <BoolProp id="t.solo" label="Solo" hint="only the soloed audio tracks are heard (the video's own sound too is left out)" value={!!track.solo}
+          onChange={(v) => store.edit((p) => { const t = containerOf(p, store.state.comp).tracks.find((x) => x.id === id); if (t) t.solo = v || undefined; })} />
+        <TrackStrip track={track} />
+        <div className="dim">{n} clip{n === 1 ? '' : 's'} on this track. Several clips of the track share the strip; the master is the preview's volume.</div>
+      </Section>
+    </div>
+  );
+};
+
+export const AudioClipInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
+  const project = useStore((s) => s.project);
+  const track = useStore((s) => containerOf(s.project, s.comp).tracks.find((t) => t.id === layer.track));
+  const s = layer.sound;
+  const frame = 1 / fps();
+  const len = soundLen(project, layer);
+  const speed = typeof layer.params.speed === 'number' ? layer.params.speed : 1;
+  const off = typeof layer.params.offset === 'number' ? layer.params.offset : 0;
+  const edited = !!s?.src?.startsWith('wave:');
+  const { minStart, maxEnd } = trimLimits(layer, project, store.state.media);
+  const timing = (key: 'start' | 'end' | 'fadeIn' | 'fadeOut', label: string) => {
+    const lo = key === 'end' ? layer.start + frame : key === 'start' ? Math.max(0, minStart) : 0;
+    const hi = key === 'start' ? layer.end - frame : key === 'end' && maxEnd < Infinity ? maxEnd : undefined;
+    return <NumProp id={`a.${key}`} label={label} value={layer[key]} step={frame} min={lo} max={hi}
+      onChange={(v) => editClip(layer.id, (l) => { l[key] = Math.max(0, key === 'start' || key === 'end' ? Math.min(hi ?? Infinity, Math.max(lo, v)) : v); }, `${layer.id}.${key}`)} />;
+  };
+  const param = (key: 'speed' | 'offset', v: number | undefined) => editClip(layer.id, (l) => { if (v === undefined) delete l.params[key]; else l.params[key] = +v.toFixed(4); }, `${layer.id}.${key}`);
+  return (
+    <div className="inspector">
+      <div className="ititle">
+        <EditName key={layer.id} value={layer.name} onChange={(v) => editClip(layer.id, (l) => { l.name = v; }, `${layer.id}.name`)} />
+        <span className="tag">audio</span>
+      </div>
+      <Section title="Sound">
+        <NumProp id="a.gain" label="Level (dB)" hint="this clip's level, on top of its fades and its track's fader" value={s?.gain ?? 0} step={0.1} min={-36} max={12} slider
+          onChange={(v) => setSoundGain(layer.id, v)} />
+        <NumProp id="a.speed" label="Speed" hint="plays faster or slower, the pitch follows (like tape)" value={speed} step={0.01} min={0.1} max={4}
+          onChange={(v) => param('speed', v === 1 ? undefined : v)} />
+        <NumProp id="a.offset" label="In-point (s)" hint="where in the sound the clip starts (trimming its head moves it)" value={off} step={0.01} min={0} max={Math.max(0, len - 0.05)}
+          onChange={(v) => param('offset', v || undefined)} />
+        <BoolProp id="a.loop" label="Loop" hint="start the sound over when the clip is longer than it" value={layer.params.loop === true}
+          onChange={(v) => editClip(layer.id, (l) => { if (v) l.params.loop = true; else delete l.params.loop; })} />
+        <div className="row">
+          <button onClick={() => void openClip(layer.id)} title="cuts, copy / paste, levels on a curve, down to the sample — the clip plays the edit until you bake it"><L.AudioLines /> Edit in Wave{edited ? ' (edited)' : ''}</button>
+        </div>
+        <PlainProp id="a.src" label="Sound"><span className="mono dim" title={s?.src}>{s?.src?.startsWith('wave:') ? 'a Wave edit (not baked)' : s?.src ?? '—'}</span></PlainProp>
+        {len ? <div className="dim">The sound lasts {len.toFixed(2)} s{speed !== 1 ? ` · ${(len / speed).toFixed(2)} s at ${speed}×` : ''}.</div> : null}
+      </Section>
+      <Section title="Timing">
+        {timing('start', 'Start')}
+        {timing('end', 'End')}
+        {timing('fadeIn', 'Fade in')}
+        {timing('fadeOut', 'Fade out')}
+        <BoolProp id="a.enabled" label="Heard" hint="off = muted (the track's speaker mutes the whole track)" value={layer.enabled}
+          onChange={(v) => editClip(layer.id, (l) => { l.enabled = v; })} />
+      </Section>
+      {track ? (
+        <Section title={`Track “${track.name}”`}>
+          <TrackStrip track={track} />
+        </Section>
+      ) : null}
+    </div>
+  );
+};

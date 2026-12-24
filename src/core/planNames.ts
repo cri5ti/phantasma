@@ -49,7 +49,7 @@ export interface Names {
   why: (f: Found) => string;
 }
 
-type P = Pick<Project, 'storyboard' | 'plan'>;
+type P = Pick<Project, 'plan'>;
 
 export function namesOf(p: P): Names {
   const boards = boardsOf(p);

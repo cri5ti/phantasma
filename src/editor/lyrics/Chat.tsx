@@ -122,7 +122,7 @@ export async function send(text: string, provider: 'claude' | 'openai' = 'claude
   };
   const sung = store.state.project.lyrics?.lines.filter((l) => l.sheet);
   // the idea board: every text card as a digest; in play (given in full) = attached to the focus block, pinned, @-mentioned
-  const cards = (store.state.project.storyboard?.board ?? []).filter((b) => TEXT_KINDS.includes(b.kind) && (b.text ?? b.title ?? '').trim());
+  const cards = (store.state.project.plan?.main?.board ?? []).filter((b) => TEXT_KINDS.includes(b.kind) && (b.text ?? b.title ?? '').trim());
   const inPlay = [...new Set([...(multi.length ? multi : fb ? [fb] : []).flatMap((b) => b.refs ?? []), ...cards.filter((c) => c.pinned).map((c) => c.id), ...atMentions(text, cards).map((c) => c.id)])].filter((id) => cards.some((c) => c.id === id));
   const body = { message: text, cards: cards.slice(0, 120).map((c) => ({ id: c.id, kind: c.kind, title: c.title, text: c.text, tags: c.tags, links: c.links, pinned: c.pinned })), inPlay, sheet: s, focus: fb ? { block: fb.id, blocks: multi.length ? multi.map((b) => b.id) : undefined } : null, selection: st.wsel ? { lines: st.wsel.lines, text: st.wsel.text } : null, review, provider, model, sung: sung?.length ? sung : undefined };
   review = [];
@@ -193,7 +193,7 @@ export const Chat: React.FC = () => {
   const inRef = useRef<HTMLTextAreaElement>(null);
   const busy = list.some((m) => m.role === 'assistant' && m.pending);
 
-  useEffect(() => { void loadThread(); fetch('api/story/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => {}); }, []);
+  useEffect(() => { void loadThread(); fetch('api/llm/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => {}); }, []);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [list]);
   useEffect(() => {
     const f = () => inRef.current?.focus();
@@ -201,7 +201,7 @@ export const Chat: React.FC = () => {
     return () => window.removeEventListener('mv-chat-focus', f);
   }, []);
 
-  const cards = useStore((x) => x.project.storyboard?.board) ?? NO_CARDS;
+  const cards = useStore((x) => x.project.plan?.main?.board) ?? NO_CARDS;
   const [caret, setCaret] = useState(0);
   const [pick, setPick] = useState(0);
   // `@` + letters at the caret opens a picker of board cards

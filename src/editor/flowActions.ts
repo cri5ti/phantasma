@@ -2,9 +2,10 @@
 // Jobs panel's (jobs.ts), which also reloads the media list when one finishes (the item gains its `flow` copy).
 import { kickJobs } from './jobs';
 
-/** the interpolation settings (analyze/flow.py): what RAFT sees, how its flow is cleaned, how in-betweens are built */
-export interface FlowOpts { flowSide: number; iters: number; model: 'large' | 'small'; weights: string; median: number; sym: number; occ: number; interp: 'splat' | 'ss'; beta: number; warp: 'bilinear' | 'bicubic'; crf: number }
-export const FLOW_DEFAULTS: FlowOpts = { flowSide: 640, iters: 10, model: 'large', weights: 'SKHT_V2', median: 0, sym: 0, occ: 1, interp: 'splat', beta: 20, warp: 'bilinear', crf: 16 };
+/** the interpolation settings (analyze/flow.py): the engine (RAFT + our in-between builder, or Apple's VideoToolbox
+ *  frame-rate conversion), what RAFT sees, how its flow is cleaned, how in-betweens are built */
+export interface FlowOpts { engine: 'raft' | 'apple'; appleQuality: 'normal' | 'quality'; flowSide: number; iters: number; model: 'large' | 'small'; weights: string; median: number; sym: number; occ: number; interp: 'splat' | 'ss'; beta: number; warp: 'bilinear' | 'bicubic'; crf: number }
+export const FLOW_DEFAULTS: FlowOpts = { engine: 'apple', appleQuality: 'normal', flowSide: 640, iters: 10, model: 'large', weights: 'SKHT_V2', median: 0, sym: 0, occ: 1, interp: 'splat', beta: 20, warp: 'bilinear', crf: 16 };
 
 /**
  * Interpolation factor so every output frame gets its own picture: the clip advances speed × srcFps / projectFps source

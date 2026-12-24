@@ -2,15 +2,17 @@
 
 The place to shape ideas before (and while) they become shots: free-form **boards** of cards, images pasted straight
 into text, tags written inline, references and prompts prepared per shot, and a **timeline** that blocks the song out
-into sections to plan around. It grew out of the storyboard's idea board and overlaps it on purpose: the storyboard tab
-and the lyrics drawer still show the default board; over time the Plan stage replaces them.
+into sections to plan around. It grew out of an older idea board; the lyrics drawer shows the default board.
 
 Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (images). Mode `plan` in the top bar.
 
 ## Data
 
-- `Project.storyboard.board` — the **default board** ("Ideas", id `main`). Unchanged, so the lyrics stage (attached
-  cards, version marks, chat context) and the storyboard keep working with no migration.
+- `Project.plan.main.board` — the **default board** ("Ideas", id `main`); the lyrics stage (attached cards, version
+  marks, chat context) uses it. Projects made before the old storyboard was removed are carried over on open
+  (`core/legacy.ts`): its board becomes `plan.main`, the director brief and look become two note cards, stock cards
+  become notes, its lyrics text becomes the lyric sheet if the project had none; the AI shot list is dropped. The first
+  save keeps the old file whole as `_phantasma/mv.project.before-storyboard-removal.json`.
 - `Project.plan.boards[]` — every other board `{ id, name, board: BoardItem[] }` (the array is called `board` so one
   editor, `editBoard(id, fn)`, serves both kinds). `plan.mainName` renames the default board, `plan.order` sets the order.
 - **Nested pages**: a card with `page: <board id>` opens that board (its `PlanBoard.nested` is true). The card stays where
@@ -73,7 +75,7 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   Resizing one of several selected cards scales the others and the spacing between them.
 - **Text size** (`textSize`, px): + / −, or the slider in the right-click menu. On a picture-only card + / − scales
   the card. A reference has its own height and text size.
-- **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `stock` / `media` / `group` are carriers, not kinds). Anything can be linked or turned into a storyboard shot; a card's prompt is its text + camera + the cards it links to.
+- **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `media` / `group` are carriers, not kinds). Anything can be linked; a card's prompt is its text + camera + the cards it links to.
 - Double-click the canvas for a card there. A card holding only pictures is just the picture. Right-click a picture: make main, move left / right, delete.
 - **Markdown** in card text (`core/cardMarkdown.ts`, deliberately small): `**bold**`, `- ` / `1. ` lists (indent to
   nest), `` `code` `` and ``` fenced blocks, which have a copy button. Code is literal: no tags, images or mentions
@@ -93,13 +95,32 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   to the copied cards, which must be on this board).
 - **Links** are lines while both cards are on screen. When one end is out of view the line folds (animated, CSS `d`
   transition) into a dot beside the card that is still visible, on the side facing the other card; click it to go there.
+- **Auto layout** (`core/plan.ts`: `flowsOf`, `flowKids`, `insertCards`; rendered as CSS flex): a board and its frames
+  lay out what is directly in them — `h` a row, `v` a column, `wrap` rows wrapping in the width (the board's: `WRAP_W`),
+  with a padding (`FLOW_PAD`) round and a gap (`FLOW_GAP`; the board's own: twice that) between. The board's layout is
+  `PlanBoard.layout` / `plan.mainLayout` (unset: `h`); a frame's is its `layout` (unset: `across` the one it sits in —
+  `v` on a row, `h` in a column…). `free` lays nothing out: x / y place everything, as before auto layout. The cross axis
+  stretches (a column's cards are as wide as it, a row's frames as tall as the row; cards on the board itself, picture-only
+  cards and reference dots keep their own height). A column with no `w` is as wide as its widest card (`--cw`, `min-width`;
+  cards in it have `contain: inline-size` so their text does not widen it); with `w` its cards follow that width. A frame
+  in a flow is always as tall as what it holds (only its sides resize it; resizing a card across a column frame resizes
+  the frame). **Order is the data**: a frame's `members`, the board's own top-level cards in the order of its list; x / y
+  of what is laid out are ignored (and stale). `abs: true` takes a card out of the layout (absolutely positioned, on top,
+  in a `.bf-pane` offset by the frame's own x / y, like a free frame's content). Drawn positions come from measuring the
+  DOM (`rects`); `frames.ts: frameSeen` keeps where each frame was drawn, so `scrollIn` turns a drawn point into the x / y
+  of something in a frame wherever the layout put that frame. Dragging: the cards in hand are `loose` (out of every layout,
+  drawn at x / y on the board); `slotAt` finds the place in the container under the pointer (a line shows it), the drop
+  `insertCards` there; Ctrl/⌘ while letting go = absolute. New cards (`put`, `flowPlace`) go in at the point they are made
+  and take the width most cards there have (`siblingW`). Shift+arrows move along the order; Tidy reorders. Old projects
+  are put in auto layout once on load (`flowBoards`, marked `plan.flow`): each frame's layout from how its cards were spread
+  (side by side → `h`, stacked → `v`, both → `wrap`), everything ordered as it was seen.
 - **Groups** (`kind: 'group'`, `members`, `layout: v | h | wrap`, `title` = label, `w` = width for wrap): a dashed
   border around cards, which it lays out itself (CSS flex) — vertical and horizontal size to their cards, wrap uses its
   resizable width. Drag a card out to free it, drop cards on a group to join it (position follows the pointer); a
   group moves with its cards, copies with them, and deleting only the group frees its cards.
-- **Frames** (`kind: 'frame'`, `members`, `w`, `h`, `title` = optional label; `Frame.tsx`, `frames.ts`): a dotted
-  rectangle around cards, groups and other frames. Unlike a group it lays nothing out: members keep their own `x` / `y`
-  in board units. Draw one with the toolbar's frame button (drag; a click gives the usual size; what lies wholly inside
+- **Frames** (`kind: 'frame'`, `members`, `w`, `h`, `layout`, `title` = optional label; `Frame.tsx`, `frames.ts`): a dotted
+  rectangle around cards, groups and other frames, laying them out (see Auto layout). What follows is a **free** frame:
+  members keep their own `x` / `y` in board units. Draw one with the toolbar's frame button (drag; a click gives the usual size; what lies wholly inside
   joins), right-click a selection → *Frame selection*, or press Ctrl/⌘+F: a frame around the selection, with nothing
   selected a new one under the pointer (else mid-view). A frame is **selected by a click on its edge** or label (a
   drawn or framed one is selected already). While selected, dragging its label or the empty space inside it **moves**
@@ -120,7 +141,7 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   rows with something under them expand / collapse (remembered in the browser; opening a board unfolds the way to it).
   Click a board or page to open it, a frame to show it. **Drag a row to reorder** it among the rows with the same
   parent (top-level boards: `plan.order`; frames and pages: the order of their cards on the board). Double-click renames
-  (a frame: its label); global references (boards and pages), duplicate and delete on hover (all undoable; deleting a frame keeps its content). Cards dropped
+  (a frame: its label); global references (boards and pages), duplicate and delete in the row's right-click menu (no hover buttons: the row never shifts under the pointer; all undoable; deleting a frame keeps its content). Cards dropped
   on a row move there, on a frame row into the frame (Alt = copy). Below: the tag filter (all / any).
 - Inspector (`Inspector.tsx`): the selected card in full. For **shots**: camera, timing, and the **prompt** composed by
   `composePrompt()` from the shot text + camera + the Character / Location / Style (…) cards it links to, with the
@@ -145,11 +166,11 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   `POST /api/plan/ai/tool`. The thread stays client-held text; earlier actions are summarised into it as
   `[actions taken: …]`. Other screens can offer their own tools the same way. A tool result can carry pictures
   (`images`: project paths) — the server attaches them to the tool result (Claude image blocks / OpenAI input_image),
-  which is how `view_images`, `split_image` and `crop_image` let the model see what it cuts. The cutting is in the
+  which is how `plan_view_images`, `plan_split_image` and `plan_crop_image` let the model see what it cuts. The cutting is in the
   page (`imageOps.ts`, at up to 1600 px: a gutter line is ≥90% the gutters' colour; rows are found first, then columns
   only within them so a header band does not break the vertical gutters; forced rows × cols snap each cut to the
   nearest gutter; border trim; canvas crops saved to `ideas/`). In act mode the selected cards' pictures are attached
-  to the message ("this"), and `update_cards` keeps a card's pictures when it replaces its text.
+  to the message ("this"), and `plan_update_cards` keeps a card's pictures when it replaces its text.
   Files attached to a message (`Msg.files`: pictures as ideas/ paths, text files inline) are part of the thread:
   text files go into the model's copy of the message as `<file name=…>` blocks; pictures go as images (this message's
   and the latest earlier ones, up to 6). Chips and the text reader are `editor/ChatFiles.tsx`, kept generic for the
@@ -159,7 +180,6 @@ History: edits are filed under the `plan` scope (labels from `cardsVerb` / `sect
 
 ## Open / next
 
-- Migrate the default board into `plan.boards` and drop the storyboard's tab once the Storyboard stage is retired.
 - Image library panel (`GET /api/plan/images`: unused images, reuse), image URL import (needs an explicit fetch).
 - Send sections to the *edit* timeline directly (gen layers); a prompt pack per section from what is planned around it.
 - Per-model prompt templates (Veo / Runway / Kling / Sora length and syntax), negative prompts, seed/reference slots.

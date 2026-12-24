@@ -6,8 +6,9 @@
 import { effectsOf } from '../core/effects';
 import { during } from '../core/frames';
 import { clipSpan } from '../core/transitions';
-import { auditionOf, containerOf } from '../core/timeline';
+import { auditionOf, containerOf, isAudioClip, isAudioTrack } from '../core/timeline';
 import type { Layer, MediaItem, Project } from '../core/types';
+import { isScriptId } from '../gen/scriptGen';
 import { isShaderId } from '../gen/userShaders';
 
 /** bump when the renderer draws anything differently: every cached frame is redrawn */
@@ -58,7 +59,7 @@ function refsOf(l: Layer): string[] {
   return out;
 }
 
-const usesShaders = (l: Layer) => isShaderId(l.gen) || isShaderId(l.trans?.type) || effectsOf(l).some((e) => isShaderId(e.type)) || l.masks.some((m) => isShaderId(m.gen));
+const usesShaders = (l: Layer) => isShaderId(l.gen) || isScriptId(l.gen) || isShaderId(l.trans?.type) || effectsOf(l).some((e) => isShaderId(e.type)) || l.masks.some((m) => isShaderId(m.gen));
 
 export class FrameHasher {
   private memo: { inp: HashInputs; global: string; spans: { id: string; start: number; end: number }[]; seg: Map<string, { hash: string; persist: boolean }> } | null = null;
@@ -72,11 +73,11 @@ export class FrameHasher {
       const c = containerOf(p, inp.comp);
       const global = js({
         v: RENDER_VERSION, w: p.width, h: p.height, fps: p.fps, comp: inp.comp, bg: inp.comp ? (c as { background?: string }).background : p.background,
-        camera: inp.comp ? null : p.camera ?? null, rs: (inp.comp ? (c as { resample?: string }).resample : null) ?? p.resample ?? null, tempo: p.tempo, aud: inp.comp ? auditionOf(p, inp.comp) : 0, tracks: c.tracks,
+        camera: inp.comp ? null : p.camera ?? null, rs: (inp.comp ? (c as { resample?: string }).resample : null) ?? p.resample ?? null, tempo: p.tempo, aud: inp.comp ? auditionOf(p, inp.comp) : 0, tracks: c.tracks.filter((t) => !isAudioTrack(t)),
         settings: inp.settings, song: inp.song,
       });
       // (each clip's span, transitions included, once: the green bar asks for hundreds of frames at a time)
-      const spans = c.layers.map((l) => { const sp = clipSpan(c.layers, l); return { id: l.id, start: sp.start, end: sp.end }; });
+      const spans = c.layers.filter((l) => !isAudioClip(l)).map((l) => { const sp = clipSpan(c.layers, l); return { id: l.id, start: sp.start, end: sp.end }; });
       this.memo = { inp, global, spans, seg: new Map() };
     }
     const memo = this.memo!;

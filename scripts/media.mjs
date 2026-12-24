@@ -5,32 +5,49 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { projectDir, flag, probe, slug, mediaFolders, stockDir, usedMediaIds, walkMedia, VIDEO_EXT, WORK } from './lib.mjs';
+import { projectDir, flag, probe, slug, mediaFolders, legacyStockDir, usedMediaIds, walkMedia, VIDEO_EXT, WORK } from './lib.mjs';
 
 const dir = projectDir();
 const work = path.join(dir, WORK);
 fs.mkdirSync(path.join(work, 'proxies'), { recursive: true });
 
 const files = walkMedia(dir);
-/** machine-readable progress for the editor (server/storyApi.ts parses these lines) */
+/** machine-readable progress for the editor (server/routes.ts parses these lines) */
 const progress = (phase, done, total, file = '') => console.log(`@progress ${phase} ${done} ${total} ${file}`);
-console.log(`media folders: ${[...new Set([...mediaFolders(dir), stockDir(dir)])].join(', ')}`);
+console.log(`media folders: ${[...new Set([...mediaFolders(dir), legacyStockDir(dir)].filter(Boolean))].join(', ')}`);
 let previous = [];
 try { previous = JSON.parse(fs.readFileSync(path.join(work, 'media.json'), 'utf8')).media ?? []; } catch { /* first scan */ }
+// Incremental: a file still where the last scan found it, with the same size and modification time, keeps its entry
+// as it was (no ffprobe, same id); only new or changed files are probed, so a scan costs what changed, not what exists.
+const prevBySrc = new Map(previous.filter((m) => m && m.src && !m.remote).map((m) => [m.src, m]));
 const media = [];
 const used = new Set();
+// files that already had an id keep it (a new file named like an old one must not take it)
+for (const f of files) { const m = prevBySrc.get(f); if (m) used.add(m.id); }
+let probed = 0;
 for (const [fi, f] of files.entries()) {
   progress('probe', fi, files.length, f);
   const kind = VIDEO_EXT.includes(path.extname(f).toLowerCase()) ? 'video' : 'image';
-  let id = slug(path.basename(f));
-  while (used.has(id)) id += '-x';
-  used.add(id);
+  const st = fs.statSync(path.join(dir, f));
+  const stamp = { size: st.size, mtime: Math.round(st.mtimeMs) };
+  const was = prevBySrc.get(f);
+  if (was && was.size === stamp.size && was.mtime === stamp.mtime) {
+    const { outside, flow, ...rest } = was; // (flow copies are re-attached below)
+    media.push(rest);
+    continue;
+  }
+  let id = was?.id ?? slug(path.basename(f));
+  if (!was) { while (used.has(id)) id += '-x'; used.add(id); }
   const info = probe(path.join(dir, f));
-  const item = { id, kind, src: f, ...info };
+  probed++;
+  const item = { id, kind, src: f, ...info, ...stamp };
   if (kind === 'video') item.proxy = `${WORK}/proxies/${id}.mp4`;
+  // the file changed under the same name: its thumbnail and proxy are stale
+  if (was?.mtime) for (const x of [`${WORK}/thumbs/${id}.jpg`, item.proxy]) if (x) fs.rmSync(path.join(dir, x), { force: true });
   media.push(item);
   console.log(`${kind.padEnd(5)} ${info.width}x${info.height} ${info.duration.toFixed(2)}s  ${f}`);
 }
+console.log(`${files.length} files: ${probed} probed, ${files.length - probed} unchanged`);
 // still referenced by the project, file still there, but outside the media folders now: keep it (flagged)
 const referenced = usedMediaIds(dir);
 for (const m of previous) {

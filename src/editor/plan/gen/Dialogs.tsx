@@ -27,7 +27,8 @@ const show = (v: Open) => { open = v; subs.forEach((f) => f()); };
 export const showJob = (id: string, back?: boolean) => show({ k: 'job', id, back });
 export const showHistory = () => show({ k: 'history' });
 
-export const Modal: React.FC<{ title: React.ReactNode; onClose: () => void; foot?: React.ReactNode; wide?: boolean; children: React.ReactNode }> = ({ title, onClose, foot, wide, children }) => {
+/** `sticky`: a click beside it does not close it (Esc and the X do): what is in it cannot be got back */
+export const Modal: React.FC<{ title: React.ReactNode; onClose: () => void; foot?: React.ReactNode; wide?: boolean; sticky?: boolean; children: React.ReactNode }> = ({ title, onClose, foot, wide, sticky, children }) => {
   useEffect(() => { // the editor's shortcuts rest while it is up
     const w = window as { __mvModalKeys?: boolean };
     const was = w.__mvModalKeys;
@@ -41,7 +42,7 @@ export const Modal: React.FC<{ title: React.ReactNode; onClose: () => void; foot
   }, [onClose]);
   const own = (e: React.SyntheticEvent) => e.stopPropagation();
   return createPortal(
-    <div className="gp-back" onMouseDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) onClose(); }} onKeyDown={own} onPaste={own} onWheel={own} onContextMenu={own} onDoubleClick={own}>
+    <div className="gp-back" onMouseDown={(e) => { e.stopPropagation(); if (!sticky && e.target === e.currentTarget) onClose(); }} onKeyDown={own} onPaste={own} onWheel={own} onContextMenu={own} onDoubleClick={own}>
       <div className={`gp ${wide ? 'wide' : ''}`}>
         <div className="gp-h"><b>{title}</b><span className="grow" /><button onClick={onClose} title="close (Esc)"><L.X /></button></div>
         <div className="gp-body">{children}</div>
@@ -96,15 +97,9 @@ const ParamTable: React.FC<{ rows: { key: string; label: string; value: string; 
   </div>
 );
 
-/** the request before it goes */
-export const PreviewDialog: React.FC<{ spec: GenSpec; preview: Preview; /** why the references shown in red point nowhere */ nowhere: string[]; count: number; gateway: string; busy: boolean; onGo: () => void; onClose: () => void }> = ({ spec, preview: p, nowhere, count, gateway, busy, onGo, onClose }) => (
-  <Modal title={<>{gateway} · {spec.model} <span className="dim">{spec.what}{count > 1 ? ` ×${count}` : ''}</span></>} onClose={onClose}
-    foot={<>
-      <span className="gp-cost">{p.cost ? <>cost{count > 1 ? ` (×${count})` : ''}: <b>{fmtCost(timesCost(p.cost, count)) || 'unknown'}</b></> : <span className="dim">no price from this gateway</span>}</span>
-      <span className="grow" />
-      <button onClick={onClose}>Back</button>
-      <button className="accent" disabled={busy || !!p.errors.length} onClick={onGo}><L.Sparkles /> Generate</button>
-    </>}>
+/** what a request is, in full: problems, the expanded words, references, parameters, the request body */
+export const PreviewBody: React.FC<{ spec: GenSpec; preview: Preview; nowhere: string[] }> = ({ spec, preview: p, nowhere }) => (
+  <>
     {p.errors.map((e) => <div key={e} className="gb-err"><L.TriangleAlert /> {e}</div>)}
     {nowhere.map((e) => <div key={e} className="gb-err gb-invalid"><L.Unlink /> {e}</div>)}
     {p.warnings.map((e) => <div key={e} className="gb-warn"><L.Info /> {e}</div>)}
@@ -114,6 +109,19 @@ export const PreviewDialog: React.FC<{ spec: GenSpec; preview: Preview; /** why 
     <Refs refs={p.refs} style={spec.tagStyle} />
     <ParamTable rows={p.params} shape={p.shape} />
     <Block title="Request" text={JSON.stringify(p.body, null, 2)} note={`POST ${p.endpoint}`} />
+  </>
+);
+
+/** the request before it goes */
+export const PreviewDialog: React.FC<{ spec: GenSpec; preview: Preview; /** why the references shown in red point nowhere */ nowhere: string[]; count: number; gateway: string; busy: boolean; onGo: () => void; onClose: () => void }> = ({ spec, preview: p, nowhere, count, gateway, busy, onGo, onClose }) => (
+  <Modal title={<>{gateway} · {spec.model} <span className="dim">{spec.what}{count > 1 ? ` ×${count}` : ''}</span></>} onClose={onClose}
+    foot={<>
+      <span className="gp-cost">{p.cost ? <>cost{count > 1 ? ` (×${count})` : ''}: <b>{fmtCost(timesCost(p.cost, count)) || 'unknown'}</b></> : <span className="dim">no price from this gateway</span>}</span>
+      <span className="grow" />
+      <button onClick={onClose}>Back</button>
+      <button className="accent" disabled={busy || !!p.errors.length} onClick={onGo}><L.Sparkles /> Generate</button>
+    </>}>
+    <PreviewBody spec={spec} preview={p} nowhere={nowhere} />
   </Modal>
 );
 

@@ -2,7 +2,7 @@
 // (split / carve / slice), the tempo grid and snapping, effect defaults. No DOM / Web Audio here — the editor's
 // engine (src/editor/daw/engine.ts) plays what this describes. Only type imports, so node can run it directly.
 import type { BeatInfo } from './tempo';
-import type { DawBlock, DawEffect, DawFxType, DawSession, DawTrack, EqBand, Project, TempoSection } from './types';
+import type { DawBlock, DawEffect, DawFxType, DawSession, DawTrack, EqBand, Project, TempoSection, WaveEdit } from './types';
 
 // ---- the DAW as the video's song ------------------------------------------------------------------------
 // With `daw.toVideo` on, the video stages play the DAW mix (bounced by the editor to _phantasma/daw/mix.wav)
@@ -20,10 +20,14 @@ export const songFile = (p: Pick<Project, 'daw' | 'audio'>) => (feedsVideo(p) ? 
 export const analysisDir = (p: Pick<Project, 'daw'>) => (feedsVideo(p) ? DAW_DIR : '_phantasma');
 export const isDawTempo = (t: TempoSection[]) => t.length === 1 && t[0].label === DAW_GRID_LABEL;
 
-/** fingerprint of everything that changes the mix's sound (names / colours don't) */
-export function mixHash(s: DawSession, sections: TempoSection[]): string {
+/** fingerprint of everything that changes the mix's sound (names / colours don't); `waves`: the project's Wave edits
+ *  (blocks that play one sound like it) */
+export function mixHash(s: DawSession, sections: TempoSection[], waves?: WaveEdit[]): string {
+  const used = new Set(s.tracks.flatMap((t) => t.blocks.map((b) => b.src)));
+  const heard = (waves ?? []).filter((w) => used.has(`wave:${w.id}`)).map((w) => [w.id, w.pieces, w.curve]);
+  // (no edit heard: the same key as before edits existed, so mixes on disk stay current)
   const key = JSON.stringify([s.master, s.bpm, s.offset, s.beatsPerBar, s.songTempo, sections.map((x) => [x.start, x.bpm, x.beatOffset]),
-    s.tracks.map((t) => [t.src, t.volume, t.pan, !!t.mute, !!t.solo, t.fx, t.blocks])]);
+    s.tracks.map((t) => [t.src, t.volume, t.pan, !!t.mute, !!t.solo, t.fx, t.blocks]), ...(heard.length ? [heard] : [])]);
   let h = 0x811c9dc5;
   for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(36);

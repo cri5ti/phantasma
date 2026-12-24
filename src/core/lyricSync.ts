@@ -8,9 +8,9 @@ import type { LineStamp, Span } from './sheet';
 import { projectLyrics, toStem } from './dawLyrics';
 import { alignTokens, norm } from './lyrics';
 import { uid } from './project';
-import type { DawLyrics, LyricLine, LyricSheet, LyricWord, Lyrics, Project } from './types';
+import type { DawLyrics, LyricLine, LyricSheet, LyricWord, Lyrics, Project, SheetBlock } from './types';
 
-type P = Pick<Project, 'sheet' | 'lyrics' | 'daw' | 'duration' | 'mainSheet'>;
+type P = Pick<Project, 'sheet' | 'lyrics' | 'daw' | 'duration' | 'mainSheet' | 'waves'>;
 type Ref = { block: string; line: string };
 
 /** is the working sheet the main lyrics? (until a version is tagged, it is) */
@@ -111,7 +111,7 @@ function covered(old: LyricWord[], had: string[]): boolean[] {
 export function relyric(p: P, before?: LyricSheet): { lyrics?: Lyrics; daw?: P['daw'] } | null {
   if (!p.sheet) return null;
   const stem = p.daw?.lyrics;
-  const proj = stem ? projectLyrics(p.daw!) : null;
+  const proj = stem ? projectLyrics(p.daw!, p.waves) : null;
   const source = stem?.lines ?? p.lyrics?.lines ?? [];
   const timed = (proj?.lyrics.lines ?? source).filter((l) => l.words.length);
   const all = timed.flatMap((l) => l.words);
@@ -124,7 +124,7 @@ export function relyric(p: P, before?: LyricSheet): { lyrics?: Lyrics; daw?: P['
   for (const l of source) { offs.push(acc); acc += l.words.length; }
   const refs = proj ? timed.flatMap((l) => proj.refs.get(l.id)!) : [];
   const idx = proj ? refs.map((r) => offs[r.li] + r.k) : source.flatMap((l, li) => l.words.map((_, k) => offs[li] + k));
-  const toSource = (j: number, t: number) => (proj ? toStem(refs[j].block, t) : t);
+  const toSource = (j: number, t: number) => (proj ? toStem(refs[j].block, t, all[j].src === 'manual') : t); // hand-set words go unclamped, as in the projection
 
   const has = before ? covered(all, inSongOrder(sungLines(before), timed).flatMap((l) => l.words)) : all.map(() => true);
   const mine = all.flatMap((_, j) => (has[j] ? [j] : []));
@@ -250,14 +250,26 @@ export function adoptTiming(d: LyricSheet, lyrics: Lyrics | undefined, only?: Se
   const byBlock = new Map<string, LyricLine[]>();
   for (const l of lyrics.lines) if (l.sheet && l.words.length) { const a = byBlock.get(l.sheet.block) ?? []; a.push(l); byBlock.set(l.sheet.block, a); }
   const doneLinks = new Set<string>();
+  const order = sorted(d).map((b) => b.id); // the layout's song order, before blocks move
+  const startOf = (ls: LyricLine[]) => { const a = c.beat(ls[0].words[0].t), bar = Math.floor(a / bpb) * bpb; return Math.max(0, a - bar < 1.01 ? bar : Math.floor(a)); };
+  // where each sung block will start, so one can't run (rounded up to whole bars) into the next and push it later
+  const nextStart = new Map<string, number>();
+  if (!only) {
+    let next: number | undefined;
+    for (const id of [...order].reverse()) {
+      const ls = byBlock.get(id);
+      if (next !== undefined) nextStart.set(id, next);
+      if (ls?.length) next = startOf(ls);
+    }
+  }
   for (const b of sorted(d)) {
     const ls = byBlock.get(b.id);
     if (!ls?.length || (only && !only.has(b.id))) continue;
-    const a = c.beat(ls[0].words[0].t);
     const e = c.beat(ls[ls.length - 1].words[ls[ls.length - 1].words.length - 1].e);
-    const bar = Math.floor(a / bpb) * bpb;
-    b.at = Math.max(0, a - bar < 1.01 ? bar : Math.floor(a));
+    b.at = startOf(ls);
     b.len = Math.max(bpb, Math.ceil((e - b.at) / bpb) * bpb);
+    const nx = nextStart.get(b.id);
+    if (nx !== undefined && b.at + b.len > nx) b.len = Math.max(1, nx - b.at);
     if (b.link && doneLinks.has(b.link)) continue;
     if (b.link) doneLinks.add(b.link);
     // sung lines get their real lengths (up to the next sung line)
@@ -271,7 +283,29 @@ export function adoptTiming(d: LyricSheet, lyrics: Lyrics | undefined, only?: Se
     });
     if (b.link) syncLinks(d, b.id);
   }
+  if (!only) fitUnsung(d, order, byBlock);
   normalize(d);
+}
+
+/**
+ * Blocks the song never sings (stage directions like "[Hard stop]" from a pasted prompt) keep the placeholder length they
+ * were pasted with. Left alone, normalize() ripples every sung block after them later by that much, so the sheet drifts
+ * further from the song with each one. They go where they stand in the song order, shrunk to the gap before the next
+ * sung block (at least a beat; past the last sung block, a beat each).
+ */
+function fitUnsung(d: LyricSheet, order: string[], sung: Map<string, LyricLine[]>) {
+  const byId = new Map(d.blocks.map((b) => [b.id, b]));
+  const seq = order.map((id) => byId.get(id)).filter((b): b is SheetBlock => !!b);
+  let cursor = 0;
+  seq.forEach((b, i) => {
+    if (sung.get(b.id)?.length) { cursor = Math.max(cursor, b.at + b.len); return; }
+    if (b.lines.some((l) => lyricWords(l.text).length)) return; // has words the song didn't match: not ours to squeeze
+    const next = seq.slice(i + 1).find((x) => sung.get(x.id)?.length);
+    const room = next ? next.at - cursor : 0;
+    b.at = cursor;
+    b.len = Math.max(1, next ? Math.min(b.len, room) : 1);
+    cursor = b.at + b.len;
+  });
 }
 
 // ---- the store rules ------------------------------------------------------------------------------------
@@ -293,7 +327,7 @@ export function syncMainSheet<T extends P>(before: T, after: T): T {
     const r = relyric(after, before.sheet);
     if (!r) return after;
     const next: T = { ...after, ...r };
-    const timeline = next.daw?.lyrics ? projectLyrics(next.daw).lyrics : next.lyrics;
+    const timeline = next.daw?.lyrics ? projectLyrics(next.daw, next.waves).lyrics : next.lyrics;
     const text = (s: LyricSheet, id: string) => JSON.stringify(s.blocks.find((b) => b.id === id)?.lines.map((l) => [l.id, l.text]));
     const changed = new Set(after.sheet!.blocks.filter((b) => text(before.sheet!, b.id) !== text(after.sheet!, b.id)).map((b) => b.id));
     return { ...next, sheet: produce(next.sheet!, (d) => adoptTiming(d as LyricSheet, timeline, changed)) };

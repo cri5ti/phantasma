@@ -3,18 +3,18 @@
 import type { Draft } from 'immer';
 import { uid } from '../../core/project';
 import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode, TIMELINE, songEnd, sectionsOf, splitSections, mergeSections, tileSections, boundaryRange, BLOCK_W, BLOCK_H, isBlock } from '../../core/plan';
-import { emptyStoryboard } from '../../core/storyboard';
-import type { BoardItem, PlanBoard, Project } from '../../core/types';
+import type { BoardItem, BoardLayout, PlanBoard, Project } from '../../core/types';
+import { boardLayout, CARD_W, flowsOf, FRAME_W, insertCards, nextInFlow, siblingW } from '../../core/plan';
 import { store, type EditOpts } from '../store';
 import { intoFrame, spotIn, takeOff } from './frames';
 import { pl } from './state';
 
-/** what the canvas edits: a `{ board }` — the storyboard (default board) or a PlanBoard */
+/** what the canvas edits: a `{ board }` — the default board (`plan.main`) or a PlanBoard */
 export type BoardDraft = { board: BoardItem[] };
 
 /** the card list of a board, for editing (the default board is created if the project has none yet) */
 function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
-  if (id === MAIN) { p.storyboard ??= emptyStoryboard(); return p.storyboard as Draft<BoardDraft>; }
+  if (id === MAIN) { p.plan ??= { boards: [] }; return (p.plan.main ??= { board: [] }) as Draft<BoardDraft>; }
   if (id === TIMELINE) { p.plan ??= { boards: [] }; return (p.plan.timeline ??= { board: [] }) as Draft<BoardDraft>; }
   return p.plan?.boards.find((x) => x.id === id) as Draft<BoardDraft> | undefined;
 }
@@ -106,6 +106,54 @@ export function setGlobal(id: string, on: boolean) {
     if (on) b.global = true; else delete b.global;
   }, { scope: 'plan', label: on ? `Share the references of ${boardName(id)}` : `Stop sharing the references of ${boardName(id)}` });
 }
+/** lay what is on a board out again: as a row, a column, wrapping rows, or not at all (`free`). Going free, each card
+ *  stays where it is seen (`seen`: drawn top-left by id); coming from free, the layout takes the cards in the order
+ *  they were seen in. One undo step. */
+export function setBoardLayout(id: string, layout: BoardLayout, seen?: Map<string, { x: number; y: number }>) {
+  const was = boardLayout(store.state.project, id);
+  if (was === layout) return;
+  store.edit((p) => {
+    const plan = (p.plan ??= { boards: [] });
+    const b = id === MAIN ? undefined : plan.boards.find((x) => x.id === id);
+    if (id !== MAIN && !b) return;
+    if (id === MAIN) { if (layout === 'h') delete plan.mainLayout; else plan.mainLayout = layout; } else if (layout === 'h') delete b!.layout; else b!.layout = layout;
+    const d = cardsDraft(p, id);
+    if (!d) return;
+    const held = holderMap(d.board as BoardItem[]);
+    const top = (d.board as BoardItem[]).filter((c) => !held.has(c.id));
+    if (layout === 'free') {
+      // where each is seen; not on screen (an agent): side by side, in their order
+      let x = GRID;
+      for (const c of top) {
+        const q = seen?.get(c.id) ?? { x, y: GRID };
+        shiftCards(d.board as BoardItem[], [c.id], Math.round(q.x - c.x), Math.round(q.y - c.y));
+        x = snapTo(x + (c.kind === 'frame' ? c.w ?? FRAME_W : wOf(c)) + GRID * 2);
+      }
+      return;
+    }
+    const at = (c: BoardItem) => (was === 'free' ? c : seen?.get(c.id) ?? c);
+    const order = [...top].sort(layout === 'v' ? (a, b) => at(a).y - at(b).y || at(a).x - at(b).x : layout === 'wrap' ? (a, b) => Math.round(at(a).y / 40) - Math.round(at(b).y / 40) || at(a).x - at(b).x : (a, b) => at(a).x - at(b).x || at(a).y - at(b).y);
+    const topSet = new Set(top.map((c) => c.id));
+    d.board = [...order, ...(d.board as BoardItem[]).filter((c) => !topSet.has(c.id))] as never;
+  }, { scope: 'plan', label: `Lay out ${boardName(id)}: ${layout === 'free' ? 'free' : layout === 'v' ? 'column' : layout === 'wrap' ? 'wrap' : 'row'}` });
+}
+
+/** Put new (or moved) cards into a container of a board laid out automatically: ROOT or a frame, right before `before`
+ *  or right after `after` (neither: at the end). New cards with no width of their own take the one their neighbours
+ *  have. Returns false, changing nothing, when that container lays nothing out (free: place them by x / y). Works on a
+ *  draft of the board's cards. */
+export function flowPlace(boardId: string, cards: BoardItem[], ids: string[], container: string, o: { before?: string; after?: string; fresh?: boolean } = {}): boolean {
+  const flows = flowsOf([...cards], boardLayout(store.state.project, boardId));
+  if ((flows.layout.get(container) ?? 'free') === 'free') return false;
+  const before = o.before ?? (o.after && (flows.in.get(o.after) ?? '') === container ? nextInFlow(cards, flows, o.after) : undefined);
+  if (o.fresh) {
+    const w = siblingW(cards, flows, container, new Set(ids));
+    if (w && w !== CARD_W) for (const c of cards) if (ids.includes(c.id) && c.w === undefined && !isBox(c) && c.kind !== 'ref' && !c.gen) c.w = w;
+  }
+  insertCards(cards, ids, container, before);
+  return true;
+}
+
 export const GLOBAL_HINT = 'cards on any board or page can use the @names on this one (off: only this page and the pages under it)';
 
 /** the default board can be cleared but not removed. Its nested pages go with it; Ctrl+Z brings them all back. */
@@ -143,13 +191,17 @@ export function placeNode(node: TreeNode, to: TreeNode, after: boolean) {
   }
   if (node.host !== to.host) return;
   store.edit((p) => {
-    const list = cardsDraft(p, node.host!)?.board;
+    const list = cardsDraft(p, node.host!)?.board as BoardItem[] | undefined;
     if (!list) return;
-    const i = list.findIndex((c) => c.id === node.card);
-    if (i < 0) return;
-    const [c] = list.splice(i, 1);
-    const j = list.findIndex((x) => x.id === to.card);
-    list.splice(j < 0 ? i : j + (after ? 1 : 0), 0, c);
+    // the order of what holds them: a frame's members, or the board's own (that of its list)
+    const held = holderMap(list);
+    const home = held.get(to.card!) ?? '';
+    if ((held.get(node.card!) ?? '') !== home) return;
+    const order = home ? list.find((c) => c.id === home)?.members ?? [] : list.filter((c) => !held.has(c.id)).map((c) => c.id);
+    const rest = order.filter((id) => id !== node.card);
+    const j = rest.indexOf(to.card!);
+    if (j < 0) return;
+    insertCards(list, [node.card!], home, after ? rest[j + 1] : to.card);
   }, { scope: 'plan', label: node.type === 'frame' ? 'Reorder frames' : 'Reorder pages' });
 }
 
@@ -159,7 +211,7 @@ export function renameFrame(boardId: string, id: string, name: string) {
 /** the frame goes, what is in it stays */
 export function removeFrame(boardId: string, id: string) {
   const before = cardsNow(boardId);
-  editBoard(boardId, (d) => takeOff(d, new Set([id]), before, new Map()), { label: 'Delete frame' });
+  editBoard(boardId, (d) => takeOff(d, new Set([id]), before, new Map(), flowsOf(before, boardLayout(store.state.project, boardId))), { label: 'Delete frame' });
 }
 
 // ---- nested pages ----------------------------------------------------------------------------------------------
@@ -295,7 +347,7 @@ export function moveCards(ids: string[], from: string, to: string, at: (c: Board
       const moved: BoardItem[] = JSON.parse(JSON.stringify(a.board.filter((c) => set.has(c.id))));
       a.board = a.board.filter((c) => !set.has(c.id));
       b.board.push(...moved);
-      for (const list of [p.storyboard?.board ?? [], ...(p.plan?.boards ?? []).map((x) => x.board)]) {
+      for (const list of [p.plan?.main?.board ?? [], ...(p.plan?.boards ?? []).map((x) => x.board)]) {
         for (const c of list) if (c.ref && c.ref.board === from && set.has(c.ref.id)) c.ref.board = to;
       }
     }
@@ -329,12 +381,12 @@ export function sendCards(ids: string[], from: string, to: string, copy: boolean
   });
   const top = fresh.filter((_, i) => !held.has(src[i].id)).map((c) => c.id);
   store.edit((p) => {
-    const dst = to === MAIN ? (p.storyboard ??= emptyStoryboard()) : p.plan?.boards.find((b) => b.id === to);
+    const dst = to === MAIN ? ((p.plan ??= { boards: [] }).main ??= { board: [] }) : p.plan?.boards.find((b) => b.id === to);
     if (!dst) return;
     (dst.board as BoardItem[]).push(...fresh);
     intoFrame(dst.board as BoardItem[], top, into);
     if (!copy) {
-      const srcB = from === MAIN ? p.storyboard : p.plan?.boards.find((b) => b.id === from);
+      const srcB = from === MAIN ? p.plan?.main : p.plan?.boards.find((b) => b.id === from);
       if (srcB) {
         srcB.board = (srcB.board as BoardItem[]).filter((c) => !set.has(c.id));
         for (const g of srcB.board as BoardItem[]) if (g.members) g.members = g.members.filter((m) => !set.has(m));

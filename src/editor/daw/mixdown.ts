@@ -37,7 +37,7 @@ const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // re
 /** the hash of the session as it sounds now */
 export function currentHash(): string | null {
   const p = store.state.project;
-  return p.daw ? mixHash(p.daw, dawSections(p.daw, p.tempo, p.duration)) : null;
+  return p.daw ? mixHash(p.daw, dawSections(p.daw, p.tempo, p.duration), p.waves) : null;
 }
 
 /** is the mix on disk the current one */
@@ -121,7 +121,7 @@ export async function render(s: DawSession, len: number, chunks?: number): Promi
 }
 
 /** 16-bit PCM WAV */
-function wav(ch: Float32Array[], sr: number): { blob: Blob; peak: number } {
+export function wav(ch: Float32Array[], sr: number): { blob: Blob; peak: number } {
   const nc = ch.length, n = ch[0].length;
   const data = new DataView(new ArrayBuffer(44 + n * nc * 2));
   const str = (o: number, s: string) => { for (let i = 0; i < s.length; i++) data.setUint8(o + i, s.charCodeAt(i)); };
@@ -276,23 +276,24 @@ export function startMixWatch() {
     }
     schedule();
   });
-  let lastDaw: unknown = null, lastMode: unknown = null, lastFeeds = false, timer: ReturnType<typeof setTimeout> | null = null;
+  let lastDaw: unknown = null, lastWaves: unknown = null, lastMode: unknown = null, lastFeeds = false, timer: ReturnType<typeof setTimeout> | null = null;
   function schedule() {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       const s = store.state;
-      if (!st.known || s.mode === 'daw' || !feedsVideo(s.project)) return;
+      if (!st.known || s.mode === 'daw' || s.mode === 'wave' || !feedsVideo(s.project)) return;
       void ensureMix();
     }, 900);
   }
   store.subscribe(() => {
     const s = store.state;
     const feeds = feedsVideo(s.project);
-    if (s.project.daw === lastDaw && s.mode === lastMode && feeds === lastFeeds) return;
+    // the Wave stage's edits are heard through the blocks that play them
+    if (s.project.daw === lastDaw && s.project.waves === lastWaves && s.mode === lastMode && feeds === lastFeeds) return;
     // switched back to the song file: its analysis again
     if (lastFeeds && !feeds) void loadAnalysis((f) => enc(`_phantasma/${f}`)).then((audio) => store.set({ audio })).catch(() => store.set({ audio: null }));
     if (!lastFeeds && feeds && st.hash) void loadAnalysis((f) => `${enc(`${DAW_DIR}/${f}`)}?v=${st.hash}`).then((audio) => store.set({ audio })).catch(() => {});
-    lastDaw = s.project.daw; lastMode = s.mode; lastFeeds = feeds;
+    lastDaw = s.project.daw; lastWaves = s.project.waves; lastMode = s.mode; lastFeeds = feeds;
     schedule();
   });
 }

@@ -17,7 +17,7 @@ Format and design: [design/skills.md](../design/skills.md).
   written to a new card next to the source. `@mara` stays in the text, so **Generate video…** on the result attaches that
   card's pictures ([Generation](generate.md)).
 - Typing **/** at the start of a line lists skills. **@** lists cards. `[[Title]]`, pasted pictures, `@card` (selected and
-  linked cards), `@lyrics`, `@brief` and `@sections` are available in the same text.
+  linked cards), `@lyrics` and `@sections` are available in the same text.
 - `/ai` is built in. The text after it is the instruction: `/ai make @script half as long`.
 - While a `/command` is typed, a bar under the box shows the model that will answer. On a card the bar can be clicked to
   change it. Card runs use the gateway and model selected under **Generate → Text**. The mock gateway is used until

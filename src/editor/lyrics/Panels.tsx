@@ -4,7 +4,7 @@ import { autoLead } from '../daw/lyrics';
 import { stemName } from '../../core/daw';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { parseLRC } from '../../core/storyboard';
+import { parseLRC } from '../../core/lyrics';
 import { applyRawText, applyTemplate, blocksFromTimed, compileExport, diffLines, lineTimes, lyricWords, sheetToText, sid, structureText, TEMPLATES, EXPORT_DEFAULTS } from '../../core/sheet';
 import type { LyricSheet, WordTag } from '../../core/types';
 import { store, useStore } from '../store';

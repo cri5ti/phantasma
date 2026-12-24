@@ -1,5 +1,6 @@
 import { cloneLayer } from '../core/project';
-import type { Layer } from '../core/types';
+import { fitsTrack, isAudioClip } from '../core/timeline';
+import type { Layer, Track } from '../core/types';
 import { selectedLayerIds } from './groups';
 import { store } from './store';
 import { cur, editCur, shiftClipKeys } from './tracks';
@@ -38,13 +39,13 @@ export function pasteClips(t: number): boolean {
       shiftClipKeys(copy, dt);
       const key = src.track ?? '';
       const busy = (tr?: string) => d.layers.some((x) => x.track === tr && x.start < copy.end - 1e-6 && x.end > copy.start + 1e-6);
-      const home = d.tracks.find((x) => x.id === src.track && !x.locked) ?? d.tracks.find((x) => !x.locked);
+      const home = d.tracks.find((x) => x.id === src.track && !x.locked) ?? d.tracks.find((x) => !x.locked && fitsTrack(src, x));
       let track = home?.id;
       if (!track || busy(track)) {
         track = extra.get(key);
         if (!track || busy(track)) {
           const i = d.tracks.findIndex((x) => x.id === (home?.id ?? src.track));
-          const created = { id: `t${Math.random().toString(36).slice(2, 8)}`, name: `${d.tracks[i]?.name ?? 'V'} copy` };
+          const created: Track = { id: `t${Math.random().toString(36).slice(2, 8)}`, name: `${d.tracks[i]?.name ?? 'V'} copy`, ...(isAudioClip(src) ? { kind: 'audio' as const } : {}) };
           d.tracks.splice(i + 1, 0, created);
           track = created.id;
           extra.set(key, track);

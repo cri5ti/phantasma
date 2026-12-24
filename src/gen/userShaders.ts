@@ -104,8 +104,42 @@ interface Slot {
 const slots = new Map<string, Slot>();
 
 /** tokenise `a b=c "quoted words" d="x y"` */
-function tokens(s: string): string[] {
+export function tokens(s: string): string[] {
   return [...s.matchAll(/(\w+=)?"([^"]*)"|\S+/g)].map((m) => (m[2] !== undefined ? (m[1] ?? '') + m[2] : m[0]));
+}
+
+/** `key=value` words of a header line → [the others, the options] */
+export function splitOpts(tk: string[]): [string[], Record<string, string>] {
+  const opts: Record<string, string> = {};
+  const pos: string[] = [];
+  for (const t of tk) {
+    const kv = t.match(/^(\w+)=(.*)$/);
+    if (kv) opts[kv[1]] = kv[2];
+    else pos.push(t);
+  }
+  return [pos, opts];
+}
+
+/** the words of a `// @param <key> <type> <default> [min max [step]] [options=a,b,c] [group=…] …` line → its ParamDef, or the problem as text */
+export function headerParam(pos: string[], opts: Record<string, string>, group: string, line: number): ParamDef | string {
+  const [key, type, dflt, min, max, step] = pos;
+  if (!key || !type) return `line ${line}: @param needs <key> <type> <default>`;
+  const base = { key, label: opts.label, group: opts.group ?? group, hint: opts.hint, static: pos.includes('static') || 'static' in opts };
+  if (type === 'number' || type === 'float' || type === 'int') {
+    return {
+      ...base, type: 'number', default: Number(dflt ?? 0),
+      min: min !== undefined ? Number(min) : undefined, max: max !== undefined ? Number(max) : undefined,
+      step: step !== undefined ? Number(step) : type === 'int' ? 1 : 0.01,
+    };
+  }
+  if (type === 'color') return { ...base, type: 'color', default: dflt ?? '#ffffff' };
+  if (type === 'bool') return { ...base, type: 'bool', default: dflt === 'true' || dflt === '1' };
+  if (type === 'select') {
+    const options = (opts.options ?? '').split(',').filter(Boolean);
+    if (!options.length) return `line ${line}: select needs options=a,b,c`;
+    return { ...base, type: 'select', default: options.includes(dflt) ? dflt : options[0], options };
+  }
+  return `line ${line}: unknown @param type "${type}" (number | int | color | bool | select)`;
 }
 
 const KINDS = ['effect', 'generator', 'transition'] as const;
@@ -150,35 +184,16 @@ function parse(file: string, src: string): Parsed {
       return;
     }
     const tk = tokens(rest);
-    const opts: Record<string, string> = {};
-    const pos: string[] = [];
-    for (const t of tk) {
-      const kv = t.match(/^(\w+)=(.*)$/);
-      if (kv) opts[kv[1]] = kv[2];
-      else pos.push(t);
-    }
+    const [pos, opts] = splitOpts(tk);
     if (tag === 'tex') {
       if (pos.length < 1) return problems.push(`line ${i + 1}: @tex needs a name`);
       const wrap = (opts.wrap ?? 'clamp') as Wrap;
       textures.push({ name: pos[0], def: pos[1] ?? '', wrap: ['clamp', 'repeat', 'mirror'].includes(wrap) ? wrap : 'clamp', label: opts.label });
       return;
     }
-    const [key, type, dflt, min, max, step] = pos;
-    if (!key || !type) return problems.push(`line ${i + 1}: @param needs <key> <type> <default>`);
-    const base = { key, label: opts.label, group: opts.group ?? 'Shader', hint: opts.hint, static: pos.includes('static') || 'static' in opts };
-    if (type === 'number' || type === 'float' || type === 'int') {
-      params.push({
-        ...base, type: 'number', default: Number(dflt ?? 0),
-        min: min !== undefined ? Number(min) : undefined, max: max !== undefined ? Number(max) : undefined,
-        step: step !== undefined ? Number(step) : type === 'int' ? 1 : 0.01,
-      });
-    } else if (type === 'color') params.push({ ...base, type: 'color', default: dflt ?? '#ffffff' });
-    else if (type === 'bool') params.push({ ...base, type: 'bool', default: dflt === 'true' || dflt === '1' });
-    else if (type === 'select') {
-      const options = (opts.options ?? '').split(',').filter(Boolean);
-      if (!options.length) return problems.push(`line ${i + 1}: select needs options=a,b,c`);
-      params.push({ ...base, type: 'select', default: options.includes(dflt) ? dflt : options[0], options });
-    } else problems.push(`line ${i + 1}: unknown @param type "${type}" (number | int | color | bool | select)`);
+    const d = headerParam(pos, opts, 'Shader', i + 1);
+    if (typeof d === 'string') problems.push(d);
+    else params.push(d);
   });
   if (problems.length) throw new Error(problems.join('\n'));
 

@@ -1,10 +1,10 @@
 // Plan stage, pure logic (no React / DOM): boards, inline markup (#tags, ![images](ideas/…), [[mentions]]), the
-// clipboard format for cards, prompt composition for AI-video shots, and the blocking timeline → storyboard bridge.
+// clipboard format for cards, prompt composition for AI-video shots, and the blocking timeline → boards bridge.
 // Spec: design/plan.md
-import { codeText, maskCode, shieldCode, stripBold } from './cardMarkdown';
+import { codeText, maskCode, shieldCode, stripBold, stripHeadings } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
 import { uid } from './project';
-import type { BoardItem, BoardKind, Plan, PlanBoard, Project } from './types';
+import type { BoardItem, BoardKind, BoardLayout, Plan, PlanBoard, Project } from './types';
 
 export const MAIN = 'main';
 export const CARD_W = 210;
@@ -30,18 +30,18 @@ export interface BoardRef {
 export const pageLabel = (c: BoardItem) => cardLabel({ ...c, text: (c.text ?? '').replace(/(^|\s)#(?=[\p{L}])[\p{L}\p{N}_/-]*/gu, '$1') });
 
 /** nested page id → the card that opens it and the board that card is on (first one wins if several claim it) */
-export function pageOwners(p: Pick<Project, 'storyboard' | 'plan'>): Map<string, { board: string; card: BoardItem }> {
+export function pageOwners(p: Pick<Project, 'plan'>): Map<string, { board: string; card: BoardItem }> {
   const m = new Map<string, { board: string; card: BoardItem }>();
   const add = (board: string, cards: BoardItem[]) => { for (const c of cards) if (c.page && !m.has(c.page)) m.set(c.page, { board, card: c }); };
-  add(MAIN, p.storyboard?.board ?? NO_CARDS);
+  add(MAIN, p.plan?.main?.board ?? NO_CARDS);
   for (const b of p.plan?.boards ?? []) add(b.id, b.board);
   return m;
 }
 
-/** every board in display order, pages right after the card that opens them (indented by depth). Top-level boards: the default one (the storyboard's) first unless `plan.order` says otherwise */
-export function boardsOf(p: Pick<Project, 'storyboard' | 'plan'>): BoardRef[] {
+/** every board in display order, pages right after the card that opens them (indented by depth). Top-level boards: the default one first unless `plan.order` says otherwise */
+export function boardsOf(p: Pick<Project, 'plan'>): BoardRef[] {
   const owners = pageOwners(p);
-  const main = { id: MAIN, name: p.plan?.mainName?.trim() || 'Ideas', board: p.storyboard?.board ?? NO_CARDS };
+  const main = { id: MAIN, name: p.plan?.mainName?.trim() || 'Ideas', board: p.plan?.main?.board ?? NO_CARDS };
   const all = [main, ...(p.plan?.boards ?? [])];
   const byId = new Map(all.map((b) => [b.id, b]));
   const order = p.plan?.order ?? [];
@@ -65,13 +65,13 @@ const rank = (order: string[], id: string, all: { id: string }[]) => { const i =
 const NO_CARDS: BoardItem[] = [];
 
 /** a board's cards (TIMELINE: the sections of the plan timeline, not a board you can open) */
-export const boardCards = (p: Pick<Project, 'storyboard' | 'plan'>, id: string): BoardItem[] =>
-  id === MAIN ? p.storyboard?.board ?? NO_CARDS : id === TIMELINE ? p.plan?.timeline?.board ?? NO_CARDS : p.plan?.boards.find((b) => b.id === id)?.board ?? NO_CARDS;
+export const boardCards = (p: Pick<Project, 'plan'>, id: string): BoardItem[] =>
+  id === MAIN ? p.plan?.main?.board ?? NO_CARDS : id === TIMELINE ? p.plan?.timeline?.board ?? NO_CARDS : p.plan?.boards.find((b) => b.id === id)?.board ?? NO_CARDS;
 
-export const boardExists = (p: Pick<Project, 'storyboard' | 'plan'>, id: string) => id === MAIN || !!p.plan?.boards.some((b) => b.id === id);
+export const boardExists = (p: Pick<Project, 'plan'>, id: string) => id === MAIN || !!p.plan?.boards.some((b) => b.id === id);
 
 /** the boards a page sits in, nearest first (a top-level board has none) */
-export function pageChain(p: Pick<Project, 'storyboard' | 'plan'>, id: string): string[] {
+export function pageChain(p: Pick<Project, 'plan'>, id: string): string[] {
   const owners = pageOwners(p);
   const out: string[] = [];
   let cur = id;
@@ -114,7 +114,7 @@ export const blockName = (p: Pick<Project, 'plan'>, b: Pick<BoardItem, 'ref'>) =
 
 /** top-level boards, each with its frames (nested as on the board) and pages (under the frame their card is in), in the
  *  order of the board's card list */
-export function planTree(p: Pick<Project, 'storyboard' | 'plan'>): TreeNode[] {
+export function planTree(p: Pick<Project, 'plan'>): TreeNode[] {
   const list = boardsOf(p);
   const byId = new Map(list.map((b) => [b.id, b]));
   const owners = pageOwners(p);
@@ -139,14 +139,16 @@ export function planTree(p: Pick<Project, 'storyboard' | 'plan'>): TreeNode[] {
         put(at, { key: page.id, type: 'page', board: page.id, global: page.global, name: page.name, count: page.board.length, host: board, card: c.id, kids: kidsOf(page.id) });
       }
     }
-    for (const [id, n] of frames) n.kids = under.get(id) ?? [];
+    // in the order the frame lays them out (the board's own: the order of its list)
+    const byCard = new Map(cards.map((c) => [c.id, c]));
+    for (const [id, n] of frames) { const m = byCard.get(id)?.members ?? []; n.kids = (under.get(id) ?? []).sort((a, b) => m.indexOf(a.card ?? '') - m.indexOf(b.card ?? '')); }
     return under.get('') ?? [];
   };
   return list.filter((b) => b.depth === 0).map((b) => ({ key: b.id, type: 'board', board: b.id, global: b.global, name: b.name, count: b.board.length, kids: kidsOf(b.id) }));
 }
 
 /** drop nested pages that nothing opens any more (their card was deleted, with its page inside it), and `page` links to pages that are gone. Works on a draft. */
-export function prunePlan(p: { storyboard?: { board: BoardItem[] } | null; plan?: Plan }) {
+export function prunePlan(p: { plan?: Plan }) {
   const plan = p.plan;
   if (!plan) return;
   // a nested page is kept only if it can be reached from a top-level board through the cards' page links
@@ -158,13 +160,13 @@ export function prunePlan(p: { storyboard?: { board: BoardItem[] } | null; plan?
       if (kid && !reached.has(kid.id)) { reached.add(kid.id); walk(kid.board); }
     }
   };
-  walk(p.storyboard?.board);
+  walk(plan.main?.board);
   for (const b of plan.boards) if (!b.nested) walk(b.board);
   const dead = new Set(plan.boards.filter((b) => b.nested && !reached.has(b.id)).map((b) => b.id));
   if (dead.size) plan.boards = plan.boards.filter((b) => !dead.has(b.id));
   const ids = new Set(plan.boards.map((b) => b.id));
   const clean = (cards: BoardItem[] | undefined) => { for (const c of cards ?? []) if (c.page && !ids.has(c.page)) delete c.page; };
-  clean(p.storyboard?.board);
+  clean(plan.main?.board);
   for (const b of plan.boards) clean(b.board);
   if (plan.order) plan.order = plan.order.filter((id) => id === MAIN || ids.has(id));
 }
@@ -250,6 +252,22 @@ export function withImages(b: Pick<BoardItem, 'image' | 'text'>, list: string[])
   return { text: text || undefined, image: undefined };
 }
 
+/** the descriptions (alt text) of a card's pictures, by path */
+export function picAlts(b: Pick<BoardItem, 'text'>): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const s of b.text ? segments(b.text) : []) if (s.t === 'img' && s.alt) m.set(s.src, s.alt);
+  return m;
+}
+
+/** a card with the description of one of its pictures set (its own `image` folds into the text first); null: not on the card */
+export function withAlt(b: Pick<BoardItem, 'image' | 'text'>, src: string, alt: string): { text: string | undefined; image: string | undefined } | null {
+  if (!cardImages(b).includes(src)) return null;
+  const base = b.image === src ? withImages(b, cardImages(b)) : { text: b.text, image: b.image };
+  const clean = alt.replace(/[[\]\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const esc = src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return { text: (base.text ?? '').replace(new RegExp(`!\\[[^\\]\\n]*\\]\\(${esc}\\)`, 'g'), () => `![${clean}](${src})`), image: base.image };
+}
+
 // ---- @names ---------------------------------------------------------------------------------------------------
 
 /** a card titled `@something` is named: other cards refer to it by writing `@something` */
@@ -280,7 +298,7 @@ export const imageUrl = (src: string) => (/^(https?:|data:|blob:|\/\/)/.test(src
 
 /** text without markup: images dropped, [[x]] → x, #tag → tag, bold and code marks gone */
 export const plainText = (text: string | undefined) =>
-  shieldCode(text ?? '', (s) => stripBold(s.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/(^|[\s(\[,;*])#(?=[\p{L}])/gu, '$1').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')), codeText).trim();
+  shieldCode(text ?? '', (s) => stripBold(stripHeadings(s).replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/(^|[\s(\[,;*])#(?=[\p{L}])/gu, '$1').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')), codeText).trim();
 
 /** text for a prompt: like plainText, but tags written at the end of a line are metadata, not words */
 export const promptText = (text: string | undefined) =>
@@ -297,8 +315,8 @@ export const isAudioSrc = (src: string) => /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test
 export const wOf = (b: Pick<BoardItem, 'w'>) => b.w ?? CARD_W;
 export const snapTo = (v: number) => Math.round(v / GRID) * GRID;
 /** does the card show text (its words, or the "write…" placeholder)? Only such cards have a text size and a height of their own */
-export const showsText = (b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'stock'>) =>
-  !isBox(b) && b.kind !== 'media' && (!!plainText(b.text) || !!inlineTags(b.text).length || (!cardFiles(b).length && !b.stock));
+export const showsText = (b: Pick<BoardItem, 'kind' | 'text' | 'image'>) =>
+  !isBox(b) && b.kind !== 'media' && (!!plainText(b.text) || !!inlineTags(b.text).length || !cardFiles(b).length);
 
 export const TEXT_MIN = 7, TEXT_MAX = 48;
 export const baseTextSize = (kind: BoardKind) => (kind === 'section' ? 15 : 11.5);
@@ -314,11 +332,11 @@ export function stepTextSize(size: number, dir: 1 | -1) {
 export const asShown = (ref: BoardItem, card: BoardItem): BoardItem =>
   ({ ...card, id: ref.id, x: ref.x, y: ref.y, w: ref.w ?? card.w, h: ref.h, textSize: ref.textSize ?? card.textSize, slot: undefined, links: undefined, members: undefined, frames: ref.frames });
 /** height guess for cards not measured yet */
-export function estH(b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'w' | 'h' | 'textSize' | 'title' | 'stock' | 'media'>): number {
+export function estH(b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'w' | 'h' | 'textSize' | 'title' | 'media'>): number {
   if (b.kind === 'frame') return b.h ?? FRAME_H;
   if (b.h && showsText(b)) return b.h;
   const w = wOf(b), k = textSizeOf(b) / 11.5;
-  const imgs = cardImages(b).length + (b.stock || b.kind === 'media' ? 1 : 0);
+  const imgs = cardImages(b).length + (b.kind === 'media' ? 1 : 0);
   const chars = plainText(b.text).length;
   return 64 + (b.title ? 18 : 0) + Math.ceil(chars / Math.max(12, w / (6.2 * k))) * Math.round(15 * k) + imgs * Math.round(w * 0.62) + cardFiles(b).filter(isAudioSrc).length * 96;
 }
@@ -398,6 +416,182 @@ export function setFrame(cards: BoardItem[], ids: string[], frame: string | unde
   if (f) f.members = [...new Set([...(f.members ?? []), ...set])];
 }
 
+// ---- auto layout ------------------------------------------------------------------------------------------
+// A board and its frames lay out what is directly in them (CSS flex in the editor): a row, a column, or rows wrapping in
+// the frame's width, with a padding round them and a gap between. The board is a row unless set otherwise; a frame with
+// no layout of its own goes across the one it sits in (a column on a row, a row in a column…). What is laid out keeps
+// its order — a frame's `members`, the board's own order of the cards on it — and its x / y are not used. A card set
+// `abs` is out of the layout: its own x / y place it (in board units, as the frame's own x / y are). A `free` board or
+// frame lays out nothing: everything in it is placed by x / y, as before there was auto layout.
+
+export type Flow = 'h' | 'v' | 'wrap';
+/** the board itself, as a container */
+export const ROOT = '';
+/** the space between what a container lays out, and round it */
+export const FLOW_GAP = GRID, FLOW_PAD = GRID;
+export const BOARD_LAYOUTS: { id: BoardLayout; label: string; hint: string }[] = [
+  { id: 'h', label: 'Row', hint: 'side by side, left to right' },
+  { id: 'v', label: 'Column', hint: 'one under the other' },
+  { id: 'wrap', label: 'Wrap', hint: 'rows that wrap inside the width' },
+  { id: 'free', label: 'Free', hint: 'no auto layout: everything stays where it is put' },
+];
+/** a frame with no layout of its own on a board / in a frame laid out as `l` */
+export const across = (l: BoardLayout): Flow => (l === 'v' ? 'h' : 'v');
+/** the width a board laid out as wrap wraps at */
+export const WRAP_W = 1600;
+
+/** how a board lays out what is on it directly */
+export function boardLayout(p: Pick<Project, 'plan'>, id: string): BoardLayout {
+  const l = id === MAIN ? p.plan?.mainLayout : p.plan?.boards.find((b) => b.id === id)?.layout;
+  return l === 'v' || l === 'wrap' || l === 'free' ? l : 'h';
+}
+
+export interface Flows {
+  /** container (a frame or group id, or ROOT) → how it lays out what is directly in it */
+  layout: Map<string, BoardLayout>;
+  /** card id → the container it is directly in (ROOT: the board itself) */
+  in: Map<string, string>;
+  /** cards whose place comes from their container's layout (their x / y are not used) */
+  placed: Set<string>;
+}
+
+const flowMemo = new WeakMap<BoardItem[], Map<string, Flows>>();
+/** the auto layout of a board: `root` is the board's own; `loose`: cards that are out of every layout for now (in hand) */
+export function flowsOf(cards: BoardItem[], root: BoardLayout, loose?: ReadonlySet<string>): Flows {
+  const key = `${root}|${loose ? [...loose].join(',') : ''}`;
+  let memo = flowMemo.get(cards);
+  const hit = memo?.get(key);
+  if (hit) return hit;
+  const holders = holderMap(cards);
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const layout = new Map<string, BoardLayout>([[ROOT, root]]);
+  const of = (id: string, depth = 0): BoardLayout => {
+    const had = layout.get(id);
+    if (had) return had;
+    const c = byId.get(id);
+    const l: BoardLayout = !c ? 'free' : c.kind === 'group' ? (c.layout === 'h' || c.layout === 'wrap' ? c.layout : 'v')
+      : c.layout === 'h' || c.layout === 'v' || c.layout === 'wrap' || c.layout === 'free' ? c.layout
+      : across(depth > 40 ? 'free' : of(holders.get(id) ?? ROOT, depth + 1));
+    layout.set(id, l);
+    return l;
+  };
+  const inn = new Map<string, string>();
+  const placed = new Set<string>();
+  for (const c of cards) {
+    if (isBox(c)) of(c.id);
+    const h = holders.get(c.id) ?? ROOT;
+    inn.set(c.id, h);
+    if (loose?.has(c.id)) continue;
+    const box = h === ROOT ? undefined : byId.get(h);
+    if (box?.kind === 'group' || (of(h) !== 'free' && !c.abs)) placed.add(c.id);
+  }
+  const out = { layout, in: inn, placed };
+  if (!memo) flowMemo.set(cards, (memo = new Map()));
+  memo.set(key, out);
+  return out;
+}
+
+/** what a container lays out, in order: a frame's / group's members, or the cards on the board itself in board order */
+export function flowKids(cards: BoardItem[], flows: Flows, container: string): string[] {
+  if (container === ROOT) return cards.filter((c) => flows.in.get(c.id) === ROOT && flows.placed.has(c.id)).map((c) => c.id);
+  const box = cards.find((c) => c.id === container);
+  return (box?.members ?? []).filter((id) => flows.in.get(id) === container && flows.placed.has(id));
+}
+
+/** take cards out of every group and frame (a group left empty goes). Works on a draft. */
+export function release(cards: BoardItem[], ids: string[]) {
+  const set = new Set(ids);
+  for (const c of cards) if (c.members && isBox(c)) c.members = c.members.filter((m) => !set.has(m));
+  for (let i = cards.length - 1; i >= 0; i--) { const g = cards[i]; if (g.kind === 'group' && !g.members?.length && !set.has(g.id)) cards.splice(i, 1); }
+}
+
+/** Put cards into a container (a frame, a group, or ROOT: the board itself), in its order before `before` (a card in
+ *  it; unset or not there: at the end). They leave whatever held them. A container never goes into itself. Works on a
+ *  draft: `cards` is changed in place (the board's own order is the order of the array). */
+export function insertCards(cards: BoardItem[], ids: string[], container: string, before?: string) {
+  const box = container === ROOT ? undefined : cards.find((c) => c.id === container && isBox(c));
+  if (container !== ROOT && !box) return;
+  const around = box ? new Set([box.id, ...holdersOf(box.id, holderMap(cards))]) : new Set<string>();
+  const go = [...new Set(ids)].filter((id) => !around.has(id) && cards.some((c) => c.id === id));
+  if (!go.length) return;
+  const set = new Set(go);
+  release(cards, go);
+  if (box) {
+    const m = (box.members ?? []).filter((x) => !set.has(x));
+    const at = before && !set.has(before) ? m.indexOf(before) : -1;
+    m.splice(at < 0 ? m.length : at, 0, ...go);
+    box.members = m;
+    return;
+  }
+  // the board itself: its order is that of the array
+  const moving = go.map((id) => cards.find((c) => c.id === id)!);
+  for (let i = cards.length - 1; i >= 0; i--) if (set.has(cards[i].id)) cards.splice(i, 1);
+  const at = before && !set.has(before) ? cards.findIndex((c) => c.id === before) : -1;
+  cards.splice(at < 0 ? cards.length : at, 0, ...moving);
+}
+
+/** the card after `id` in its container's order (none: it is the last), for putting something right after it */
+export function nextInFlow(cards: BoardItem[], flows: Flows, id: string): string | undefined {
+  const kids = flowKids(cards, flows, flows.in.get(id) ?? ROOT);
+  const i = kids.indexOf(id);
+  return i >= 0 ? kids[i + 1] : undefined;
+}
+
+/** the width new cards in a container take: the one most of the cards already laid out there have (none: undefined) */
+export function siblingW(cards: BoardItem[], flows: Flows, container: string, skip?: ReadonlySet<string>): number | undefined {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const ws = flowKids(cards, flows, container).filter((id) => !skip?.has(id)).map((id) => byId.get(id)).filter((c): c is BoardItem => !!c && !isBox(c) && !(c.kind === 'ref' && (c.refView ?? 'index') === 'index')).map(wOf);
+  if (!ws.length) return undefined;
+  const n = new Map<number, number>();
+  for (const w of ws) n.set(w, (n.get(w) ?? 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+}
+
+/** Boards from before auto layout, once: each frame gets the layout that keeps how its cards were arranged (a column,
+ *  a row, or rows wrapping in its width), and what is on a board or in a frame is put in the order it was seen in. */
+export function flowBoards<P extends Pick<Project, 'plan'>>(p: P): P {
+  if (p.plan?.flow) return p;
+  const fix = (board: BoardItem[]): BoardItem[] => {
+    const out = board.map((c) => ({ ...c, ...(c.members ? { members: [...c.members] } : {}) }));
+    const holders = holderMap(out);
+    const box = (c: BoardItem) => ({ x0: c.x, y0: c.y, x1: c.x + (c.kind === 'frame' ? c.w ?? FRAME_W : wOf(c)), y1: c.y + estH(c) });
+    const kidsOf = (id: string) => out.filter((c) => (holders.get(c.id) ?? ROOT) === id);
+    /** how cards were spread out: side by side, one under another, or both */
+    const shape = (kids: BoardItem[]): BoardLayout => {
+      let side = false, stack = false;
+      const r = kids.map(box);
+      for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) {
+        const a = r[i], b = r[j];
+        if (Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 10) side = true; else stack = true;
+      }
+      return side && stack ? 'wrap' : side ? 'h' : 'v';
+    };
+    const order = (kids: BoardItem[], l: BoardLayout) => [...kids].sort(l === 'h' ? (a, b) => a.x - b.x || a.y - b.y
+      : l === 'wrap' ? (a, b) => Math.round(a.y / 40) - Math.round(b.y / 40) || a.x - b.x : (a, b) => a.y - b.y || a.x - b.x);
+    const walk = (id: string, l: BoardLayout) => {
+      for (const k of kidsOf(id)) {
+        if (k.kind !== 'frame') continue;
+        const mine = kidsOf(k.id);
+        const want = mine.length > 1 ? shape(mine) : across(l);
+        if (want !== across(l)) k.layout = want; else delete k.layout;
+        if (want !== 'wrap') delete k.w; // a row or a column is as big as what is in it
+        const now = k.layout ?? across(l);
+        const held = new Set(mine.map((c) => c.id));
+        k.members = [...order(mine, now).map((c) => c.id), ...(k.members ?? []).filter((m) => !held.has(m))];
+        walk(k.id, now);
+      }
+    };
+    walk(ROOT, 'h');
+    const top = order(kidsOf(ROOT), 'h');
+    const topSet = new Set(top.map((c) => c.id));
+    return [...top, ...out.filter((c) => !topSet.has(c.id))];
+  };
+  const plan: Plan = { ...(p.plan ?? { boards: [] }), flow: 1 };
+  plan.boards = (plan.boards ?? []).map((b) => (b?.board?.length ? { ...b, board: fix(b.board) } : b));
+  if (plan.main?.board?.length) plan.main = { ...plan.main, board: fix(plan.main.board) };
+  return { ...p, plan };
+}
+
 // ---- clipboard --------------------------------------------------------------------------------------------
 
 export const CLIP_MIME = 'application/x-phantasma-cards';
@@ -441,7 +635,7 @@ export function unpackCards(pack: CardPack, at: { x: number; y: number }, hs: Ma
 // ---- references -----------------------------------------------------------------------------------------------
 
 /** the card a reference stands for, and the board it is on */
-export function refTarget(p: Pick<Project, 'storyboard' | 'plan'>, ref: BoardItem['ref']): { card: BoardItem; board: string } | undefined {
+export function refTarget(p: Pick<Project, 'plan'>, ref: BoardItem['ref']): { card: BoardItem; board: string } | undefined {
   if (!ref) return undefined;
   const card = boardCards(p, ref.board).find((c) => c.id === ref.id);
   return card && card.kind !== 'ref' ? { card, board: ref.board } : undefined;
@@ -459,7 +653,7 @@ export function refCards(pack: CardPack, at: { x: number; y: number }, board: st
 }
 
 /** each reference's number: its place among all references to the same card (boards in order) */
-export function refNumbers(p: Pick<Project, 'storyboard' | 'plan'>): Map<string, number> {
+export function refNumbers(p: Pick<Project, 'plan'>): Map<string, number> {
   const count = new Map<string, number>();
   const out = new Map<string, number>();
   for (const b of boardsOf(p)) for (const c of b.board) {
@@ -473,8 +667,8 @@ export function refNumbers(p: Pick<Project, 'storyboard' | 'plan'>): Map<string,
 }
 
 /** a card that is nothing but pictures (#tags aside) */
-export const pictureOnly = (b: Pick<BoardItem, 'kind' | 'text' | 'image' | 'stock'>) =>
-  !isBox(b) && !['ref', 'stock', 'media'].includes(b.kind) && !b.stock && cardImages(b).length > 0 && !cardFiles(b).some(isAudioSrc) && segments(b.text ?? '').every((s) => s.t === 'img' || s.t === 'tag' || (s.t === 'text' && !s.v.trim()));
+export const pictureOnly = (b: Pick<BoardItem, 'kind' | 'text' | 'image'>) =>
+  !isBox(b) && !['ref', 'media'].includes(b.kind) && cardImages(b).length > 0 && !cardFiles(b).some(isAudioSrc) && segments(b.text ?? '').every((s) => s.t === 'img' || s.t === 'tag' || (s.t === 'text' && !s.v.trim()));
 
 /** a picture card goes to the clipboard as the picture itself; the cards ride along in the HTML flavour, so pasting here still gives cards */
 export const pictureHtml = (src: string, pack: CardPack) => `<img src="${src}" alt="" data-phantasma-cards="${encodeURIComponent(JSON.stringify(pack))}">`;
@@ -486,7 +680,7 @@ export function packFromHtml(html: string | undefined | null): CardPack | null {
 
 /** the system clipboard's plain-text rendering of cards */
 export const cardsAsText = (items: BoardItem[]) =>
-  items.map((b) => [b.title, b.text, b.image ? `![](${b.image})` : '', b.stock ? `${b.stock.provider} ${b.stock.id}` : ''].filter((x) => x && String(x).trim()).join('\n')).join('\n\n');
+  items.map((b) => [b.title, b.text, b.image ? `![](${b.image})` : ''].filter((x) => x && String(x).trim()).join('\n')).join('\n\n');
 
 // ---- AI-video prompts -------------------------------------------------------------------------------------
 
@@ -562,7 +756,7 @@ export const BLOCK_W = 480, BLOCK_H = 160;
  *  above or left of it is moved in. Sizes are estimates (`hs`, `ws`: measured ones). Works on a draft. */
 export function fitBlock(cards: BoardItem[], id: string, hs: Map<string, number> = new Map(), ws: Map<string, number> = new Map()) {
   const f = cards.find((c) => c.id === id);
-  if (!f || !isBlock(f)) return;
+  if (!f || !isBlock(f) || f.layout !== 'free') return; // a block with auto layout is as big as what is in it
   const kids = cards.filter((c) => c.id !== id && f.members?.includes(c.id));
   if (!kids.length) return;
   for (const k of kids) {
@@ -578,7 +772,7 @@ export function fitBlock(cards: BoardItem[], id: string, hs: Map<string, number>
  *  frame can be (they grow as cards are put in them). A reference that was grouped with cards takes the group's place
  *  and holds what was in it: the one card directly, several still as their group. Returns the same project when there
  *  is nothing to change. */
-export function blocksAsFrames<P extends Pick<Project, 'storyboard' | 'plan'>>(p: P): P {
+export function blocksAsFrames<P extends Pick<Project, 'plan'>>(p: P): P {
   const old = (c: BoardItem | undefined) => !!c && c.kind === 'ref' && c.ref?.board === TIMELINE;
   // a block can't be in a group (groups lay out cards only): one that ended up in one is mended the same way
   const grouped = (board: BoardItem[]) => { const g = new Set(board.flatMap((c) => (c?.kind === 'group' ? c.members ?? [] : []))); return (c: BoardItem | undefined) => !!c && isBlock(c) && g.has(c.id); };
@@ -633,11 +827,11 @@ export function blocksAsFrames<P extends Pick<Project, 'storyboard' | 'plan'>>(p
     return gone.size ? out.filter((c) => !gone.has(c.id)) : out;
   };
   let out = p;
-  const sb = p.storyboard?.board;
-  if (Array.isArray(sb) && needs(sb)) out = { ...out, storyboard: { ...p.storyboard!, board: fix(sb) } };
-  const boards = p.plan?.boards;
+  const main = p.plan?.main?.board;
+  if (Array.isArray(main) && needs(main)) out = { ...out, plan: { ...out.plan!, main: { ...out.plan!.main!, board: fix(main) } } };
+  const boards = out.plan?.boards;
   if (Array.isArray(boards) && boards.some((b) => Array.isArray(b?.board) && needs(b.board))) {
-    out = { ...out, plan: { ...p.plan!, boards: boards.map((b) => (Array.isArray(b?.board) && needs(b.board) ? { ...b, board: fix(b.board) } : b)) } };
+    out = { ...out, plan: { ...out.plan!, boards: boards.map((b) => (Array.isArray(b?.board) && needs(b.board) ? { ...b, board: fix(b.board) } : b)) } };
   }
   return out;
 }
@@ -698,10 +892,10 @@ export const boundaryRange = (secs: Section[], i: number): [number, number] => [
 // ---- layout ------------------------------------------------------------------------------------------------
 
 export const KIND_LABEL: Record<BoardKind, string> = {
-  idea: 'idea', note: 'note', lyric: 'lyric', stock: 'stock', media: 'footage', section: 'section', style: 'style', theme: 'theme',
+  idea: 'idea', note: 'note', lyric: 'lyric', media: 'footage', section: 'section', style: 'style', theme: 'theme',
   reference: 'reference', question: 'question', image: 'image', character: 'character', location: 'location', shot: 'shot', group: 'group', ref: 'reference', frame: 'frame',
 };
-export const KIND_ORDER: BoardKind[] = ['frame', 'group', 'section', 'shot', 'character', 'location', 'style', 'idea', 'theme', 'reference', 'question', 'note', 'lyric', 'image', 'stock', 'media'];
+export const KIND_ORDER: BoardKind[] = ['frame', 'group', 'section', 'shot', 'character', 'location', 'style', 'idea', 'theme', 'reference', 'question', 'note', 'lyric', 'image', 'media'];
 export const reading = (a: BoardItem, b: BoardItem) => a.y - b.y || a.x - b.x;
 const COL_MAX_H = 1100;
 

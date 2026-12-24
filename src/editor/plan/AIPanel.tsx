@@ -78,7 +78,7 @@ export const AIPanel: React.FC = () => {
   const allPics = list.flatMap((m) => m.images ?? []);
   const isBusy = list.some((m) => m.pending);
 
-  useEffect(() => { void loadAI(); fetch('api/story/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => { /* no status */ }); void genInfo().then(setInfo).catch(() => { /* none */ }); }, []);
+  useEffect(() => { void loadAI(); fetch('api/llm/status').then((r) => r.json()).then((j) => setSvc(j.llm)).catch(() => { /* no status */ }); void genInfo().then(setInfo).catch(() => { /* none */ }); }, []);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [list, tab]);
   useEffect(() => {
     const f = (e: Event) => { const d = (e as CustomEvent<{ tab: Tab; text?: string }>).detail; if (d.tab) setTab(d.tab); if (d.text !== undefined) setText(d.text); setTimeout(() => inRef.current?.focus(), 30); };

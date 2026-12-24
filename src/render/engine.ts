@@ -13,6 +13,7 @@ import { bgRefs } from '../gen/bgfade';
 import { configureAssets, preloadImages } from '../gen/assets';
 import { isShaderId, preloadShaders, watchShaders } from '../gen/userShaders';
 import { isRigId, preloadRigs, watchRigs } from '../gen/rig';
+import { isScriptId, preloadScripts, scriptParamKey, watchScripts } from '../gen/scriptGen';
 import { preloadTracks } from '../gen/trackData';
 import { SYSTEM_FONTS } from '../gen/shapes';
 import { loadAnalysis, type AudioData } from '../core/audio';
@@ -111,7 +112,7 @@ export function loadFont(family: string): Promise<void> {
 function fontsOf(p: Project): string[] {
   const s = new Set<string>();
   const scan = (gen: string | undefined, params: Layer['params']) => {
-    if ((gen === 'text' || gen === 'lyrics') && typeof params.font === 'string' && !SYSTEM_FONTS.has(params.font)) s.add(params.font);
+    if ((gen === 'text' || gen === 'lyrics' || gen === 'dialogue') && typeof params.font === 'string' && !SYSTEM_FONTS.has(params.font)) s.add(params.font);
   };
   for (const l of allLayers(p)) {
     scan(l.gen, l.params);
@@ -132,23 +133,24 @@ async function loadGenAssets(project: Project, media: Map<string, MediaItem>): P
   const uses = allLayers(project).flatMap((l) => [{ gen: l.gen, params: l.params as Record<string, unknown> }, ...l.masks.map((m) => ({ gen: m.gen, params: m.params as Record<string, unknown> })),
     ...effectsOf(l).filter((e) => e.enabled).map((e) => ({ gen: e.type as string | undefined, params: e.params as Record<string, unknown> })),
     ...(isShaderTrans(l.trans?.type) ? [{ gen: l.trans!.type as string | undefined, params: (l.trans!.params ?? {}) as Record<string, unknown> }] : [])])
-    .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen === 'bgfade' || isShaderId(u.gen) || isRigId(u.gen));
+    .filter((u) => u.gen === 'image' || u.gen === 'mesh' || u.gen === 'faces' || u.gen === 'bgfade' || isShaderId(u.gen) || isRigId(u.gen) || isScriptId(u.gen));
   const morphs = [project, ...(project.comps ?? [])].flatMap((c) => [...transWindows(c.layers).values()]
     .filter((w) => w.tr.type === 'morph').flatMap((w) => { const s = picturesOf(w.from, w.to, media); return s ? [{ rig: rigIdOf(transParams(w.tr), s[0], s[1]), a: s[0], b: s[1] }] : []; }));
   const tracks = allLayers(project).flatMap((l) => trackEffects(l).map((e) => String(e.params.data ?? ''))).filter(Boolean);
   if (!uses.length && !morphs.length && !tracks.length) return [];
-  const [shaderProblems, rigProblems] = await Promise.all([
-    preloadShaders(uses), preloadRigs(uses), preloadMorphs(morphs).then(() => []),
+  const [shaderProblems, rigProblems, scripts] = await Promise.all([
+    preloadShaders(uses), preloadRigs(uses), preloadScripts(uses), preloadMorphs(morphs).then(() => []),
     preloadImages([...uses.filter((u) => u.gen === 'image' || u.gen === 'mesh').map((u) => String(u.params.src ?? '')).filter((r) => !r.startsWith('layer:')), ...uses.filter((u) => u.gen === 'faces').flatMap((u) => faceRefs(u.params)), ...uses.filter((u) => u.gen === 'bgfade').flatMap((u) => bgRefs(u.params))]),
     preloadTracks(tracks),
   ]);
-  return [...shaderProblems, ...rigProblems];
+  await Promise.all(scripts.fonts.map(loadFont)); // (the fonts a script's own params and header ask for, known once it is loaded)
+  return [...shaderProblems, ...rigProblems, ...scripts.problems];
 }
 
 /** a key for what the scene-level loading depends on (a change starts it again) */
 function assetsKey(p: Project, mixVersion: string | null | undefined): string {
   const uses = allLayers(p).map((l) => [l.gen, l.trans?.type, l.masks.map((m) => m.gen), effectsOf(l).map((e) => e.type), l.gen === 'image' || l.gen === 'mesh' || l.gen === 'faces' || l.gen === 'bgfade' ? l.params : 0,
-    Object.entries(l.params).filter(([k]) => k.startsWith('tex_')), trackEffects(l).map((e) => e.params.data)]);
+    Object.entries(l.params).filter(([k]) => k.startsWith('tex_')), isScriptId(l.gen) ? scriptParamKey(l.params) : 0, trackEffects(l).map((e) => e.params.data)]);
   return JSON.stringify([uses, fontsOf(p), analysisDir(p), songFile(p), mixVersion, (p.comps ?? []).map((c) => c.id)]);
 }
 
@@ -185,7 +187,7 @@ export class Engine {
     const media = prev && prev.scene.media === s.media ? prev.media : new Map(s.media.map((m) => [m.id, m]));
     const asset = s.asset ?? defaultAsset;
     configureAssets(asset, media);
-    if (s.watch) { watchShaders(); watchRigs(); }
+    if (s.watch) { watchShaders(); watchRigs(); watchScripts(); }
     const sub = s.comp ? project.comps?.find((c) => c.id === s.comp) : undefined;
     const off = sub ? auditionOf(project, sub.id) : 0;
     const key = assetsKey(project, s.mixVersion);
@@ -248,9 +250,11 @@ export class Engine {
   private env(d: Derived, frame: number): { env: Env; cam: CamState } {
     const p = d.project;
     const t = frame / p.fps;
+    // a storyboard is script time: no song, tempo grid or lyrics are handed to it
+    const quiet = d.sub?.kind === 'storyboard';
     const env: Env = {
       t, fps: p.fps, W: p.width, H: p.height, media: d.media, project: p, depth: 0,
-      audio: d.audio?.shifted(d.off) ?? null, tempo: d.tempo.shifted(d.off), lyrics: shiftLyrics(p.lyrics, d.off),
+      audio: quiet ? null : d.audio?.shifted(d.off) ?? null, tempo: quiet ? new Tempo(p.tempo, [], p.duration) : d.tempo.shifted(d.off), lyrics: quiet ? undefined : shiftLyrics(p.lyrics, d.off),
       layers: (d.sub ?? p).layers,
     };
     let cam: CamState = CAM_IDENTITY;

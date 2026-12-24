@@ -5,21 +5,23 @@ import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { cloneLayer } from '../core/project';
 import { isRemapped } from '../core/remap';
-import { containerOf } from '../core/timeline';
+import { containerOf, hasInPoint, playRate } from '../core/timeline';
+import type { Track } from '../core/types';
 import { Inspector } from './Inspector';
 import { tagDigit, tagSelectedClips } from './tagActions';
 import { Splitter, startDrag, usePersistedSize } from './Resizer';
 import { PlanScreen } from './plan/PlanScreen';
+// the Script stage brings its own editor (CodeMirror): loaded when the stage is first opened
+const ScriptScreen = React.lazy(() => import('./script/ScriptScreen').then((m) => ({ default: m.ScriptScreen })));
 import { AiLogHost, BusyToast } from './AiLog';
-import { checkNewFootage } from './storyActions';
+import { checkNewFootage } from './mediaActions';
 import { startJobsWatch } from './jobs';
 import { getPlayer, startPreviewCache } from './previewCache';
 import type { Player } from '../render/player';
 import { RenderScreen, closeRender } from './RenderScreen';
 import { FootageMenu } from './FootageMenu';
 import { MediaPanel, type MediaMode } from './MediaPanel';
-import { MediaScreen, openStock } from './MediaScreen';
-import { HoverPeek, PeekOverlay } from './Peek';
+import { MediaScreen } from './MediaScreen';
 import { groupLayers, groupOf, selectedLayerIds, ungroup } from './groups';
 import { clipboardKind, copyClips, hasClips, pasteClips } from './clipClipboard';
 import { copyFromPanel, deletePickedEffects, pastePanelClip, readPanelClip } from './propClipboard';
@@ -34,17 +36,21 @@ import { KeyOverlay } from './KeyOverlay';
 import { TrackOverlay } from './TrackOverlay';
 import { toggleTransform, TransformOverlay } from './TransformOverlay';
 import { EffectMenuHost } from './EffectMenu';
+import { MasterVolume } from './MasterVolume';
 import { Frozen, fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
 import { cur, deleteClips, editCur, exitComp, exitIsolation, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
 import { Timeline, visibleClipIds } from './Timeline';
 import { useZoomPan, ZOOM_MAX } from './useZoomPan';
 import { LyricsScreen } from './lyrics/LyricsScreen';
 import { DawScreen } from './daw/DawScreen';
+import { WaveScreen } from './wave/WaveScreen';
 import { SkillDialogs } from './plan/skills/Dialog';
 import { GenDialogs } from './plan/gen/Dialogs';
+import { GeneratePopup } from './plan/gen/popup';
 import { TooltipHost } from './Tooltip';
 import { HistoryHost } from './history/HistoryPanel';
 import { ShortcutsHost, openShortcuts } from './Shortcuts';
+import { SettingsHost } from './Settings';
 import { TopBar, openStageHistory, setSideOff } from './TopBar';
 import { useZoomTarget } from './viewZoom';
 import { startMixWatch } from './daw/mixdown';
@@ -59,7 +65,6 @@ const Preview: React.FC = () => {
   const W = useStore((s) => s.project.width);
   const H = useStore((s) => s.project.height);
   const problem = useStore((s) => s.previewProblem);
-  const peek = useStore((s) => s.peek);
   const xform = useStore((s) => s.xform && s.mode === 'edit');
   const buffering = useStore((s) => s.buffering);
   const zp = useZoomPan(xform ? 0.2 : 1);
@@ -99,7 +104,6 @@ const Preview: React.FC = () => {
           100%
         </button>
       ) : null}
-      {peek && mode !== 'media' ? <PeekOverlay r={peek} /> : null}
     </div>
   );
 };
@@ -175,6 +179,7 @@ const Transport: React.FC = () => {
         <button className={`xfbtn ${maskOn ? 'on' : ''}`} onClick={() => setMaskEdit(!maskOn)}
           title="show / hide the mask controls on the player: the points and curve handles of the selected path mask (Inspector → Masks)"><L.PenTool /> mask</button>
       ) : null}
+      <MasterVolume />
       <LoopControls t={t} />
       <label className="chk" title="when on, changing an un-animated param creates a keyframe"><input type="checkbox" checked={autoKey} onChange={(e) => store.set({ autoKey: e.target.checked })} /> auto-key</label>
     </div>
@@ -196,8 +201,8 @@ function useShortcuts() {
       const s = store.state;
       if (s.matchPick && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ matchPick: null }); toast('Match shot cancelled'); return; }
       if (s.placing && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ placing: null }); return; } // cancel "place footage"
-      if (e.key === '?' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openShortcuts(); return; }
-      if (s.mode === 'lyrics' || s.mode === 'daw' || s.mode === 'media') return; // the lyrics and DAW stages own their keys
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !(e.target as HTMLElement | null)?.isContentEditable) { e.preventDefault(); openShortcuts(); return; }
+      if (s.mode === 'lyrics' || s.mode === 'script' || s.mode === 'daw' || s.mode === 'wave' || s.mode === 'media') return; // the lyrics, Script, DAW and Wave stages own their keys
       if (s.mode === 'plan') {
         // the Plan stage: its canvas and timeline handle their own keys; only history is global
         const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
@@ -290,7 +295,6 @@ function useShortcuts() {
         return;
       }
       if (k === 'tab' && !ctrl) { e.preventDefault(); if (s.mode === 'render') closeRender(); else store.set({ mode: 'plan' }); return; }
-      if (k === 'f' && e.shiftKey && !ctrl && s.mode === 'edit') { openStock(); return; }
       if (k === 'h' && !ctrl && s.mode === 'edit') { openStageHistory(); return; }
       if (s.mode === 'render') return; // that screen owns the remaining keys (Esc closes it)
       const digit = tagDigit(e);
@@ -341,7 +345,7 @@ function useShortcuts() {
           editCur((d) => {
             if (!free) {
               const i = d.tracks.findIndex((tr) => tr.id === l.track);
-              const nt = { id: `t${Math.random().toString(36).slice(2, 8)}`, name: `${d.tracks[i]?.name ?? 'V'} copy` };
+              const nt: Track = { id: `t${Math.random().toString(36).slice(2, 8)}`, name: `${d.tracks[i]?.name ?? 'V'} copy`, ...(d.tracks[i]?.kind ? { kind: d.tracks[i].kind } : {}) };
               d.tracks.splice(i + 1, 0, nt);
               copy.track = nt.id;
             }
@@ -363,9 +367,9 @@ function useShortcuts() {
           right.start = t;
           delete right.trans; // the new cut starts as a plain cut
           // keep the footage / composition continuous across the cut (a time remap already is: its keys are in place)
-          if ((l.kind === 'video' || l.kind === 'comp') && !isRemapped(l)) {
+          if (hasInPoint(l) && !isRemapped(l)) {
             const off = typeof l.params.offset === 'number' ? l.params.offset : 0;
-            const sp = l.kind === 'video' && typeof l.params.speed === 'number' ? l.params.speed : 1;
+            const sp = playRate(l);
             right.params = { ...right.params, offset: off + (t - l.start) * sp };
           }
           editCur((d) => {
@@ -400,7 +404,6 @@ function useShortcuts() {
         return;
       }
       if (k === 'escape') {
-        if (s.peek) { store.set({ peek: null }); return; }
         if (s.isolate && s.mode === 'edit') { exitIsolation(); return; }
         // first Esc clears the selection, the next one leaves a focused group
         if (s.keySel.length) { store.set({ keySel: [] }); return; }
@@ -413,7 +416,7 @@ function useShortcuts() {
     const onPaste = (e: ClipboardEvent) => {
       if ((window as any).__mvModalKeys || e.defaultPrevented || isTyping(e.target) || (e.target as HTMLElement)?.isContentEditable) return;
       const s = store.state;
-      if (s.mode === 'lyrics' || s.mode === 'daw' || s.mode === 'plan' || document.querySelector('.fe-modal, .hist-host')) return;
+      if (s.mode === 'lyrics' || s.mode === 'script' || s.mode === 'daw' || s.mode === 'wave' || s.mode === 'plan' || document.querySelector('.fe-modal, .hist-host')) return;
       // a picture / video from outside → new footage in a media folder, and (with the timeline showing) a clip at the
       // playhead; from the other screens, "place it on the timeline"
       const files = clipboardMedia(e.clipboardData);
@@ -515,7 +518,7 @@ export const App: React.FC = () => {
   // the Media panel sits left of the player on the edit stage
   /** another stage is open over the editor: its panels stop following the project (store.ts, Frozen) */
   const under = mode !== 'edit';
-  const withMedia = mode !== 'lyrics' && mode !== 'daw' && mode !== 'media';
+  const withMedia = mode !== 'lyrics' && mode !== 'script' && mode !== 'daw' && mode !== 'wave' && mode !== 'media';
   // Columns in plain pixels (the player takes the rest), so a splitter drag maps 1:1 to the pane. Each pane is
   // clamped so the player keeps STAGE_MIN; the stored sizes stay as dragged and come back when there's room.
   const winW = useWindowWidth();
@@ -560,17 +563,20 @@ export const App: React.FC = () => {
       <Frozen.Provider value={under}><PanelTimeline /></Frozen.Provider>
       {mode === 'render' ? <RenderScreen /> : null}
       {mode === 'lyrics' ? <LyricsScreen /> : null}
+      {mode === 'script' ? <React.Suspense fallback={null}><ScriptScreen /></React.Suspense> : null}
       {mode === 'daw' ? <DawScreen /> : null}
+      {mode === 'wave' ? <WaveScreen /> : null}
       {mode === 'plan' ? <PlanScreen /> : null}
       {mode === 'media' ? <MediaScreen setMediaMode={setMediaMode} /> : null}
-      <HoverPeek />
       <EffectMenuHost />
       <TooltipHost />
       <HistoryHost />
       <AiLogHost />
       <ShortcutsHost />
+      <SettingsHost />
       <SkillDialogs />
       <GenDialogs />
+      <GeneratePopup />
       <BusyToast />
       <Toast />
       <FootageMenu />

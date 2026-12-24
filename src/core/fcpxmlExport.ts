@@ -225,7 +225,7 @@ export function exportFcpxml(p: Project, compId: string | null, media: MediaItem
       if (!l.comp) return null;
     } else {
       item = l.media ? byId.get(l.media) : undefined;
-      if (!item || item.remote) { note(item?.remote ? 'stock clip not downloaded' : 'clip whose footage is missing'); return null; }
+      if (!item) { note('clip whose footage is missing'); return null; }
     }
     const still = item?.kind === 'image';
     const offsetS = Math.max(0, num(l.params.offset, 0));
@@ -285,7 +285,7 @@ export function exportFcpxml(p: Project, compId: string | null, media: MediaItem
     const rowsOfTrack = (c.tracks.length ? c.tracks : [null]).map(() => [] as { l: Layer; S: number; E: number }[][]);
     for (const l of order) {
       const k = Math.min(tracks.get(l.track ?? '')?.i ?? 0, rowsOfTrack.length - 1);
-      if (l.kind === 'gen') { note('generator'); continue; }
+      if (l.kind === 'gen') { if (l.gen !== 'block') note('generator'); continue; }
       if (l.kind !== 'video' && l.kind !== 'image' && l.kind !== 'comp') continue;
       const S = frames(l.start), E = frames(l.end);
       if (E <= S) continue;

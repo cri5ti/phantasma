@@ -1,5 +1,6 @@
 // /api/import/* — what the editor's Import panel needs beyond pictures and videos (those go through /api/media/file):
-//   PUT  /api/import/audio?name=<file>&as=song|stem   a song (project root) or a stem (stems/); a free name is picked
+//   PUT  /api/import/audio?name=<file>&as=song|stem|sound   a song (project root), a stem (stems/) or a sound for the
+//                                                     timeline (audio/); a free name is picked
 //   PUT  /api/import/zip?name=<file>                  a zip of stems (and footage): unpacked on arrival — audio into
 //                                                     stems/, pictures and videos into the first media folder
 //   POST /api/import/analyze {path}                   analyse a song (loudness, bands, beats, sections) as a job
@@ -54,8 +55,8 @@ export function importApi(root: string, project: string) {
     if (p === '/api/import/audio' && req.method === 'PUT') {
       const name = cleanName(u.searchParams.get('name'));
       if (!AUDIO.has(path.extname(name).toLowerCase())) { send(res, 400, { error: `not an audio file (${u.searchParams.get('name')}): wav, mp3, flac, m4a, aac or ogg` }); return true; }
-      const as = u.searchParams.get('as') === 'song' ? 'song' : 'stem';
-      const dest = freeName(as === 'song' ? project : stemsDir(), name);
+      const as = u.searchParams.get('as') === 'song' ? 'song' : u.searchParams.get('as') === 'sound' ? 'sound' : 'stem';
+      const dest = freeName(as === 'song' ? project : as === 'sound' ? path.join(project, 'audio') : stemsDir(), name);
       await receive(req, dest);
       send(res, 200, { ok: true, path: rel(dest) });
       return true;

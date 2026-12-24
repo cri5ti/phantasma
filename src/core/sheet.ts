@@ -168,7 +168,7 @@ export function parseSheetText(text: string): ParsedBlock[] {
 export const blockText = (b: SheetBlock) => b.lines.map((l) => l.text).join('\n');
 
 /**
- * Plain lyrics with section headers (no layer descriptors) — the storyboard brief / alignment text. With `at`, lines
+ * Plain lyrics with section headers (no layer descriptors) — the alignment / AI text. With `at`, lines
  * it has a time for start with an SRT-like "mm:ss.cc --> mm:ss.cc" stamp.
  */
 export function sheetToText(s: LyricSheet, at?: (block: string, line: string) => Span | undefined): string {

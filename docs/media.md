@@ -47,13 +47,8 @@ name and overwrite.
 The **Compositions** list shows timelines that are used as media. **+ New** creates an empty one. See
 [Compositions](compositions.md).
 
-## Stock footage
+## Earlier stock downloads
 
-The **Stock** tab searches Pexels and Pixabay and requires `PEXELS_API_KEY` or `PIXABAY_API_KEY`.
-
-- Hovering a result plays it. Clicking selects it for download. **Download** saves clips to `footage/stock/` (or `stock/`
-  in projects that already use that folder), then rescans and builds proxies.
-- Attribution is written to `stock/credits.json` in the project. Stock clips keep the licence of their provider.
-- Right-click a result to send it to a [Plan](plan.md) board.
-- **Shift+F** in Edit opens stock search. **Enter** in the search box searches. **Esc** closes the preview or clears the
-  selection.
+Stock footage search was removed. Clips downloaded with it stay where they are (`footage/stock/`, or `stock/` in older
+projects) and remain ordinary footage in the library. Footage cards on a board can be sent to the Plan with a right-click
+(**Plan board…**).

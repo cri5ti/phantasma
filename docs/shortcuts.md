@@ -7,6 +7,7 @@
 - [Everywhere](#everywhere)
 - [Plan](#plan)
 - [Lyrics](#lyrics)
+- [Script](#script)
 - [DAW](#daw)
 - [Media](#media)
 - [Edit](#edit)
@@ -56,6 +57,21 @@
   - Drag sections onto the board: add them as references
   - Space: play / pause · L: loop the selected section (again: stop) · Home: to the start
 - **Tab**: to Edit
+
+## Script
+
+- **Writing**
+  - /: at the start of a line, insert a scene heading, character, chapter, beat, note, transition, title or lyrics line
+  - ⌘Z / ⇧⌘Z: undo / redo the text
+  - ⌥⇧↑ ↓: move the scene or chapter under the caret
+  - F2: rename the character or place under the caret everywhere
+  - Double-click INT / EXT or the time of day: change it. Double-click a name in the outline, Cast or Places: rename it
+  - ⌘F: find
+  - Pinch, or ⌘ / Ctrl + wheel: zoom the text (the slider in the top bar too)
+- **Notes**
+  - ⌥↵: a new note card for the selected words (or the word at the caret), tied to them
+  - ⌥L: tie the card chosen on the notes board to the selected words
+  - Click tied words: show their card on the board
 
 ## Lyrics
 
@@ -114,7 +130,7 @@
   - Right-click a block: Join the selected blocks of a track into one (keeps the pauses; bakes a new file when they were moved apart), Split here, Delete
   - Drag block edges: trim
   - Drag top corners: fade in / out
-  - Double-click: split there
+  - Double-click: open the block in the Wave editor
   - S: split the selection or range at the playhead or range edges
   - Delete: delete blocks, or cut the range out
   - ⌘C / ⌘X / ⌘V: copy, cut, paste at the playhead (focused track)
@@ -122,6 +138,29 @@
   - ⌘A: select all
 - **Sweep tool**: drag → / ←: insert time / remove the time before the point on every track (**Shift**: one track)
 
+
+## Wave
+
+- **Transport**
+  - Space / Shift+Space: play / pause · play the selection
+  - L: loop the selection on / off
+  - Home or Enter / End: to the start (of the selection) / the end
+  - ← / →: cursor one pixel (one sample when zoomed in that far; **Shift**: 20 px); Alt+← / →: move the selection's end
+- **View**
+  - + / −, ⌘ / Ctrl + wheel: zoom (at the cursor / the pointer), down to single samples
+  - Wheel: scroll · Alt + wheel: waveform height
+  - Shift+Z: fit the whole edit · F: zoom to the selection
+  - Esc: clear the selection, then back to the stage you came from
+- **Tools**: V select, E volume curve, Z snap to zero crossings, R ripple / overwrite edit
+- **Editing**
+  - Drag: select · drag a selection edge: adjust it · Shift-click: extend · double-click: select the piece
+  - ⌘X / ⌘C / ⌘V: cut, copy, paste (at the cursor, or over the selection)
+  - ⌘D: duplicate after itself · Delete: delete (what follows moves up)
+  - ⌘L: silence · ⌘T: crop to the selection · ⌘A: select all
+  - Right-click: every edit (reverse, fades, normalize…)
+- **Volume curve** (E)
+  - Click: add a point · drag a point: move it (Shift: level only, Alt: fine) · Alt + drag a stretch: bend it
+  - Double-click a point: remove it · right-click a point: level, straighten, remove, clear
 ## Media
 
 - Arrows: move the selection (**Shift**: extend)
@@ -131,10 +170,6 @@
 - Ctrl+A: select all
 - Double-click: place on the timeline (compositions: open)
 - Ctrl+V: paste a picture or video as footage
-- **Stock**
-  - Enter in the search box: search
-  - Click: select for download
-  - Esc: close the preview, clear the selection
 
 ## Edit
 
@@ -178,14 +213,17 @@
   - Drag a point / inside a shape: move it / the whole shape
   - Double-click a point: corner ↔ smooth
   - Alt+click or right-click a point: delete the point; Alt+drag a handle: move it alone
-  - Delete: delete the selected shape
+  - Shift (while dragging or placing a point): snap to the horizontal / vertical axis
+  - Drag on the empty player: a box that selects the points in it (the middle button pans a zoomed view)
+  - Cmd/Ctrl+click a point: add it to / take it from the selected points; on a shape: all of its points; Cmd/Ctrl+drag a box adds to the selection
+  - Drag one of several selected points: move them all (Shift snaps to an axis)
+  - Delete: delete the selected points, or the selected shape when none are picked
   - Esc: stop drawing, deselect, leave
 - **View**
   - Ctrl + wheel: zoom (timeline, or the player)
   - Shift + wheel: scroll the timeline
   - Alt + wheel: track height
   - F2: show / hide the Media panel
-  - Shift+F: find stock footage
 - Esc: clear the selection, leave a group or composition, exit isolation
 - Ctrl+S: save
 - Tab: to Plan

@@ -62,7 +62,7 @@ interface WordTag    { id; line: string; from: number; to: number; kind: 'replac
 - `link` makes blocks with the same id **linked repeats** (they share lines; editing one updates all; "unlink" to vary).
 - **Channel** track = one label, spans mean on/off. **Mixed** = each span carries a label set. **Energy** = a 0..1 curve.
   Split-by-label and Merge-tracks convert between channel and mixed.
-- `storyboard.brief.lyrics` is **derived** from the sheet (`sheetToText`) on every edit. `project.lyrics` (word timing)
+- The lyric words live only in the sheet (`sheetToText` gives them as text). `project.lyrics` (word timing)
   stays the timing truth after a song exists; `LyricLine.sheet` back-references sheet lines.
 - Versions are stored outside the project file: `<project>/lyrics/versions/<id>.json` (+ profile), chat in
   `lyrics/chat.json`, AI meaning cache in `_phantasma/lyrics-analysis.json`.
@@ -231,5 +231,5 @@ Target generator and exact tag syntax are open (§11).
 - Which song generator(s) does export target first (tag syntax, limits)?
 - A "trusted" mode where the AI writes directly, or always proposals?
 - Shared label vocabulary (fixed order/colour) across versions, or per version?
-- Downstream reuse: blocks → storyboard sections/cues, labels → shot tags, energy → planner energy per section.
+- Downstream reuse: blocks → Plan sections/cues, labels → shot tags, energy → planner energy per section.
 - Stress-on-beat **before** the song (spread syllables evenly over line beats) is approximate; accurate only after alignment.

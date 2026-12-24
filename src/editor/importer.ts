@@ -16,13 +16,15 @@ import { addTracks, editDaw, hasSession, listFiles, session } from './daw/state'
 import { engine } from './daw/engine';
 import { ensureMix, mixFresh, mixState } from './daw/mixdown';
 import { kickJobs } from './jobs';
+import { addAudioClips } from './clipSoundActions';
 import { asStorable, pasteTarget } from './pasteMedia';
 import { store, type Mode } from './store';
-import { scanFootage } from './storyActions';
+import { scanFootage } from './mediaActions';
 
 export type Kind = 'footage' | 'audio' | 'zip' | 'unsupported';
 /** what an audio file / a zip becomes */
-export type Role = 'song' | 'stem' | 'stems' | 'stems+song';
+/** (`sound`: an audio clip on the timeline, saved in audio/) */
+export type Role = 'song' | 'stem' | 'stems' | 'stems+song' | 'sound';
 export type Phase = 'ask' | 'waiting' | 'uploading' | 'unpacking' | 'analysing' | 'mixing' | 'scanning' | 'done' | 'error';
 
 export interface ImportItem {
@@ -84,13 +86,15 @@ let chain: Promise<unknown> = Promise.resolve();
 const enqueue = <T,>(fn: () => Promise<T>) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
 
 /** take files in: detect each, start what needs no question, ask about the rest, and show the panel */
-export function importFiles(list: File[]) {
+export function importFiles(list: File[], o: { sound?: Spot } = {}) {
   if (!list.length) return;
   const added: ImportItem[] = list.map((f) => {
     const kind = classify(f);
     const id = ++seq;
     files.set(id, f);
     const base = { id, name: f.name || 'pasted file', size: f.size, kind, pct: null, detail: '' };
+    // dropped on an audio track: a sound for the timeline, no question
+    if (kind === 'audio' && o.sound) { spots.set(id, o.sound); return { ...base, phase: 'waiting' as const, role: 'sound' as const, goto: 'edit' as const }; }
     if (kind === 'unsupported') return { ...base, phase: 'error' as const, error: `${ext(f.name) ? `.${ext(f.name)}` : 'this kind of file'} isn't something phantasma can import` };
     if (kind === 'footage') return { ...base, phase: 'waiting' as const, goto: 'media' as const };
     return { ...base, phase: 'ask' as const };
@@ -98,7 +102,12 @@ export function importFiles(list: File[]) {
   set({ items: [...added, ...st.items], open: true });
   const footage = added.filter((i) => i.kind === 'footage');
   if (footage.length) void enqueue(() => runFootage(footage.map((i) => i.id)));
+  for (const i of added) if (i.role === 'sound') void enqueue(() => runAudio(i.id, 'sound'));
 }
+
+/** where a sound dropped on the timeline goes (clock seconds of the open composition; a track to prefer) */
+export interface Spot { at: number; track?: string }
+const spots = new Map<number, Spot>();
 
 /** the answer to "main song?" */
 export function choose(id: number, role: Role) {
@@ -194,8 +203,15 @@ async function runAudio(id: number, role: Role) {
   if (!f) return;
   try {
     patch(id, { phase: 'uploading', pct: 0 });
-    const q = new URLSearchParams({ name: f.name, as: role === 'song' ? 'song' : 'stem' });
+    const q = new URLSearchParams({ name: f.name, as: role === 'song' ? 'song' : role === 'sound' ? 'sound' : 'stem' });
     const { path } = await put(`api/import/audio?${q}`, f, (pct) => patch(id, { pct }));
+    if (role === 'sound') {
+      const spot = spots.get(id) ?? { at: store.time };
+      spots.delete(id);
+      const made = await addAudioClips([path], { at: spot.at, track: spot.track });
+      patch(id, { phase: made.length ? 'done' : 'error', pct: null, result: `an audio clip on the timeline · ${path}`, error: made.length ? undefined : `${path} could not be read as sound`, goto: 'edit' });
+      return;
+    }
     if (role === 'stem') {
       await stemsIn([path]);
       patch(id, { phase: 'done', pct: null, result: `a track in the DAW · ${path}`, goto: 'daw' });
@@ -210,38 +226,47 @@ async function runAudio(id: number, role: Role) {
 /** the analysis job of a song, followed until it ends; then the project takes the song */
 async function analyseSong(id: number, path: string) {
   try {
-    const r = await fetch('api/import/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error ?? 'could not start the analysis');
-    kickJobs();
-    let seen = false;
-    for (let miss = 0; ; ) {
-      await sleep(800);
-      const list: any[] = (await (await fetch('api/jobs')).json().catch(() => ({}))).jobs ?? [];
-      const job = list.find((x) => x.id === j.job);
-      if (!job) { if (seen || ++miss > 6) throw new Error('the analysis job disappeared before it reported'); continue; }
-      seen = true;
-      const pct = job.total ? Math.min(99, Math.round((job.done / job.total) * 100)) : null;
-      patch(id, { pct, detail: job.state === 'queued' ? 'waiting for another job…' : job.detail || 'analysing…' });
-      if (job.state === 'done') break;
-      if (job.state === 'error' || job.state === 'cancelled') throw new Error(job.state === 'cancelled' ? 'the analysis was stopped' : job.error ?? 'the analysis failed');
-    }
+    await analyseFile(path, (pct, detail) => patch(id, { pct, detail }));
     const audio = await attachSong(path);
     const bpm = Math.round(audio.meta.tempo);
     patch(id, { phase: 'done', pct: null, detail: '', result: `main song · ${mmss(audio.duration)}${bpm ? ` · ${bpm} bpm` : ''} · ${path}`, goto: 'edit' });
   } catch (e) { fail(id, e); }
 }
 
-/** the analysed song becomes the project's: its file, length and tempo map; the video plays it (not the DAW mix) */
-async function attachSong(path: string) {
+/** analyse a song file of the project (loudness, bands, beats, sections → _phantasma/) as a server job, followed until it
+ *  ends; `progress` gets its percent (null: unknown) and what it is doing */
+export async function analyseFile(path: string, progress?: (pct: number | null, detail: string) => void) {
+  const r = await fetch('api/import/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error ?? 'could not start the analysis');
+  kickJobs();
+  let seen = false;
+  for (let miss = 0; ; ) {
+    await sleep(800);
+    const list: any[] = (await (await fetch('api/jobs')).json().catch(() => ({}))).jobs ?? [];
+    const job = list.find((x) => x.id === j.job);
+    if (!job) { if (seen || ++miss > 6) throw new Error('the analysis job disappeared before it reported'); continue; }
+    seen = true;
+    progress?.(job.total ? Math.min(99, Math.round((job.done / job.total) * 100)) : null, job.state === 'queued' ? 'waiting for another job…' : job.detail || 'analysing…');
+    if (job.state === 'done') return;
+    if (job.state === 'error' || job.state === 'cancelled') throw new Error(job.state === 'cancelled' ? 'the analysis was stopped' : job.error ?? 'the analysis failed');
+  }
+}
+
+/**
+ * The analysed song becomes the project's: its file, length and tempo map; the video plays it (not the DAW mix).
+ * `keepTempo`: the tempo map stays (an edited version of the same song, as long as it is); `label` names the undo step.
+ */
+export async function attachSong(path: string, o: { keepTempo?: boolean; label?: string; also?: (p: import('immer').Draft<import('../core/types').Project>) => void } = {}) {
   forgetAnalysis(); // the previous song's features are cached under the same names
   const audio = await loadAnalysis((f) => enc(`_phantasma/${f}`));
   store.edit((p) => {
     p.audio = path;
     p.duration = Math.floor(audio.duration * 100) / 100;
-    p.tempo = tempoFromAnalysis(audio.meta);
+    if (!o.keepTempo || !p.tempo.length) p.tempo = tempoFromAnalysis(audio.meta);
     if (p.daw) p.daw.toVideo = false;
-  }, { label: 'Import song' });
+    o.also?.(p);
+  }, { label: o.label ?? 'Import song' });
   store.set({ audio });
   return audio;
 }

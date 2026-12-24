@@ -3,7 +3,7 @@ name: location_sheet
 description: "A prompt that fixes a location: layout, secondary spots, background, light"
 output: prompt
 for: image
-context: [brief]
+context: [lyrics]
 questions: auto
 inputs:
   - id: view
@@ -23,6 +23,6 @@ Cover all of these:
 6. **Light** – time of day, sources, direction, colour, weather, atmosphere (haze, dust, rain).
 7. **Camera** – viewpoint, height, lens, depth of field.
 8. **People** – none, unless the request asks for them.
-9. **Style** – the medium and finish, following the look in the brief.
+9. **Style** – the medium and finish, following the look of the references and the cards.
 
-Ask me when the time of day or the era is open and the brief does not settle it.
+Ask me when the time of day or the era is open and the cards do not settle it.

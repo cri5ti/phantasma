@@ -28,8 +28,8 @@ The editor recompiles a shader on save.
 ## Library contents
 
 - **Generators**: Nebula, Tunnel, Synth Grid, Spectrum Rings.
-- **Effects**: Chromatic aberration, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate, VHS / CRT,
-  Vignette, Wave, Zoom blur.
+- **Effects**: Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate,
+  VHS / CRT, VHS rewind, Vignette, Wave, Zoom blur.
 - **Transitions**: Blur dissolve, Burn, Flash, Glitch cut, Iris, Pixelate, Push, Wipe, Zoom through.
 
 The files in [shaders/](../shaders/) are examples. The templates used by the menus are `src/gen/*-template.frag`.

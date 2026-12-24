@@ -1,0 +1,48 @@
+/* Wave stage. Scoped under .wavescreen, classes prefixed wv- (it borrows the DAW's dw- header, buttons and inspector). */
+.wavescreen {
+  position: fixed; inset: 38px 0 0 0; z-index: 40; background: var(--bg-0); display: flex; flex-direction: column; min-height: 0;
+}
+.wavescreen .grow { flex: 1; }
+.wv-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 1fr) 5px var(--wv-side, 320px); }
+.wavescreen.no-side .wv-body { grid-template-columns: minmax(300px, 1fr); }
+.wv-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.wv-over { flex: none; height: 30px; border-bottom: 1px solid #0b0c10; cursor: pointer; overflow: hidden; }
+.wv-over canvas { display: block; }
+.wv-lanes { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.wv-lanes canvas { position: absolute; left: 0; top: 0; display: block; }
+.wv-wait { position: absolute; left: 12px; top: 44px; display: flex; align-items: center; gap: 6px; color: var(--fg-dim); font-size: 12px; pointer-events: none; }
+.wv-wait svg { width: 14px; height: 14px; }
+.wv-zoom { font-size: 10px; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+.wv-meter { width: 60px; height: 6px; background: #0b0c10; border-radius: 3px; overflow: hidden; display: inline-block; flex: none; }
+.wv-meter i { display: block; height: 100%; width: 0; background: linear-gradient(to right, #3ddc97 0%, #3ddc97 70%, #ffd84d 88%, #ff6b6b 100%); }
+.wv-meter i.clip { background: #ff6b6b; }
+.wv-header .dw-pos { min-width: 92px; }
+.wv-modes { display: inline-flex; gap: 1px; }
+.wv-side .wv-modetag { font-size: 10px; font-weight: 400; margin-left: auto; }
+
+/* inspector */
+.wv-side .wv-name { cursor: text; border-bottom: 1px dashed transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wv-side .wv-name:hover { border-bottom-color: var(--fg-dim); }
+.wv-side h4 svg { width: 14px; height: 14px; flex: none; }
+.wv-status { font-size: 11px; color: var(--fg-dim); border-left: 2px solid var(--line); padding: 2px 0 2px 8px; }
+.wv-status.on { border-left-color: #ffb547; color: var(--fg); }
+.wv-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 11px; }
+.wv-num { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.wv-num input { width: 100%; min-width: 60px; max-width: 120px; font-variant-numeric: tabular-nums; }
+.wv-inl { align-items: center; font-size: 11px; }
+.wv-inl .wv-num input { width: 64px; min-width: 0; }
+.wv-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.wv-tools button, .wv-inl button, .wv-side .dw-row button { display: inline-flex; align-items: center; gap: 5px; }
+.wv-tools button svg, .wv-inl button svg, .wv-side .dw-row button svg { width: 13px; height: 13px; flex: none; }
+.wv-soft { display: inline-flex; align-items: center; gap: 4px; }
+.wv-soft input { width: 64px; }
+.wv-fadeicon { color: #ffb547; }
+.wv-item { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.wv-item .link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.wv-item.on .link { font-weight: 700; }
+.wv-item .dim { font-size: 10px; white-space: nowrap; }
+.wv-empty .wv-emptylist { width: 380px; max-width: 90vw; text-align: left; background: var(--bg-1); border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
+.wv-empty .wv-emptylist section { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.wv-empty .wv-emptylist h4 { margin: 0; font-size: 13px; color: var(--fg); }
+.wv-empty .dw-row button { display: inline-flex; align-items: center; gap: 5px; }
+.wv-empty .dw-row button svg { width: 13px; height: 13px; }

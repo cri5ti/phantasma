@@ -5,6 +5,8 @@ import { feedsVideo, songFile } from '../core/daw';
 import { auditionOf, containerOf } from '../core/timeline';
 import type { MediaItem, Project } from '../core/types';
 import { Engine, RenderError } from './engine';
+import { soundSegs, type SoundSeg } from '../core/clipSound';
+import { loadSound, scheduleSegs } from './clipSound';
 import type { EncodeReq, EncodeRes } from './video/encode.worker';
 
 export type ExportPreset = 'preview' | 'draft' | 'final';
@@ -77,8 +79,33 @@ async function songAudio(p: Project, mixVersion: string | null | undefined): Pro
   return ctx.decodeAudioData(await r.arrayBuffer());
 }
 
+/**
+ * The song (from `songOff` + t) and the clips' sound for [t0, t1) of the composition, mixed offline at 48 kHz: what the
+ * preview plays, as one buffer starting at t0.
+ */
+async function mixRange(p: Project, song: AudioBuffer | null, songOff: number, segs: SoundSeg[], t0: number, t1: number): Promise<AudioBuffer> {
+  const SR = 48000;
+  const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil((t1 - t0) * SR)), SR);
+  if (song) {
+    const n = ctx.createBufferSource();
+    n.buffer = song;
+    n.connect(ctx.destination);
+    n.start(0, Math.max(0, t0 + songOff));
+  }
+  const bufs = new Map<string, AudioBuffer | null>();
+  await Promise.all([...new Map(segs.map((g) => [g.key, g])).values()].map(async (g) => bufs.set(g.key, await loadSound(p, g.src, g.key))));
+  const missing = segs.filter((g) => !bufs.get(g.key)).map((g) => g.src);
+  if (missing.length) throw new RenderError(`clip sound missing: ${[...new Set(missing)].join(', ')}`);
+  scheduleSegs(ctx, ctx.destination, segs, bufs, t0, (t) => t - t0, p.tempo[0]?.bpm || 120);
+  return ctx.startRendering();
+}
+
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-const baseName = (p: Project) => (p.name || 'mv').replace(/[^\w-]+/g, '_');
+/** <project> for the main timeline, <project>-<comp> for a composition on its own */
+const baseName = (p: Project, comp?: string | null) => {
+  const c = comp ? p.comps?.find((x) => x.id === comp)?.name : '';
+  return [p.name || 'mv', c].filter(Boolean).join('-').replace(/[^\w-]+/g, '_');
+};
 
 export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress) => void = () => {}): Promise<ExportProgress> {
   const preset = PRESETS[o.preset ?? 'final'];
@@ -105,7 +132,7 @@ export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress)
       tell();
       await engine.render(f);
       const blob = await (engine.canvas as OffscreenCanvas).convertToBlob({ type: 'image/png' });
-      const file = await openFile(o.name ?? `${baseName(p)}-still-${f}.png`);
+      const file = await openFile(o.name ?? `${baseName(p, o.comp)}-still-${f}.png`);
       fileId = file.id;
       const w = await fetch(`api/export/write?id=${encodeURIComponent(file.id)}&pos=0`, { method: 'PUT', body: blob });
       if (!w.ok) throw new Error(`writing the still failed: HTTP ${w.status}`);
@@ -124,9 +151,16 @@ export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress)
     const width = even(p.width * preset.scale), height = even(p.height * preset.scale);
     const bitrate = Math.round((o.mbps && o.mbps > 0 ? o.mbps * 1e6 : width * height * fps * preset.bpp));
     const codec = o.codec ?? 'avc';
-    const song = await songAudio(p, o.mixVersion).catch((e) => { throw new RenderError(String(e?.message ?? e)); });
+    // a storyboard is script time: it has no song
+    const quiet = !!o.comp && p.comps?.find((c) => c.id === o.comp)?.kind === 'storyboard';
+    const songOnly = quiet ? null : await songAudio(p, o.mixVersion).catch((e) => { throw new RenderError(String(e?.message ?? e)); });
+    // video clips' own sound, mixed with the song over the range (the mix then starts at the range's start)
+    const songOff = o.comp ? auditionOf(p, o.comp) : 0;
+    const segs = soundSegs(p, o.media, o.comp ?? null, a / fps, (b + 1) / fps);
+    const mixed = segs.length ? await mixRange(p, songOnly, songOff, segs, a / fps, (b + 1) / fps) : null;
+    const song = mixed ?? songOnly;
     const suffix = o.preset && o.preset !== 'final' ? `-${o.preset}` : '';
-    const file = await openFile(o.name ?? `${baseName(p)}${suffix}-${stamp()}.mp4`);
+    const file = await openFile(o.name ?? `${baseName(p, o.comp)}${suffix}-${stamp()}.mp4`);
     fileId = file.id;
     prog.summary = `${width}×${height} @ ${fps} · ${preset.name.toLowerCase()} · ${codec === 'hevc' ? 'HEVC' : 'H.264'} ${(bitrate / 1e6).toFixed(1)} Mbit/s${song ? ' · AAC' : ' · no audio'}`;
 
@@ -154,9 +188,8 @@ export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress)
     });
     // the song for the range (a composition on its own plays it from its audition point)
     if (song) {
-      const off = o.comp ? auditionOf(p, o.comp) : 0;
       const sr = song.sampleRate, ch = Math.min(2, song.numberOfChannels);
-      const s0 = Math.round((a / fps + off) * sr), s1 = Math.round(((b + 1) / fps + off) * sr);
+      const s0 = mixed ? 0 : Math.round((a / fps + songOff) * sr), s1 = mixed ? song.length : Math.round(((b + 1) / fps + songOff) * sr);
       for (let s = s0; s < s1; s += sr) {
         const len = Math.min(sr, s1 - s);
         const planes = Array.from({ length: ch }, (_, k) => {

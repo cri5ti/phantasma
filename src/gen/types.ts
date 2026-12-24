@@ -26,12 +26,14 @@ export interface FrameCtx {
   drawLayer?: (id: string, ctx: CanvasRenderingContext2D) => boolean;
 }
 
-export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'file' | 'skeleton' | 'deform';
+export type GenCategory = 'visualizer' | 'shader' | 'shape' | 'text' | 'fill' | 'particles' | 'file' | 'skeleton' | 'deform' | 'script';
 
 export interface GenDef {
   id: string;
   name: string;
   category: GenCategory;
+  /** managed by a stage (the script's storyboard): left out of the Add menus */
+  hidden?: boolean;
   /** the blend mode of a new clip (else the category's usual one) */
   blend?: BlendMode;
   params: ParamDef[];
