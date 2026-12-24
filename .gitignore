@@ -27,3 +27,6 @@ Thumbs.db
 .venv-*/
 
 .models/
+
+# private notes and drafts
+.ideas/

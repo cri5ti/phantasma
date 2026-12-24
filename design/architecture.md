@@ -193,6 +193,9 @@ renders. What the preview shows is what the file gets.
 11. **Verify:** `npm run typecheck` must pass. Pure `src/core` logic can be exercised with `tsx` scripts; UI changes
     should be checked in the browser (`npm start`, then the project) — typecheck does not prove layout.
 12. **Don't commit** unless asked; the working branch is `master`.
+13. **Bump the version before raising a PR.** Set the new number in `package.json` and the two root entries of
+    `package-lock.json` (patch for fixes and docs, minor for features), and add a dated section for it at the top of
+    `CHANGELOG.md` (what was added, changed and removed). The PR then carries its own release notes.
 
 ## 8. Where to start for common tasks
 
@@ -211,6 +214,7 @@ renders. What the preview shows is what the file gets.
 | Preview + frame cache (green bar) | `src/editor/previewCache.ts` (the player, scene + timing from the store, fill window), `src/render/{frameCache,frameHash}.ts` (memory + disk, content keys: bump `RENDER_VERSION` when the renderer draws differently), `server/frameCacheApi.ts` |
 | Clip effects | `src/comp/effects/` (registry + pipeline; add a built-in there), `src/core/effects.ts` (data, tolerant reads), `src/render/frame.ts` (where clips run them), `src/editor/{EffectsPanel,EffectChoices,effectActions}`; keyframe paths `e.<effectId>.<key>` (`dopesheet.ts`) |
 | Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math), `src/render/look.ts` + `gl.ts` LOOK (the compositor's pass), `comp/effects/grade.ts` (the same on the GPU, before a pixel effect) |
+| Script generators (JavaScript, library + project) | `src/gen/scriptGen.ts` (header format, load + hot reload, data files; ids `js:@/…` and `js:generators/…`), template `src/gen/script-template.js`, `src/editor/scriptFiles.tsx` (Add menu), `/api/generators` (`server/projectApi.ts`) + `/_lib/generators/` (`server/app.ts`), docs `docs/script-generators.md` |
 | Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` (`server/projectApi.ts`) + `/_lib/shaders/` (`server/app.ts`); the render page fetches them like the editor |
 | Transitions | `src/core/transitions.ts` (model, windows), `src/comp/transDefs.ts` (names / params), `src/render/frame.ts` `drawStack` + `drawShaderTransition` (both clips drawn on their own, then the shader) |
 | Add dropdowns | `src/editor/PickMenu.tsx` (+ effect, + Generator, transition picker) |

@@ -1,12 +1,14 @@
 # Changelog
 
-Notable changes to phantasma, newest first. Each entry is a pull request on
-[cri5ti/phantasma](https://github.com/cri5ti/phantasma/pulls?q=is%3Apr+is%3Amerged); the feature pages are in
-[docs/](docs/README.md). Entries before #1 are not listed.
+Notable changes to phantasma, newest first. The feature pages are in [docs/](docs/README.md).
 
-## #7 · 2026-12-24 · Script and Wave stages, script generators, outside agents over MCP, audio tracks
+phantasma began as a music video tool. With 0.2.0 it moves toward film tools too: a screenplay and storyboard stage, a
+sample-accurate dialogue and sound editor, audio tracks, and overlays drawn from data. The music-video stages stay.
 
-[Pull request](https://github.com/cri5ti/phantasma/pull/7)
+Versions before 0.2.0 were not tagged at the time: the numbers below were assigned afterwards, in order, from the merge
+dates. Entries before 0.0.1 are not listed. The version lives in `package.json`.
+
+## 0.2.0 · 2026-12-24 · Script and Wave stages, script generators, outside agents over MCP, audio tracks
 
 ### Added
 
@@ -49,19 +51,15 @@ Notable changes to phantasma, newest first. Each entry is a pull request on
 - Stock footage search (Pexels and Pixabay) and the old storyboard. Clips already downloaded stay in the library as ordinary
   footage.
 
-## #6 · 2026-12-20 · Docs: Terrible Liar screenshots and example, PR #5 feature coverage
+## 0.1.1 · 2026-12-20 · Docs: Terrible Liar screenshots and example, feature coverage of 0.1.0
 
-[Pull request](https://github.com/cri5ti/phantasma/pull/6)
-
-- README: Terrible Liar added as the first example video; the Plan, Edit, Render and project-manager bullets cover what #5 added.
+- README: Terrible Liar added as the first example video; the Plan, Edit, Render and project-manager bullets cover what 0.1.0 added.
 - Screenshots of the six stages retaken from the Terrible Liar project, plus new ones for smooth cut, path masks, analyzers, the
   Plan sections board and the Plan AI chat.
 - A soft two-note chime when a render or other background job takes five seconds or more.
 - Media panel: a details mode with footage-use bars.
 
-## #5 · 2026-12-19 · Render engine rewrite, multi-project server, Plan timeline, AI agent, motion tracking, smooth cut
-
-[Pull request](https://github.com/cri5ti/phantasma/pull/5)
+## 0.1.0 · 2026-12-19 · Render engine rewrite, multi-project server, Plan timeline, AI agent, motion tracking, smooth cut
 
 ### Added
 
@@ -84,15 +82,11 @@ Notable changes to phantasma, newest first. Each entry is a pull request on
 
 - Remotion and its dependencies, and the `npm run manage` and `npm run edit` scripts (use `npm start`).
 
-## #4 · 2026-12-06 · README: example videos
-
-[Pull request](https://github.com/cri5ti/phantasma/pull/4)
+## 0.0.4 · 2026-12-06 · README: example videos
 
 - An Examples section in the README with four music videos as linked cards.
 
-## #3 · 2026-12-06 · Plan generation and skills, effects and shader library, FCPXML import, and a user guide
-
-[Pull request](https://github.com/cri5ti/phantasma/pull/3)
+## 0.0.3 · 2026-12-06 · Plan generation and skills, effects and shader library, FCPXML import, and a user guide
 
 ### Added
 
@@ -107,18 +101,14 @@ Notable changes to phantasma, newest first. Each entry is a pull request on
 - FCPXML timeline import as compositions, project tags, tap tempo, transform handles on the player, media probing.
 - A user guide: a short README and one page per feature in `docs/`.
 
-## #2 · 2026-12-03 · Dev
-
-[Pull request](https://github.com/cri5ti/phantasma/pull/2)
+## 0.0.2 · 2026-12-03 · Dev
 
 - Lyrics: export timed lines as SRT subtitles.
 - 3D card transforms, a project camera and layer tint.
 - Mesh deform layers with an on-player editor, and a face and manual mesh editor; faces and skeleton generators.
 - Morphs, DAW work, history, a graph editor and easings, time remap, layer mates.
 
-## #1 · 2026-11-08 · Lyrics stage: sheet editor, lyric measurements, AI chat, library
-
-[Pull request](https://github.com/cri5ti/phantasma/pull/1)
+## 0.0.1 · 2026-11-08 · Lyrics stage: sheet editor, lyric measurements, AI chat, library
 
 - A **Lyrics** stage for writing a song before it exists and lining it up with the produced song afterwards.
 - Sheet editor: blocks on a vertical beat timeline, in-place editing, directions, word tags, arrangement layers, an energy curve,
