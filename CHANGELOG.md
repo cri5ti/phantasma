@@ -1,14 +1,11 @@
 # Changelog
 
-Notable changes to phantasma, newest first. The feature pages are in [docs/](docs/README.md).
-
-phantasma began as a music video tool. With 0.2.0 it moves toward film tools too: a screenplay and storyboard stage, a
-sample-accurate dialogue and sound editor, audio tracks, and overlays drawn from data. The music-video stages stay.
-
-Versions before 0.2.0 were not tagged at the time: the numbers below were assigned afterwards, in order, from the merge
-dates. Entries before 0.0.1 are not listed. The version lives in `package.json`.
+Notable changes to phantasma, newest first. Feature pages: [docs/](docs/README.md).
 
 ## 0.2.0 · 2026-12-24 · Script and Wave stages, script generators, outside agents over MCP, audio tracks
+
+phantasma began as a music video tool. With this release it moves toward film tools too: a screenplay and storyboard stage, a
+sample-accurate dialogue and sound editor, audio tracks, and overlays drawn from data. The music-video stages stay.
 
 ### Added
 
@@ -118,3 +115,8 @@ dates. Entries before 0.0.1 are not listed. The version lives in `package.json`.
 - Library of saved versions with profile compare; song link (seed from the transcript, align, plan against sung, set energy
   from the sound).
 - `design/architecture.md` and `design/lyrics.md`.
+
+---
+
+Versions before 0.2.0 were not tagged at the time: their numbers were assigned afterwards, in order, from the merge dates.
+Entries before 0.0.1 are not listed. The current version is in `package.json`.
