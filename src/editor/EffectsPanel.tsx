@@ -77,11 +77,12 @@ const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boo
       {open ? (
         <div className="mask-b">
           {!def ? <div className="hint">Unknown effect “{fx.type}” — it does nothing here.</div> : null}
-          {def && !worksOn(layer, def) ? <div className="hint err">Needs the clip's pixels: tick Precompose on the composition clip, or it does nothing.</div> : null}
+          {def && !worksOn(layer, def) ? <div className="hint err">{def.kind === 'cadence' ? 'Choose video footage or enable Precompose on a composition clip.' : "Enable Precompose on the composition clip to use its pixels."}</div> : null}
           {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
           {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
           {def?.kind === 'track' ? <TrackControls layer={layer} fx={fx} /> : null}
           {def?.kind === 'motion' && worksOn(layer, def) ? <div className="hint">Blurs the clip's movement — keyframes, its track and the project camera. A clip that holds still shows no blur.</div> : null}
+          {def?.kind === 'cadence' && worksOn(layer, def) ? <div className="hint">Samples the source pictures before the other effects. Use a shorter shutter if moving edges show double images.</div> : null}
           {def?.kind === 'sharpen' ? <div className="hint">Enlarges the clip to the size it is shown at and sharpens it there, at its place in the stack: effects above it work on the footage's own pixels, effects below it (film grain, glow) on the sharpened frame-size picture. Raise Radius for footage that is enlarged a lot.</div> : null}
           {fx.type === 'color' || fx.type === 'tones' ? <LookPick layer={layer} /> : null}
           {defs.map((d, i) => (

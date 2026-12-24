@@ -129,3 +129,10 @@ export class Tempo {
     return out;
   }
 }
+
+/** Bar lines across the song (section starts included). */
+export function barLines(tempo: Tempo, duration: number): number[] {
+  const bars = tempo.beatsBetween(0, duration).filter((b) => b.bar).map((b) => b.t);
+  tempo.sections.forEach((s) => bars.push(s.start));
+  return [...new Set(bars.map((t) => +t.toFixed(3)))].sort((a, b) => a - b);
+}

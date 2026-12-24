@@ -23,6 +23,7 @@ timeline.
 ## Storage
 
 - `history/daw/`: DAW snapshots.
+- `history/script/`: Script versions (also reached from the **Versions** button of the Script stage).
 - `history/timeline/`: Edit snapshots.
 - `lyrics/versions/`: Lyrics versions.
 - `history/plan/`: Plan snapshots.

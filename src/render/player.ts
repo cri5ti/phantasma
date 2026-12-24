@@ -19,6 +19,8 @@ export interface PlayerHost {
   keyOf(f: number): { key: string; persist: boolean } | null;
   /** the song to play and the song second the composition's 0 is at (a comp plays from its audition point) */
   song(): { url: string; offset: number };
+  /** video clips' own sound to play along (song seconds), and how to decode what a stretch plays */
+  sounds?(): { segs: import('../core/clipSound').SoundSeg[]; load: (s: import('../core/clipSound').SoundSeg) => Promise<AudioBuffer | null>; /** the tempo effects on audio tracks sync to */ bpm?: number };
   /** the playhead moved */
   onTime(f: number): void;
   onPlaying(p: boolean): void;
@@ -86,6 +88,9 @@ export class Player {
   constructor(readonly cache: FrameCache | null, readonly host: PlayerHost, engine?: Engine) {
     this.engine = engine ?? new Engine();
   }
+
+  /** the canvas frames are shown on (a stage that borrows the player gives it back with `attach`) */
+  get canvas() { return this.view; }
 
   attach(view: HTMLCanvasElement | null) {
     this.view = view;
@@ -265,6 +270,8 @@ export class Player {
     const s = this.host.song();
     this.offset = s.offset;
     this.song.setSong(s.url);
+    const snd = this.host.sounds?.();
+    if (snd) this.song.setSounds(snd.segs, snd.load, snd.bpm);
     this.shown = -1;
     this.frame = f;
     this.failed.clear();

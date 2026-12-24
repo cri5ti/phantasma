@@ -35,6 +35,14 @@ from PIL import Image
 from scipy import ndimage as ndi
 from scipy import optimize
 
+# python.org builds of Python on macOS ship without a CA bundle, so torch's weight download (urllib) fails with
+# CERTIFICATE_VERIFY_FAILED; point it at certifi's or the system bundle unless the user set one
+if not os.environ.get("SSL_CERT_FILE"):
+    for _ca in ([__import__("certifi").where()] if __import__("importlib.util").util.find_spec("certifi") else []) + ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"]:
+        if os.path.exists(_ca):
+            os.environ["SSL_CERT_FILE"] = _ca
+            break
+
 
 def load_rgb(path, size=None):
     im = Image.open(path).convert("RGB")

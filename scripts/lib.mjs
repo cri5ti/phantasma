@@ -85,7 +85,7 @@ export function slug(s) {
 
 // ---- media folders --------------------------------------------------------------------------------------------
 // Footage comes only from the project's media folders (project.mediaFolders, edited in the Media panel), plus the
-// storyboard's stock download folder. Default: footage/. Older projects without the setting keep the folders their
+// stock/ folder of an older project (downloads of the retired stock search), when it still exists. Default: footage/. Older projects without the setting keep the folders their
 // media.json already used, so nothing disappears. Entries are folders (any depth) or single files, relative to the
 // project folder. Keep in sync with server/mediaFolders.ts.
 
@@ -94,12 +94,12 @@ export const DEFAULT_MEDIA_FOLDERS = ['footage'];
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const cleanRel = (s) => String(s).replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
 
-/** where stock downloads land: stock/ when a project already has it, else footage/stock/ */
-export function stockDir(dir) {
-  return fs.existsSync(path.join(dir, 'stock')) ? 'stock' : 'footage/stock';
+/** the stock/ folder of an older project (downloads of the retired stock search): still media, while it exists; '' otherwise */
+export function legacyStockDir(dir) {
+  return fs.existsSync(path.join(dir, 'stock')) ? 'stock' : '';
 }
 
-/** the configured media folders (or the legacy / default ones) — without the stock folder */
+/** the configured media folders (or the legacy / default ones) — without the legacy stock folder */
 export function mediaFolders(dir) {
   const p = readJson(path.join(dir, PROJECT_FILE));
   if (Array.isArray(p?.mediaFolders)) return p.mediaFolders.map(cleanRel).filter((x) => x && !x.startsWith('..'));
@@ -108,11 +108,11 @@ export function mediaFolders(dir) {
   return legacy.length ? legacy : DEFAULT_MEDIA_FOLDERS;
 }
 
-/** media files (relative paths) in the media folders + the stock folder */
+/** media files (relative paths) in the media folders + a legacy stock folder */
 export function walkMedia(dir) {
   const exts = new Set([...VIDEO_EXT, ...IMAGE_EXT]);
   const out = new Set();
-  for (const entry of [...mediaFolders(dir), stockDir(dir)]) {
+  for (const entry of [...mediaFolders(dir), legacyStockDir(dir)].filter(Boolean)) {
     const abs = path.join(dir, entry);
     if (!fs.existsSync(abs)) continue;
     const files = fs.statSync(abs).isDirectory() ? walk(dir, entry) : [entry];
@@ -121,7 +121,7 @@ export function walkMedia(dir) {
   return [...out].sort();
 }
 
-/** every media id the project refers to (clips in all compositions, storyboard picks, board cards) */
+/** every media id the project refers to (clips in all compositions, board cards) */
 export function usedMediaIds(dir) {
   const p = readJson(path.join(dir, PROJECT_FILE));
   const ids = new Set();

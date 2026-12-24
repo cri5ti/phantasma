@@ -5,7 +5,7 @@ import type { FcpDoc } from '../core/fcpxml';
 import { fcpToComps } from '../core/fcpxmlComp';
 import type { Comp, MediaItem } from '../core/types';
 import { store } from './store';
-import { reloadMedia, scanFootage, task } from './storyActions';
+import { reloadMedia, scanFootage, task } from './mediaActions';
 import { openComp } from './tracks';
 
 export interface TimelineFile { path: string; name: string }
@@ -22,13 +22,13 @@ async function json<T>(r: Response): Promise<T> {
 
 /** the media items of these project files, adding them to the media folders and scanning as needed */
 async function ensureMedia(files: string[]): Promise<Map<string, MediaItem>> {
-  const index = () => new Map(store.state.media.filter((m) => !m.remote).map((m) => [m.src, m]));
+  const index = () => new Map(store.state.media.map((m) => [m.src, m]));
   await reloadMedia();
   let have = index();
   const missing = files.filter((f) => !have.has(f));
   if (!missing.length) return have;
   const info = await json<{ folders: string[]; stock: string }>(await fetch('api/media/folders'));
-  const covered = (f: string) => [...info.folders, info.stock].some((d) => f === d || f.startsWith(`${d}/`));
+  const covered = (f: string) => [...info.folders, info.stock].filter(Boolean).some((d) => f === d || f.startsWith(`${d}/`));
   const add = missing.filter((f) => !covered(f));
   if (add.length) {
     store.edit((p) => { p.mediaFolders = [...new Set([...info.folders, ...add])]; }, { label: 'Add timeline footage' });

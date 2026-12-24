@@ -79,6 +79,24 @@ export function newMediaLayer(item: MediaItem, start: number, end: number): Laye
   };
 }
 
+/** a stretch of a sound file placed as an audio clip (`len`: how long the file is; the clip lasts `end - start`) */
+export function newAudioLayer(name: string, src: string, len: number, start: number, end: number, gain?: number): Layer {
+  return {
+    id: uid(),
+    name,
+    kind: 'audio',
+    enabled: true,
+    start,
+    end,
+    fadeIn: 0,
+    fadeOut: 0,
+    blend: 'normal',
+    params: {},
+    masks: [],
+    sound: { on: true, src, len: +len.toFixed(4), ...(gain ? { gain } : {}) },
+  };
+}
+
 /** a composition placed as a clip (its length by default) */
 export function newCompLayer(comp: Comp, start: number, end = start + comp.duration): Layer {
   return {

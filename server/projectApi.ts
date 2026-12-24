@@ -4,13 +4,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { listShaders } from './shaderLib';
-import { storyApi } from './storyApi';
+import { listGenerators, listShaders } from './shaderLib';
+import { projectRoutes } from './routes';
 import { morphApi } from './morphApi';
+import { scriptApi } from './scriptApi';
 import { importApi } from './importApi';
 import { exportApi } from './exportApi';
 import { generating } from './generateApi';
 import { jobs, jobsApi } from './jobs';
+import { chromaApi } from './chromaApi';
 
 export const AUDIO_EXT = ['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg'];
 export const WORK_DIR = '_phantasma';
@@ -57,10 +59,12 @@ const findAudioDeep = (dir: string): string | undefined => {
 export function projectApi(root: string, project: string) {
   const WORK = path.join(project, WORK_DIR);
   const FILE = path.join(project, PROJECT_FILE);
-  const story = storyApi(root, project);
+  const story = projectRoutes(root, project);
   const morph = morphApi(root, project);
+  const script = scriptApi(project);
   const importer = importApi(root, project);
   const exporter = exportApi(project);
+  const chroma = chromaApi(root, project);
 
   // ---- render: exports run in the page (src/render/export.ts) and stream into out/ (exportApi.ts) ----
 
@@ -103,8 +107,10 @@ export function projectApi(root: string, project: string) {
     if (await jobsApi(project, req, res, u, json, send)) return true;
     if (await story(req, res, u, json, send)) return true;
     if (await morph(req, res, u, json, send)) return true;
+    if (await script(req, res, u, send)) return true;
     if (await importer(req, res, u, json, send)) return true;
     if (await exporter(req, res, u, json, send)) return true;
+    if (await chroma(req, res, u, send)) return true;
     if (url === '/api/info') {
       const audio = fs.readdirSync(project).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
       send(res, 200, { dir: project, name: path.basename(project), audio, hasProject: fs.existsSync(FILE) });
@@ -119,6 +125,13 @@ export function projectApi(root: string, project: string) {
     if (url === '/api/project' && req.method === 'PUT') {
       const body = await readBody(req);
       JSON.parse(body); // validate
+      // the first save of a project made before the storyboard was removed: keep the old file whole, once
+      // (its AI shot list and stock picks have no place in the new shape)
+      const legacyCopy = path.join(WORK, 'mv.project.before-storyboard-removal.json');
+      if (fs.existsSync(FILE) && !fs.existsSync(legacyCopy) && /"storyboard"\s*:/.test(fs.readFileSync(FILE, 'utf8')) && !/"storyboard"\s*:/.test(body)) {
+        fs.mkdirSync(WORK, { recursive: true });
+        fs.copyFileSync(FILE, legacyCopy);
+      }
       if (fs.existsSync(FILE)) {
         // rolling backups, at most one per minute, keep 40
         const bdir = path.join(WORK, 'backups');
@@ -154,6 +167,23 @@ export function projectApi(root: string, project: string) {
       send(res, 200, { file: rel });
       return true;
     }
+    if (url === '/api/generators' && req.method === 'GET') {
+      // script generators (JavaScript): the project's (<project>/generators) and the library's (mvgen/generators)
+      send(res, 200, { files: listGenerators(path.join(project, 'generators')).map((f) => `generators/${f}`), library: listGenerators(path.join(root, 'generators')) });
+      return true;
+    }
+    if (url === '/api/generators' && req.method === 'POST') {
+      const { name } = await json();
+      const base = String(name ?? '').trim().replace(/\.m?js$/i, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '');
+      if (!base) { send(res, 400, { error: 'generator name required' }); return true; }
+      const rel = `generators/${base}.js`;
+      const file = path.join(project, rel);
+      if (fs.existsSync(file)) { send(res, 409, { error: `${rel} already exists` }); return true; }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, fs.readFileSync(path.join(root, 'src', 'gen', 'script-template.js'), 'utf8').replace(/@name \w+/, `@name ${base}`));
+      send(res, 200, { file: rel });
+      return true;
+    }
     if (url === '/api/rigs' && req.method === 'GET') {
       // skeleton layers: rig JSON files in <project>/rigs (any depth)
       const files: string[] = [];
@@ -170,19 +200,22 @@ export function projectApi(root: string, project: string) {
     }
     if (url === '/api/daw/files' && req.method === 'GET') {
       // DAW stage: stems (stems/ or Stems/, any depth) + other audio in the project root
-      const stems: string[] = [];
-      const walk = (d: string, depth: number) => {
+      const walk = (d: string, depth: number, out: string[]) => {
         if (!fs.existsSync(d) || depth > 3) return;
         for (const e of fs.readdirSync(d, { withFileTypes: true })) {
           if (e.name.startsWith('.')) continue;
-          if (e.isDirectory()) walk(path.join(d, e.name), depth + 1);
-          else if (AUDIO_EXT.includes(path.extname(e.name).toLowerCase())) stems.push(path.relative(project, path.join(d, e.name)).split(path.sep).join('/'));
+          if (e.isDirectory()) walk(path.join(d, e.name), depth + 1, out);
+          else if (AUDIO_EXT.includes(path.extname(e.name).toLowerCase())) out.push(path.relative(project, path.join(d, e.name)).split(path.sep).join('/'));
         }
       };
+      const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+      const stems: string[] = [], sounds: string[] = [];
       const dir = ['stems', 'Stems', 'STEMS'].map((d) => path.join(project, d)).find((d) => fs.existsSync(d));
-      if (dir) walk(dir, 0);
+      if (dir) walk(dir, 0, stems);
+      // sounds dropped on the timeline's audio tracks live in audio/
+      walk(path.join(project, 'audio'), 0, sounds);
       const audio = fs.readdirSync(project).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
-      send(res, 200, { stems: stems.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), audio });
+      send(res, 200, { stems: stems.sort(byName), audio, sounds: sounds.sort(byName) });
       return true;
     }
     if (url === '/api/daw/mix' && req.method === 'GET') {
@@ -210,10 +243,45 @@ export function projectApi(root: string, project: string) {
       send(res, 200, { ok: true, bytes: fs.statSync(path.join(d, name)).size });
       return true;
     }
+    if (url === '/api/clipaudio' && req.method === 'POST') {
+      // a video's sound as a WAV (48 kHz stereo) → _phantasma/clipaudio/<name>-<hash>.wav, made once per file version
+      const src = String((await json()).src ?? '').replace(/\\/g, '/');
+      const abs = path.resolve(project, src);
+      if (!src || !abs.startsWith(project + path.sep) || !fs.existsSync(abs)) { send(res, 400, { error: `no such file in the project (${src})` }); return true; }
+      const st = fs.statSync(abs);
+      let h = 0x811c9dc5;
+      for (const ch of `${src}|${st.size}|${st.mtimeMs}`) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193); }
+      const base = path.basename(src, path.extname(src)).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'clip';
+      const d = path.join(WORK, 'clipaudio');
+      const out = path.join(d, `${base}-${(h >>> 0).toString(36)}.wav`);
+      const rel = path.relative(project, out).split(path.sep).join('/');
+      if (fs.existsSync(out)) { send(res, 200, { path: rel }); return true; }
+      fs.mkdirSync(d, { recursive: true });
+      const tmp = `${out}.tmp.wav`;
+      const err = await new Promise<string | null>((ok) => {
+        let e = '';
+        const p = spawn('ffmpeg', ['-y', '-v', 'error', '-i', abs, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', tmp]);
+        p.stderr.on('data', (x) => { e += x; });
+        p.on('error', (x) => ok(String(x.message)));
+        p.on('exit', (c) => ok(c === 0 ? null : e || `ffmpeg exited ${c}`));
+      });
+      if (err) {
+        fs.rmSync(tmp, { force: true });
+        const none = /matches no streams|does not contain any stream|Stream map/i.test(err);
+        send(res, none ? 422 : 500, { error: none ? 'this video has no sound' : err.trim().split('\n').slice(-2).join(' ') });
+        return true;
+      }
+      fs.renameSync(tmp, out);
+      send(res, 200, { path: rel });
+      return true;
+    }
     if (url === '/api/daw/bake' && req.method === 'PUT') {
-      // a baked group of DAW blocks (pauses included) → _phantasma/daw/baked/<name>-<n>.wav, never overwriting
+      // a baked group of DAW blocks (pauses included) or a baked Wave edit → _phantasma/daw/baked/<name>-<n>.wav, never
+      // overwriting; `near` (a project file: the song a Wave edit was made from) puts it in that file's folder instead
       const base = (u.searchParams.get('name') ?? 'joined').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'joined';
-      const d = path.join(WORK, 'daw', 'baked');
+      const near = u.searchParams.get('near');
+      const nearAbs = near ? path.resolve(project, near) : '';
+      const d = nearAbs && nearAbs.startsWith(project + path.sep) ? path.dirname(nearAbs) : path.join(WORK, 'daw', 'baked');
       fs.mkdirSync(d, { recursive: true });
       let n = 1, file = path.join(d, `${base}.wav`);
       while (fs.existsSync(file)) file = path.join(d, `${base}-${++n}.wav`);
@@ -226,7 +294,7 @@ export function projectApi(root: string, project: string) {
         req.on('error', fail);
       });
       fs.renameSync(tmp, file);
-      send(res, 200, { path: `${WORK_DIR}/daw/baked/${path.basename(file)}`, bytes: fs.statSync(file).size });
+      send(res, 200, { path: path.relative(project, file).split(path.sep).join('/'), bytes: fs.statSync(file).size });
       return true;
     }
     if (url === '/api/media') {

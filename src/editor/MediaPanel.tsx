@@ -6,14 +6,13 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { footageUse, useGradient, useSummary, type FootageUse } from '../core/footageUse';
-import { mediaRef } from '../core/storyboard';
 import { Tempo } from '../core/tempo';
 import { allLayers, compUses } from '../core/timeline';
 import type { Comp, MediaItem } from '../core/types';
 import { useDismiss } from './useDismiss';
 import { Splitter, usePersistedSize } from './Resizer';
 import { fmtTime, store, useStore } from './store';
-import { reloadMedia, scanFootage } from './storyActions';
+import { reloadMedia, scanFootage } from './mediaActions';
 import { TileSplit } from './TileSplit';
 import { pasteTarget } from './pasteMedia';
 import { exportTimeline, TIMELINES_CHANGED } from './timelineExport';
@@ -160,8 +159,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   }, [view, project, media, audio]);
 
   const needle = q.trim().toLowerCase();
-  // streamed stock picks aren't footage on disk
-  const onDisk = media.filter((m) => !m.remote);
+  const onDisk = media;
   const usedCount = onDisk.filter((m) => uses.has(m.id)).length;
   const inDir = (m: MediaItem) => dir === null || (recursive ? m.src.startsWith(dir + '/') : m.src.slice(0, m.src.lastIndexOf('/')) === dir);
   const footRaw = onDisk.filter((m) => inDir(m) && (kind === 'all' || m.kind === kind) && (!hideUsed || !uses.has(m.id)) && (!needle || m.id.toLowerCase().includes(needle) || m.src.toLowerCase().includes(needle)));
@@ -253,7 +251,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     e.preventDefault();
   };
 
-  // rewrite the footage id in every clip / stock pick / board card of the project
+  // rewrite the footage id in every clip / board card of the project
   const renameRefs = (from: string, to: string) => store.edit((p) => {
     const visit = (v: any) => {
       if (Array.isArray(v)) v.forEach(visit);
@@ -295,7 +293,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   };
 
   const deleteFolder = async (path: string) => {
-    const inside = media.filter((m) => !m.remote && m.src.startsWith(path + '/'));
+    const inside = media.filter((m) => m.src.startsWith(path + '/'));
     const usedClips = inside.reduce((n, m) => n + (uses.get(m.id) ?? 0), 0);
     if (!confirm(`Permanently delete the folder “${path}” and everything inside it (${inside.length} media file${inside.length === 1 ? '' : 's'})?\n\nThe files are removed from disk — this cannot be undone.${usedClips ? `\n\n${usedClips} clip${usedClips === 1 ? ' is' : 's are'} in the project using ${inside.length === 1 ? 'it' : 'them'}.` : ''}`)) return;
     if (!(await mediaApi('delete-folder', { path }))) return;
@@ -409,7 +407,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
             </div>
           );
         })}
-        {tls.length ? <div className="mp-sec"><span>Timelines <span className="dim">{tls.length}</span></span></div> : null}
+        {tls.length ? <div className="mp-sec" title="timelines from an editing app (DaVinci Resolve, Final Cut) in the project folder: import one to edit it here"><span>FCPXML files <span className="dim">{tls.length}</span></span></div> : null}
         {tls.map((t) => (
           <div key={t.path} className={`mp-comp mp-tl ${tlSel === t.path ? 'sel' : ''}`}
             onClick={() => { setSelSet(new Set()); store.set({ mediaSel: null }); setTlSel(t.path); }}
@@ -722,10 +720,10 @@ const MediaMenu: React.FC<{ x: number; y: number; src: Src; keys: string[]; clos
           <button className="danger" onClick={act(() => { if (!n || confirm(`Delete composition “${comp.name}” and the ${n} clip(s) that use it?`)) deleteComp(comp.id); })}>Delete{n ? ` (+ ${n} clip${n === 1 ? '' : 's'})` : ''}</button>
         </>
       ) : null}
-      {m?.kind === 'image' && !m.remote ? <button onClick={act(() => split(m))} title="cut a sheet / grid of pictures into new pictures (cols × rows), next to it"><L.Grid3x3 /> Split into tiles…</button> : null}
-      {m && !m.remote ? <button onClick={act(() => renameFile(m.id))}><L.Pencil /> Rename… {store.state.mode === 'media' ? <i>F2</i> : null}</button> : null}
-      {m && !m.remote ? <button className="danger" onClick={act(() => del([m.id]))}><L.Trash2 /> Delete file… <i>Del</i></button> : null}
-      {m ? <button onClick={act(() => store.set({ footMenu: { x, y, ref: mediaRef(m) } }))}><L.Lightbulb /> Plan board…</button> : null}
+      {m?.kind === 'image' ? <button onClick={act(() => split(m))} title="cut a sheet / grid of pictures into new pictures (cols × rows), next to it"><L.Grid3x3 /> Split into tiles…</button> : null}
+      {m ? <button onClick={act(() => renameFile(m.id))}><L.Pencil /> Rename… {store.state.mode === 'media' ? <i>F2</i> : null}</button> : null}
+      {m ? <button className="danger" onClick={act(() => del([m.id]))}><L.Trash2 /> Delete file… <i>Del</i></button> : null}
+      {m ? <button onClick={act(() => store.set({ footMenu: { x, y, media: m.id } }))}><L.Lightbulb /> Plan board…</button> : null}
     </div>
   );
 };
@@ -774,7 +772,7 @@ const FoldersBox: React.FC<{ close: () => void }> = ({ close }) => {
           <button disabled={!!busy} title="stop picking footage from here (clips already using it keep their footage)" onClick={() => apply(info.folders.filter((x) => x !== f))}><L.X /></button>
         </div>
       ))}
-      <div className="mp-frow dim"><code>{info.stock}/</code><span>stock downloads · always included</span></div>
+      {info.stock ? <div className="mp-frow dim"><code>{info.stock}/</code><span>stock downloads of an earlier version · still included</span></div> : null}
       <div className="mp-frow">
         <input list="mp-dirs" placeholder="add a folder (relative to the project)…" value={add} onChange={(e) => setAdd(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addOne(add.trim()); }} />
         <datalist id="mp-dirs">{info.dirs.filter((d) => !info.folders.includes(d.dir)).map((d) => <option key={d.dir} value={d.dir}>{d.files} media files</option>)}</datalist>
@@ -793,7 +791,7 @@ const FoldersBox: React.FC<{ close: () => void }> = ({ close }) => {
 
 const PHASES: Record<string, string> = { start: 'starting', probe: 'reading files', thumbs: 'thumbnails', proxies: 'building proxies' };
 
-/** progress of a running media scan (refresh, folder change, stock download) */
+/** progress of a running media scan (refresh, folder change) */
 const ScanBar: React.FC<{ scan: { phase: string; done: number; total: number; file: string } | null }> = ({ scan }) => {
   const frac = scan && scan.total ? Math.min(1, scan.done / scan.total) : null;
   return (

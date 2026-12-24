@@ -7,6 +7,12 @@ import { store, useStore } from '../store';
 import type { Lyrics } from '../../core/types';
 import { engine } from './engine';
 import { carveUnder, dawTempo, deleteSelection, dw, editDaw, joinPlan, joinSelection, session, snap, songLength, splitAt, sweepFrom, useDw, useEngine } from './state';
+import { isWaveSrc, waveIdOf } from '../../core/wave';
+import { bake as bakeWave, discard, edits as waveEdits, openBlock } from '../wave/state';
+
+/** does the block play (some of) the lyrics' stem: itself, through a Wave edit, or a file baked from one */
+const carries = (b: { src: string; origin?: { src: string }[] }, src: string) => b.src === src || !!b.origin?.some((o) => o.src === src)
+  || (isWaveSrc(b.src) && !!waveEdits().find((w) => `wave:${w.id}` === b.src)?.pieces.some((p) => p.src === src));
 import { openMenu } from '../lyrics/menus';
 import { drawWave, onTick } from './wave';
 
@@ -136,7 +142,7 @@ export const Arrange: React.FC = () => {
         for (const b of tr.blocks) {
           if (blockEnd(b) < t0 || b.start > t1) continue;
           drawBlock(g, tr, b, X(b.start), X(blockEnd(b)), y + 2, trackH - 5, sel.has(b.id), pps, w, waveZoom);
-          if (lyr && b.src === lsrc && !b.mute && trackH >= 40) drawWords(g, lyr, b.start, blockEnd(b), X, y + trackH - 16, w);
+          if (lyr && lsrc && !b.mute && trackH >= 40 && carries(b, lsrc)) drawWords(g, lyr, b.start, blockEnd(b), X, y + trackH - 16, w);
         }
         const hv = hover.current;
         if (ts === 'split' && hv && hv.ti === i) {
@@ -330,6 +336,8 @@ export const Arrange: React.FC = () => {
       { head: sel.length > 1 ? `${sel.length} blocks` : 'Block' },
       { label: plan.groups.length > 1 ? `Join ${n} blocks (per track)` : n ? `Join ${n} blocks into one` : 'Join into one block', hint: n ? (bake ? 'keeps the pauses · bakes a new audio file' : 'keeps the pauses') : plan.error, disabled: !n, on: () => void joinSelection(sel) },
       { label: 'Split here', on: () => splitAt([at], new Set([h.block!.id])) },
+      { label: isWaveSrc(h.block.src) ? 'Open its wave edit' : 'Edit in the Wave editor', hint: 'double-click', disabled: !h.block.src, on: () => openBlock(h.block!.id) },
+      ...(isWaveSrc(h.block.src) ? [{ label: 'Bake the wave edit', hint: 'into a WAV', on: () => void bakeWave(waveIdOf(h.block!.src)) }, { label: 'Discard the wave edit', hint: 'back to the original audio', on: () => discard(waveIdOf(h.block!.src)) }] : []),
       '-',
       { label: sel.length > 1 ? `Delete ${sel.length} blocks` : 'Delete', hint: 'Del', on: deleteSelection },
     ]);
@@ -356,7 +364,8 @@ export const Arrange: React.FC = () => {
       }
       if (!u.sel.includes(id) || h.zone !== 'body') dw.set({ sel: [id], range: null });
       else if (u.range) dw.set({ range: null });
-      if (e.detail === 2 && h.zone === 'body') { splitAt([snap(h.t, e.altKey)], new Set([id])); return; }
+      // double-click: the block in the Wave editor (split: S, the split tool, or right-click)
+      if (e.detail === 2 && h.zone === 'body') { openBlock(id); return; }
       if (h.zone === 'body') return dragMove(e, h);
       if (h.zone === 'left' || h.zone === 'right') return dragTrim(e, h);
       return dragFade(e, h);
@@ -640,7 +649,8 @@ function drawBlock(g: CanvasRenderingContext2D, tr: DawTrack, b: DawBlock, xa: n
     g.fillStyle = selected ? '#fff' : '#e8ebf2';
     g.font = '600 10px system-ui, sans-serif';
     g.textBaseline = 'middle';
-    const label = b.gain ? `${tr.name}  ${b.gain > 0 ? '+' : ''}${b.gain.toFixed(1)} dB` : tr.name;
+    const name = isWaveSrc(b.src) ? `✎ ${tr.name}` : tr.name;
+    const label = b.gain ? `${name}  ${b.gain > 0 ? '+' : ''}${b.gain.toFixed(1)} dB` : name;
     g.fillText(label, Math.max(xa, 0) + 5, y + hdr / 2 + 0.5);
   }
   // waveform (only the visible part is computed)

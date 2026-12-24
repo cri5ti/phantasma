@@ -5,14 +5,18 @@
 ## Top bar
 
 - **Import** (**+**, before the stages): see [Import](#import).
-- **Stages**: Plan, Lyrics, DAW, Media, Edit, Render. **Tab** switches between Plan and Edit.
+- **Stages**: Plan, Media, Edit and Render are always there. The small **▾** after them chooses which of Plan (on by default), Lyrics, Script, DAW and Wave also show in the bar (the stage you are in always shows). **Tab** switches between Plan and Edit.
 - **View** (eye icon): proxies, preview resolution, frame cache, zoom for the player and the timeline.
-- **Undo, redo, history**: ⌘Z and ⇧⌘Z (Ctrl on Windows and Linux) step through the action list shown by **H**. See
+- **History** (clock): the action list shown by **H**; ⌘Z and ⇧⌘Z (Ctrl on Windows and Linux) undo and redo from the keyboard. See
   [History](history.md).
-- **AI log**: every request sent to a model, with prompt and response.
-- **Jobs**: background work (generations, analysis, optical flow, media scans). A badge counts finished jobs.
+- **Log**: background work (generations, analysis, optical flow, media scans) with a badge for finished jobs, and the
+  **AI log** link at its foot: every request sent to a model, with prompt and response.
+
+Saving is automatic, so nothing in the bar shows it unless a save fails (**not saved**).
 - **Keyboard shortcuts** for the open page: the keyboard button or **?**. See [Keyboard shortcuts](shortcuts.md).
-- **Properties panel** toggle (**F4**) in Plan, Edit and the DAW.
+- **Settings** (gear): sections on the left. **AI agents · Planner (MCP)** connects outside AI agents to the Plan stage; see
+  [Outside agents](plan.md#outside-agents-mcp).
+- **Properties panel** toggle (**F4**) in Plan, Edit, the DAW and Wave.
 - **Full screen** (far right): puts the whole app in full screen. Click it again or press **Esc** to leave.
 
 Long-running actions report progress in a strip at the bottom of the window.

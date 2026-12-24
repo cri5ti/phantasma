@@ -11,18 +11,27 @@ import { Knob, useWheelCapture } from './Knob';
 import { addFx, dw, editTrack, useDw } from './state';
 import { onTick } from './wave';
 
-const editFx = (t: DawTrack, id: string, fn: (f: DawEffect) => void, merge?: string) =>
-  editTrack(t.id, (d) => { const f = d.fx.find((x) => x.id === id); if (f) fn(f as DawEffect); }, merge);
+/**
+ * Where a rack's effect list lives: the DAW session's track by default; the timeline's audio tracks pass their own
+ * (the rack and the EQ graph are the same). `t` only needs an id, a colour and its effects.
+ */
+export type FxEdit = (fn: (d: { fx: DawEffect[] }) => void, merge?: string) => void;
+type FxHost = Pick<DawTrack, 'id' | 'color' | 'fx'>;
+const dawEdit = (t: FxHost): FxEdit => (fn, merge) => editTrack(t.id, (d) => fn(d as { fx: DawEffect[] }), merge);
 
-export function addFxMenu(t: DawTrack, x: number, y: number) {
+const editFx = (edit: FxEdit, id: string, fn: (f: DawEffect) => void, merge?: string) =>
+  edit((d) => { const f = d.fx.find((x) => x.id === id); if (f) fn(f); }, merge);
+
+export function addFxMenu(t: FxHost, x: number, y: number, add: (type: DawFxType) => void = (k) => addFx(t.id, k)) {
   openMenu(x, y, [
     { head: 'Add effect' },
-    ...(Object.keys(FX_DEFS) as DawFxType[]).map((k) => ({ label: FX_DEFS[k].name, hint: FX_DEFS[k].hint, on: () => addFx(t.id, k) })),
+    ...(Object.keys(FX_DEFS) as DawFxType[]).map((k) => ({ label: FX_DEFS[k].name, hint: FX_DEFS[k].hint, on: () => add(k) })),
   ]);
 }
 
-export const FxRack: React.FC<{ t: DawTrack }> = ({ t }) => {
+export const FxRack: React.FC<{ t: FxHost; /** a rack that isn't the DAW's: how it edits its list, and what its add button does */ host?: { edit: FxEdit; add: (type: DawFxType) => void } }> = ({ t, host }) => {
   const open = useDw((s) => s.fxOpen);
+  const edit = host?.edit ?? dawEdit(t);
   return (
     <div className="dw-fx">
       {t.fx.map((f, i) => {
@@ -31,18 +40,18 @@ export const FxRack: React.FC<{ t: DawTrack }> = ({ t }) => {
         return (
           <div key={f.id} className={`dw-fxcard ${f.on ? '' : 'off'}`}>
             <div className="dw-fxhead" onClick={() => dw.set({ fxOpen: isOpen ? null : f.id })}>
-              <button className={`dw-pow ${f.on ? 'on' : ''}`} title={f.on ? 'bypass' : 'enable'} onClick={(e) => { e.stopPropagation(); editFx(t, f.id, (x) => { x.on = !x.on; }); }}><L.Power /></button>
+              <button className={`dw-pow ${f.on ? 'on' : ''}`} title={f.on ? 'bypass' : 'enable'} onClick={(e) => { e.stopPropagation(); editFx(edit, f.id, (x) => { x.on = !x.on; }); }}><L.Power /></button>
               <span className="dw-fxname" title={def.hint}>{def.name}</span>
               {f.type === 'comp' && f.on ? <GrMeter t={t} f={f} /> : null}
               <span className="grow" />
-              <button className="dw-ib" disabled={i === 0} title="move up" onClick={(e) => { e.stopPropagation(); editTrack(t.id, (d) => { [d.fx[i - 1], d.fx[i]] = [d.fx[i], d.fx[i - 1]]; }); }}><L.ChevronUp /></button>
-              <button className="dw-ib" disabled={i === t.fx.length - 1} title="move down" onClick={(e) => { e.stopPropagation(); editTrack(t.id, (d) => { [d.fx[i + 1], d.fx[i]] = [d.fx[i], d.fx[i + 1]]; }); }}><L.ChevronDown /></button>
-              <button className="dw-ib" title="remove" onClick={(e) => { e.stopPropagation(); editTrack(t.id, (d) => { d.fx = d.fx.filter((x) => x.id !== f.id); }); }}><L.X /></button>
+              <button className="dw-ib" disabled={i === 0} title="move up" onClick={(e) => { e.stopPropagation(); edit((d) => { [d.fx[i - 1], d.fx[i]] = [d.fx[i], d.fx[i - 1]]; }); }}><L.ChevronUp /></button>
+              <button className="dw-ib" disabled={i === t.fx.length - 1} title="move down" onClick={(e) => { e.stopPropagation(); edit((d) => { [d.fx[i + 1], d.fx[i]] = [d.fx[i], d.fx[i + 1]]; }); }}><L.ChevronDown /></button>
+              <button className="dw-ib" title="remove" onClick={(e) => { e.stopPropagation(); edit((d) => { d.fx = d.fx.filter((x) => x.id !== f.id); }); }}><L.X /></button>
               {isOpen ? <L.ChevronDown className="dw-chev" /> : <L.ChevronRight className="dw-chev" />}
             </div>
             {isOpen ? (
               <div className="dw-fxbody">
-                {f.type === 'eq' ? <EqEditor t={t} f={f} /> : null}
+                {f.type === 'eq' ? <EqEditor t={t} f={f} edit={edit} /> : null}
                 <div className="dw-knobs">
                   {def.params.map((p) => {
                     if (f.type === 'delay' && p.key === 'time' && f.params.sync) return null;
@@ -50,7 +59,7 @@ export const FxRack: React.FC<{ t: DawTrack }> = ({ t }) => {
                       return (
                         <label key={p.key} className="dw-choice">
                           <span>{p.label}</span>
-                          <select value={f.params[p.key]} onChange={(e) => editFx(t, f.id, (x) => { x.params[p.key] = Number(e.target.value); })}>
+                          <select value={f.params[p.key]} onChange={(e) => editFx(edit, f.id, (x) => { x.params[p.key] = Number(e.target.value); })}>
                             {p.choices.map((c) => <option key={c.v} value={c.v}>{c.label}</option>)}
                           </select>
                         </label>
@@ -59,7 +68,7 @@ export const FxRack: React.FC<{ t: DawTrack }> = ({ t }) => {
                     return (
                       <Knob key={p.key} label={p.label} value={f.params[p.key] ?? p.def} min={p.min} max={p.max} def={p.def} log={p.log} step={p.step} unit={p.unit} color={t.color}
                         bipolar={p.unit === 'dB' && p.min < 0 && p.max > 0}
-                        onChange={(v) => editFx(t, f.id, (x) => { x.params[p.key] = v; }, `fx-${f.id}-${p.key}`)} />
+                        onChange={(v) => editFx(edit, f.id, (x) => { x.params[p.key] = v; }, `fx-${f.id}-${p.key}`)} />
                     );
                   })}
                 </div>
@@ -68,13 +77,13 @@ export const FxRack: React.FC<{ t: DawTrack }> = ({ t }) => {
           </div>
         );
       })}
-      <button className="dw-addfx" onClick={(e) => addFxMenu(t, e.clientX, e.clientY)}><L.Plus /> Add effect</button>
+      <button className="dw-addfx" onClick={(e) => addFxMenu(t, e.clientX, e.clientY, host?.add)}><L.Plus /> Add effect</button>
     </div>
   );
 };
 
 /** compressor gain reduction, live */
-const GrMeter: React.FC<{ t: DawTrack; f: DawEffect }> = ({ t, f }) => {
+const GrMeter: React.FC<{ t: FxHost; f: DawEffect }> = ({ t, f }) => {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => onTick(() => {
     const r = engine.playing ? engine.fxInst(t.id, f.id)?.reduction?.() ?? 0 : 0;
@@ -90,11 +99,11 @@ const BAND_LABEL: Record<EqBandType, string> = { highpass: 'HP', lowshelf: 'Low'
 const F0 = 20, F1 = 20000, GMAX = 18;
 const hasGain = (b: EqBand) => b.type === 'lowshelf' || b.type === 'highshelf' || b.type === 'peaking';
 
-const EqEditor: React.FC<{ t: DawTrack; f: DawEffect }> = ({ t, f }) => {
+const EqEditor: React.FC<{ t: FxHost; f: DawEffect; edit: FxEdit }> = ({ t, f, edit }) => {
   const sel = useDw((s) => s.band);
   const bands = f.bands ?? [];
   const b = bands[sel] ?? bands[0];
-  const setBand = (i: number, fn: (b: EqBand) => void, merge?: string) => editFx(t, f.id, (x) => { if (x.bands?.[i]) fn(x.bands[i]); }, merge);
+  const setBand = (i: number, fn: (b: EqBand) => void, merge?: string) => editFx(edit, f.id, (x) => { if (x.bands?.[i]) fn(x.bands[i]); }, merge);
   return (
     <div className="dw-eq">
       <EqGraph t={t} f={f} setBand={setBand} />
@@ -124,7 +133,7 @@ const EqEditor: React.FC<{ t: DawTrack; f: DawEffect }> = ({ t, f }) => {
   );
 };
 
-const EqGraph: React.FC<{ t: DawTrack; f: DawEffect; setBand: (i: number, fn: (b: EqBand) => void, merge?: string) => void }> = ({ t, f, setBand }) => {
+const EqGraph: React.FC<{ t: FxHost; f: DawEffect; setBand: (i: number, fn: (b: EqBand) => void, merge?: string) => void }> = ({ t, f, setBand }) => {
   const wrap = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const [w, setW] = useState(300);

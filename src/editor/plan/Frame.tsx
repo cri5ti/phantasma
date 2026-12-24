@@ -1,10 +1,12 @@
-// A frame on the canvas: a dotted rectangle, with an optional label, around cards, groups and other frames. They keep
-// their own places; moving the frame moves them, resizing it moves only its bounds, and what then lies outside is
-// reached with the frame's scrollbars. A frame is selected by a click on its edge (or label); only then is it dragged
-// and resized. Until then the space inside it is like the board's own.
+// A frame on the canvas: a dotted rectangle, with an optional label, around cards, groups and other frames. With auto
+// layout (the usual) it lays them out itself — a row, a column, or rows wrapping in its width — and is as big as they
+// are; cards set absolute sit on top, where their own x / y say. A `free` frame lays nothing out: they keep their own
+// places; moving the frame moves them, resizing it moves only its bounds, and what then lies outside is reached with
+// the frame's scrollbars. A frame is selected by a click on its edge (or label); only then is it dragged and resized.
+// Until then the space inside it is like the board's own.
 import * as L from 'lucide-react';
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { fmt, FRAME_H, FRAME_W } from '../../core/plan';
+import { fmt, FRAME_H, FRAME_W, type Flow } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { Handles, type Edge } from './Card';
 import { scrolls } from './frames';
@@ -24,6 +26,8 @@ export interface BlockInfo {
   onJump?: () => void;
 }
 const SIDES = ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'];
+/** a frame with auto layout is as tall as what it holds: only its width is set by hand */
+const FLOW_SIDES = ['w', 'e'];
 /** the strips along the edges that select a frame (a selected one has resize handles there) */
 const EDGES = ['n', 's', 'w', 'e'];
 
@@ -47,7 +51,13 @@ export const FrameView: React.FC<{
   onLayout: () => void;
   /** it is a block (its label is the section's; renaming it renames the section) */
   block?: BlockInfo;
-}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block }) => {
+  /** its auto layout (unset: free — what is in it keeps its own place) */
+  flow?: Flow;
+  /** what the auto layout places, in order (`children` are then what is absolutely positioned) */
+  flowKids?: React.ReactNode;
+  /** placed by the auto layout of the board or frame it is in (not by its own x / y) */
+  placed?: boolean;
+}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block, flow, flowKids, placed }) => {
   const w = b.w ?? FRAME_W, h = b.h ?? FRAME_H;
   const view = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -57,7 +67,7 @@ export const FrameView: React.FC<{
 
   useLayoutEffect(() => {
     const p = pane.current;
-    if (!p) return;
+    if (!p || flow) { if (flow) setLay((o) => (o ? null : o)); return; } // laid out: as big as its content, nothing to scroll
     const run = () => {
       let x0 = 0, y0 = 0, x1 = w, y1 = h;
       for (const k of [...p.children] as HTMLElement[]) {
@@ -96,12 +106,13 @@ export const FrameView: React.FC<{
 
   /** the event is the frame's own: not a card's or a nested frame's */
   const own = (e: React.SyntheticEvent) => { const t = e.target as HTMLElement; return t === e.currentTarget || t === view.current || t === pane.current || t.parentElement === view.current; };
-  const onScrollbar = (e: React.MouseEvent) => { const el = view.current!; return e.target === el && (e.nativeEvent.offsetX >= el.clientWidth || e.nativeEvent.offsetY >= el.clientHeight); };
+  const onScrollbar = (e: React.MouseEvent) => { const el = view.current; return !!el && e.target === el && (e.nativeEvent.offsetX >= el.clientWidth || e.nativeEvent.offsetY >= el.clientHeight); };
+  const size: React.CSSProperties = flow ? { width: flow === 'wrap' ? w : b.w } : { width: w, height: h };
   return (
     <div
       data-id={b.id}
-      className={`bframe ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
-      style={{ left: b.x, top: b.y, width: w, height: h, '--blk': block?.color } as React.CSSProperties}
+      className={`bframe ${flow ? `bflow l-${flow} ${b.w ? 'fixed' : 'hug'}` : ''} ${placed ? 'placed' : ''} ${b.title || block ? 'labelled' : ''} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
+      style={{ left: placed ? undefined : b.x, top: placed ? undefined : b.y, ...size, '--blk': block?.color } as React.CSSProperties}
       onMouseDown={(e) => { if (!own(e)) return; if (onScrollbar(e)) { e.stopPropagation(); return; } onDown(e); }}
       onContextMenu={(e) => { const t = e.target as HTMLElement; if (own(e)) onContext(e, false); else if (t.parentElement === e.currentTarget && t.classList.contains('bc-resize')) onContext(e, true); }}
       onDoubleClick={(e) => { if (!own(e)) return; e.stopPropagation(); if (!onScrollbar(e)) onAddAt(e); }}
@@ -128,12 +139,18 @@ export const FrameView: React.FC<{
       ) : b.title ? (
         <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{b.title}</div>
       ) : null}
-      <div className={`bf-view ${spills ? 'scroll' : ''}`} ref={view}
-        onScroll={(e) => { if (!spills || e.target !== view.current) return; const el = view.current!; scrolls.set(b.id, { x: el.scrollLeft - nx, y: el.scrollTop - ny }); onLayout(); }}>
-        <div className="bf-pane" ref={pane} style={{ left: nx - b.x, top: ny - b.y }}>{children}</div>
-        {spills ? <div className="bf-size" style={{ width: sw || 1, height: sh || 1 }} /> : null}
-      </div>
-      {selected ? <Handles sides={SIDES} title="drag any edge to resize the frame" onResize={onResize} /> : EDGES.map((s) => (
+      {flow ? <>
+        {flowKids}
+        {!React.Children.count(flowKids) ? <div className="bf-empty dim">{over ? '' : 'drop cards here'}</div> : null}
+        <div className="bf-pane" ref={pane} style={{ left: -b.x, top: -b.y }}>{children}</div>
+      </> : (
+        <div className={`bf-view ${spills ? 'scroll' : ''}`} ref={view}
+          onScroll={(e) => { if (!spills || e.target !== view.current) return; const el = view.current!; scrolls.set(b.id, { x: el.scrollLeft - nx, y: el.scrollTop - ny }); onLayout(); }}>
+          <div className="bf-pane" ref={pane} style={{ left: nx - b.x, top: ny - b.y }}>{children}</div>
+          {spills ? <div className="bf-size" style={{ width: sw || 1, height: sh || 1 }} /> : null}
+        </div>
+      )}
+      {selected ? <Handles sides={flow ? FLOW_SIDES : SIDES} title={flow ? 'drag the side to change the width: what is in it follows (its height is that of what it holds)' : 'drag any edge to resize the frame'} onResize={onResize} /> : EDGES.map((s) => (
         <div key={s} className={`bf-edge ${s}`} title="click to select the frame" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => e.stopPropagation()} />
       ))}
     </div>

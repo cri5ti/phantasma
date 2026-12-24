@@ -7,7 +7,7 @@ import { shiftKeys } from '../core/params';
 import { newCompLayer, newMediaLayer, uid } from '../core/project';
 import { isRemapped, sourceTime } from '../core/remap';
 import {
-  canNest, compactTracks, compOffset, compUses, containerOf, newComp, newTrack, rippleDeleteShift, rippleSet, trackFree, type Container,
+  canNest, compactTracks, compOffset, compPath, compTree, compUses, containerOf, insertIndex, isAudioClip, isAudioTrack, newComp, newTrack, rippleDeleteShift, rippleSet, trackFree, type Container,
 } from '../core/timeline';
 import type { Comp, Layer, MediaItem, ParamMap, Project, Track } from '../core/types';
 import { store } from './store';
@@ -64,18 +64,22 @@ export function placeClips(ls: Layer[], at: { track?: string; newTrackAt?: numbe
   const a = Math.min(...ls.map((l) => l.start)), b = Math.max(...ls.map((l) => l.end));
   store.edit((p) => {
     const c = containerOf(p, comp) as Draft<Container>;
+    // audio clips go on audio tracks, everything else on video tracks
+    const audio = ls.every(isAudioClip);
+    const kind = audio ? 'audio' : undefined;
+    const mine = c.tracks.filter((t) => isAudioTrack(t) === audio);
     let id: string;
-    if (at.newTrackAt !== undefined || !c.tracks.length) {
-      const t = newTrack(c);
-      c.tracks.splice(Math.max(0, Math.min(c.tracks.length, at.newTrackAt ?? c.tracks.length)), 0, t);
+    if (at.newTrackAt !== undefined || !mine.length) {
+      const t = newTrack(c, undefined, kind);
+      c.tracks.splice(insertIndex(c, kind, at.newTrackAt ?? (audio ? 0 : c.tracks.length)), 0, t);
       id = t.id;
-    } else if (at.track && c.tracks.some((t) => t.id === at.track)) {
+    } else if (at.track && mine.some((t) => t.id === at.track)) {
       id = at.track;
     } else {
-      const base = pref && c.tracks.some((t) => t.id === pref) ? pref : c.tracks[c.tracks.length - 1].id;
+      const base = pref && mine.some((t) => t.id === pref) ? pref : mine[mine.length - 1].id;
       if (trackFree(c as Container, base, a, b)) id = base;
       else {
-        const t = newTrack(c);
+        const t = newTrack(c, undefined, kind);
         c.tracks.splice(c.tracks.findIndex((x) => x.id === base) + 1, 0, t);
         id = t.id;
       }
@@ -120,12 +124,12 @@ export function deleteClips(ids: string[], ripple = store.state.editMode === 'ri
 
 // ---- tracks -------------------------------------------------------------------------------------------------
 
-export function addTrack(index: number, name?: string): string {
+export function addTrack(index: number, name?: string, kind?: 'audio'): string {
   let id = '';
   editCur((c) => {
-    const t = newTrack(c, name);
+    const t = newTrack(c, name, kind);
     id = t.id;
-    c.tracks.splice(Math.max(0, Math.min(c.tracks.length, index)), 0, t);
+    c.tracks.splice(insertIndex(c, kind, index), 0, t);
   });
   return id;
 }
@@ -136,7 +140,7 @@ export function deleteTrack(id: string) {
     const gone = new Set(c.layers.filter((l) => l.track === id).map((l) => l.id));
     c.layers = c.layers.filter((l) => !gone.has(l.id));
     c.tracks = c.tracks.filter((t) => t.id !== id);
-    if (!c.tracks.length) c.tracks.push(newTrack(c));
+    if (!c.tracks.some((t) => !isAudioTrack(t))) c.tracks.push(newTrack(c));
     c.groups?.forEach((g) => { g.layerIds = g.layerIds.filter((x) => !gone.has(x)); });
     if (c.groups) c.groups = c.groups.filter((g) => g.layerIds.length);
   });
@@ -150,7 +154,7 @@ export function moveTrack(id: string, to: number) {
     const from = c.tracks.findIndex((t) => t.id === id);
     if (from < 0) return;
     const [t] = c.tracks.splice(from, 1);
-    c.tracks.splice(Math.max(0, Math.min(c.tracks.length, to)), 0, t);
+    c.tracks.splice(insertIndex(c, t.kind, to), 0, t);
   });
 }
 
@@ -276,20 +280,49 @@ export function renameComp(id: string, name: string) {
   }, `comp-name-${id}`);
 }
 
-export function duplicateComp(id: string): string | null {
+/**
+ * Duplicate a timeline into a new composition of its own: a composition (id) or the main timeline (null; its length is the
+ * project's). Every clip, track, group and mask gets a fresh id; compositions the clips place stay shared, not copied.
+ * Returns the new composition's id.
+ */
+export function duplicateComp(id: string | null): string | null {
   const p = store.state.project;
-  const c = p.comps?.find((x) => x.id === id);
-  if (!c) return null;
-  const copy: Comp = JSON.parse(JSON.stringify(c));
-  copy.id = uid('c');
-  copy.name = `${c.name} copy`;
-  delete copy.audition;
+  const from: Container | undefined = id ? p.comps?.find((x) => x.id === id) : p;
+  if (!from) return null;
+  const copy: Comp = {
+    ...JSON.parse(JSON.stringify({ tracks: from.tracks, layers: from.layers, groups: from.groups, background: id ? (from as Comp).background : p.background, resample: from.resample })),
+    id: uid('c'),
+    name: '',
+    duration: id ? (from as Comp).duration : p.duration,
+  };
+  if (id) copy.color = (from as Comp).color;
+  // a storyboard follows its script: its copy is an ordinary timeline (kind and links to the script dropped)
+  const names = new Set(p.comps?.map((x) => x.name));
+  const base = id ? (from as Comp).name : 'Main';
+  copy.name = `${base} copy`;
+  for (let n = 2; names.has(copy.name); n++) copy.name = `${base} copy ${n}`;
+  if (!copy.groups?.length) delete copy.groups;
+  const tracks = new Map(copy.tracks.map((t) => [t.id, uid('t')]));
+  copy.tracks.forEach((t) => { t.id = tracks.get(t.id)!; });
   const ids = new Map(copy.layers.map((l) => [l.id, uid()]));
-  copy.layers.forEach((l) => { l.id = ids.get(l.id)!; l.masks.forEach((m) => (m.id = uid('m'))); });
+  copy.layers.forEach((l) => {
+    l.id = ids.get(l.id)!;
+    if (l.track) l.track = tracks.get(l.track) ?? l.track;
+    l.masks?.forEach((m) => (m.id = uid('m')));
+    if (l.sound?.split) l.sound.split = ids.get(l.sound.split) ?? l.sound.split;
+    if (id && (from as Comp).kind === 'storyboard') { delete l.script; delete l.anchor; }
+  });
   copy.groups?.forEach((g) => { g.id = uid('g'); g.layerIds = g.layerIds.map((x) => ids.get(x) ?? x); });
-  store.edit((d) => { (d.comps ??= []).push(copy as Draft<Comp>); });
+  store.edit((d) => { (d.comps ??= []).push(copy as Draft<Comp>); }, { label: `Duplicate ${id ? 'a timeline' : 'the main timeline'}` });
   store.set({ mediaSel: `comp:${copy.id}` });
   return copy.id;
+}
+
+/** duplicate a timeline and open the copy */
+export function duplicateTimeline(id: string | null): string | null {
+  const n = duplicateComp(id);
+  if (n) showComp(n);
+  return n;
 }
 
 /** delete a composition and every clip that places it */
@@ -331,11 +364,52 @@ export function openComp(id: string, from?: Layer) {
 export function exitComp(i = store.state.compTrail.length - 1) {
   const s = store.state;
   const back = s.compTrail[i];
-  if (!back) return;
+  // a timeline of its own has no way back: "to the start" then means the main timeline
+  if (!back) { if (i === 0 && s.comp) showComp(null); return; }
+  compNav.restoring = true;
   store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
   store.setTime(back.t);
   setTimeout(() => store.seek(back.t), 0);
 }
+
+/** set by exitComp: the next comp change restores a view instead of fitting the new one (Timeline.tsx) */
+export const compNav = { restoring: false };
+
+/**
+ * Switch the timeline + player to any composition (null = main), e.g. from the timeline switcher. The breadcrumb
+ * trail becomes its place in the hierarchy (core/timeline.ts compTree); one already on the trail is backed out to.
+ */
+export function showComp(id: string | null) {
+  const s = store.state;
+  const p = s.project;
+  if (id === s.comp || (id && !p.comps?.some((c) => c.id === id))) return;
+  const onTrail = s.compTrail.findIndex((x) => x.comp === id);
+  if (onTrail >= 0) { exitComp(onTrail); return; }
+  // a comp placed in the open one: enter it through the clip under the playhead (lands on the frame it shows)
+  const here = id ? cur(p).layers.find((l) => l.kind === 'comp' && l.comp === id && during(store.time, l.start, l.end)) : undefined;
+  if (here) { openComp(id!, here); return; }
+  const path = compPath(compTree(p), id) ?? [id];
+  const trail = path.slice(0, -1).map((c) => s.compTrail.find((x) => x.comp === c) ?? (c === s.comp ? { comp: c, t: store.time, zoom: s.zoom, scroll: s.scroll } : { comp: c, t: 0, zoom: s.zoom, scroll: 0 }));
+  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, isolate: null, ...(id ? { mediaSel: `comp:${id}` } : {}) });
+  store.setTime(0);
+  setTimeout(() => store.seek(0), 0);
+}
+
+/** a new timeline of its own (as long as the A/B range, else the song), opened; returns its id */
+export function newTimeline(name?: string): string {
+  const s = store.state;
+  const d = s.inPoint !== null && s.outPoint !== null && s.outPoint > s.inPoint ? s.outPoint - s.inPoint : s.project.duration;
+  const id = createComp(name ?? nextTimelineName(s.project), Math.max(0.1, d));
+  showComp(id);
+  return id;
+}
+
+const nextTimelineName = (p: Project) => {
+  const names = new Set(p.comps?.map((c) => c.name));
+  let n = 2;
+  while (names.has(`Timeline ${n}`)) n++;
+  return `Timeline ${n}`;
+};
 
 /**
  * Nest the selected clips into a new composition (precompose): they move into it (times relative to the earliest,

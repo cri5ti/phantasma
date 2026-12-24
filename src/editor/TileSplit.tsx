@@ -7,7 +7,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MediaItem } from '../core/types';
 import { lsGet, lsSet } from './feViews';
-import { scanFootage } from './storyActions';
+import { scanFootage } from './mediaActions';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 interface Opts { cols: number; rows: number; inset: number; key: boolean; tagW: number; tagH: number }
@@ -131,11 +131,10 @@ export const TileSplit: React.FC<{ m: MediaItem; onClose: () => void }> = ({ m, 
           <span className="dim">→ {out}/{name}-01.png … ({n} pictures, {tw}×{th})</span>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-          <button className="on" disabled={busy || !okName || m.remote || tw < 4 || th < 4} onClick={() => void run()}>
+          <button className="on" disabled={busy || !okName || tw < 4 || th < 4} onClick={() => void run()}>
             {busy ? <><L.Loader className="spin" /> splitting…</> : <><L.Grid3x3 /> split</>}
           </button>
           {!okName ? <span className="warn">the name can have letters, digits, - and _</span> : null}
-          {m.remote ? <span className="warn">download the picture first (it's streamed from the stock site)</span> : null}
           {msg ? <span>{msg}</span> : null}
         </div>
       </div>

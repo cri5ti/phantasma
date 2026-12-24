@@ -11,11 +11,15 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
 
 ## Settings
 
+- **Timeline**: the main timeline, or any composition on its own (sub-compositions are listed under the timelines that
+  place them). A composition renders at its own length, with the song from its **Audition at** point, and its name is added
+  to the file name.
 - **Quality**
   - **Preview**: half-size output, quarter-resolution generators, proxies. For checking timing and look.
   - **Draft**: full-size output, half-resolution generators, proxies.
   - **Final**: full quality: original footage, full-resolution generators and masks.
-- **Range**: the whole song, the **A → B** range set in [Edit](edit.md#a--b-range), a custom time range, or from the playhead.
+- **Range**: the whole timeline, the **A → B** range set in [Edit](edit.md#a--b-range), a custom time range, or from the
+  playhead. A → B and the playhead belong to the timeline open in Edit, so they apply only when that is the one picked.
 - **Codec**: H.264 (plays everywhere) or HEVC (smaller files at the same quality). The song is added as AAC.
 - **Bitrate**: video bitrate in Mbit/s. Blank uses the preset's value for the output size. Higher values give better quality
   and larger files.
@@ -43,7 +47,7 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
 
 ## Editing app
 
-**Export timeline for DaVinci Resolve** writes the main timeline as FCPXML to `timelines/<project>.fcpxml`, for
+**Export timeline for DaVinci Resolve** writes the timeline picked above as FCPXML to `timelines/<name>.fcpxml`, for
 Resolve (File ▸ Import ▸ Timeline) or Final Cut. What it keeps and drops is listed under
 [FCPXML export](compositions.md#fcpxml-export).
 

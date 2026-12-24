@@ -11,7 +11,7 @@ The project manager is its front page, <http://localhost:5170>.
 ## Project list
 
 - One row per project. A column of icons marks which features the project has: lyrics, song, word-timed lyrics,
-  storyboard, timeline clips, rendered video. Missing features are dimmed.
+  Plan board, timeline clips, rendered video. Missing features are dimmed.
 - The sidebar contains:
   - quick views: lyrics only, song without video, in the editor, rendered, untagged;
   - has/lacks filters per feature (one click requires the feature, a second click excludes it);

@@ -4,6 +4,8 @@ import { useSyncExternalStore } from 'react';
 import type { GatewayId, GenJob, GenWhat, RefRole } from '../../../core/gen';
 import { store } from '../../store';
 import { pl } from '../state';
+import { ticketCancel } from './outcome';
+import type { PlaceWish } from './wish';
 
 export interface GenSettings {
   what: GenWhat;
@@ -32,6 +34,16 @@ export interface GenDraft {
   v: number;
   /** what each reference was set to be used as, by path */
   roles: Record<string, RefRole>;
+  /** an outside agent prepared this request: shown in the bar until it is edited or sent */
+  proposal?: string;
+  /** where the agent asked for the waiting cards (wish.ts); until it is sent or the note is dismissed */
+  wish?: PlaceWish;
+  /** the agent's request this bar holds (outcome.ts): sent with the next Generate, or cancelled when the bar is closed */
+  ticket?: string;
+  /** the proposal names its own length: the bar does not fit it to the block */
+  fixedLength?: boolean;
+  /** open the preview as soon as the request is checked (set with a proposal) */
+  look?: boolean;
 }
 
 const KEY = 'mv.gen';
@@ -87,7 +99,8 @@ export const gen = {
       what, gateway: { ...st.s.gateway, [what]: gateway }, model: { ...st.s.model, [`${gateway}:${what}`]: model }, params: { ...st.s.params, [`${gateway}:${what}:${model}`]: params },
       ...(job.spec.task ? { textMode: job.spec.task.mode, types: job.spec.task.types, perType: job.spec.task.perType } : {}),
     });
-    gen.draft({ roles: Object.fromEntries(refs.map((r) => [r.src, r.role])) });
+    ticketCancel(st.d.ticket, 'the person loaded another request into the bar');
+    gen.draft({ roles: Object.fromEntries(refs.map((r) => [r.src, r.role])), wish: undefined, ticket: undefined });
     gen.write(template);
     // the same cards selected again, so `@card` means what it meant
     const from = job.spec.from;

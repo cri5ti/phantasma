@@ -8,13 +8,15 @@
 //                            (headless renders: scripts/render.mjs)
 //   /p/<name>/api/…          that project's endpoints (server/projectApi.ts), run in its scope (server/context.ts)
 //   /p/<name>/<file>         the project's files (footage, audio, _phantasma/…), from disk, with ranges
-//   /p/<name>/_lib/shaders/… the library shaders (mvgen/shaders)
+//   /p/<name>/_lib/shaders/… the library shaders (mvgen/shaders), /_lib/generators/… the library's script generators
+//   /mcp, /p/<name>/mcp      the MCP endpoint for outside agents (server/mcp.ts): the last-used editor's project, or that one
 // The editor builds every project URL relative to its page (`api/project`, `footage/a.mp4`), so the same code works
 // for whichever project the page belongs to.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ViteDevServer } from 'vite';
 import { projectScope } from './context';
+import { mcpHttp, mcpPageApi, mcpStatus } from './mcp';
 import { readBody, send } from './projectApi';
 import { type Projects } from './projects';
 
@@ -93,6 +95,8 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
   const safeName = (seg: string) => { try { return decodeURIComponent(seg); } catch { return ''; } };
   const projectUrl = (name: string) => `/p/${encodeURIComponent(name)}/`;
 
+  const mcpCtx = { dirOf: (n: string) => projects.dir(n), resolve: (n: string) => projects.resolve(n) };
+
   /** the manager's endpoints */
   async function globalApi(req: any, res: any, u: URL) {
     const p = u.pathname;
@@ -139,6 +143,8 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
         res.setHeader('Cache-Control', 'no-cache');
         return res.end(await vite.transformIndexHtml('/render.html', fs.readFileSync(RENDER_HTML, 'utf8'), req.originalUrl));
       }
+      if (rest === '/mcp') return await mcpHttp(req, res, { ...mcpCtx, project: current });
+      if (rest.startsWith('/api/mcp/') && (await mcpPageApi(req, res, current, rest, local))) return;
       if (rest === '/__prepare') { const s = api.prepare(false); return send(res, 200, { state: s.state, error: s.error, log: s.log.slice(-40) }); }
       if (rest.startsWith('/api/')) {
         req.url = local.pathname + local.search;
@@ -148,13 +154,15 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; return res.end(); }
       const rel = safeName(local.pathname);
       // the library shaders (mvgen/shaders): read from disk, so a file made while the editor runs hot-reloads
-      const lib = rel.startsWith('/_lib/shaders/');
-      const dir = lib ? path.join(root, 'shaders') : projects.dir(current);
-      const file = inside(dir, lib ? rel.slice('/_lib/shaders'.length) : rel);
+      // (and the library's script generators: mvgen/generators)
+      const libKind = rel.startsWith('/_lib/shaders/') ? 'shaders' : rel.startsWith('/_lib/generators/') ? 'generators' : null;
+      const lib = !!libKind;
+      const dir = libKind ? path.join(root, libKind) : projects.dir(current);
+      const file = inside(dir, libKind ? rel.slice(`/_lib/${libKind}`.length) : rel);
       // dotfiles (.env with its keys, …) are never served
       if (!file || /(^|[\\/])\.[^\\/]/.test(path.relative(dir, file)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
         res.statusCode = 404;
-        return res.end(lib || /\.(frag|glsl)$/i.test(rel) ? 'no such shader file' : 'not found');
+        return res.end(lib || /\.(frag|glsl)$/i.test(rel) ? 'no such shader or script file' : 'not found');
       }
       sendFile(req, res, file);
     });
@@ -175,6 +183,8 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
         res.setHeader('Cache-Control', 'no-cache');
         return res.end(fs.readFileSync(MANAGER));
       }
+      if (u.pathname === '/mcp') return await mcpHttp(req, res, mcpCtx);
+      if (u.pathname === '/api/mcp/status' && req.method === 'GET') return send(res, 200, mcpStatus(mcpCtx));
       if (u.pathname === '/api/icons' || u.pathname === '/api/projects' || u.pathname.startsWith('/api/projects/')) return await globalApi(req, res, u);
       next(); // the editor app's modules, served by vite
     } catch (e: any) {

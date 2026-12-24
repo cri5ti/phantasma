@@ -39,5 +39,6 @@ export default defineConfig({
   plugins: [react(), phantasma()],
   // every network adapter (LAN, Tailscale…): there is no login, so only on networks you trust
   server: { host: true, port: Number(process.env.MV_PORT ?? 5170), strictPort: false },
-  optimizeDeps: { include: ['react', 'react-dom', 'immer', 'mediabunny'] },
+  // the Script stage's editor is loaded when the stage opens: pre-bundled here so that first open does not reload the page
+  optimizeDeps: { include: ['react', 'react-dom', 'immer', 'mediabunny', '@codemirror/state', '@codemirror/view', '@codemirror/commands', '@codemirror/language', '@codemirror/autocomplete', '@codemirror/search'] },
 });

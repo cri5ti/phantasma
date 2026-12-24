@@ -2,16 +2,26 @@
 
 [Documentation](README.md) · [Edit](edit.md)
 
-A composition is a timeline used as media. It is listed in the [Media](media.md) panel and can be placed on a track any number
-of times.
+A composition is a timeline besides the main one. Placed on a track (any number of times) it is a sub-composition; placed
+nowhere, it is a timeline of its own, such as an alternate cut or a teaser, that can be [rendered](render.md) on its own.
+All of them are listed in the [Media](media.md) panel.
 
 ![Media panel with Comp 1 and its inspector](screenshots/edit-composition.webp)
 
 ## Creating and editing
 
+- The **timeline switcher** at the left of the timeline toolbar shows the open timeline. Its menu lists every timeline: **Main**,
+  the compositions placed nowhere, and under each one the compositions it places (a composition placed in two timelines
+  appears under both). Click one to open it; the pencil renames it. **New timeline** creates an empty one as long as the
+  song (or the A → B range) and opens it.
+- The copy icon on a row of the menu (or **Duplicate** in the Media panel) **duplicates a timeline**, **Main** included, into a
+  new composition called "… copy" and opens it, so you can try an alternate cut. Every clip, track, group and mask is copied
+  (compositions the clips place stay shared, not copied); a storyboard's copy is an ordinary timeline. Agents:
+  `edit_composition` with `action: "duplicate"`.
 - **Nest** (**N**, or the toolbar button) turns the selected clips into a composition. **+ New** in the Media panel creates an
   empty one.
-- Double-clicking a composition clip opens it. The breadcrumb or **Esc** returns.
+- Double-clicking a composition clip opens it. The breadcrumb or **Esc** returns. A timeline of its own has no parent, so
+  **Esc** stays; the switcher goes back to **Main**.
 - **Un-nest** puts the contents back into the parent timeline, trimmed to the clip, and removes the composition clip. It is
   disabled while time remap is on.
 
@@ -22,13 +32,17 @@ of times.
 - Audio-reactive settings follow the song at the position where each copy plays. A composition edited on its own plays the
   song from its **Audition at** point.
 - The project camera applies to the main timeline only.
+- A **storyboard** (made by the Script stage's Storyboard button, [Script](script.md#storyboard)) is a composition that follows
+  the script: a clip per scene, action paragraph and line of dialogue. It is silent (no song, tempo grid or lyrics) and its
+  clips are kept in step with the script's words; time them in the Script stage or here. Its **Pictures** tracks hold the
+  images and videos pasted or dropped there; they follow the script clip they were put on.
 - Compositions have no picture of their own for shader transitions, so cuts that touch one cross fade. They accept colour
   effects only ([Effects](effects.md#limits)).
 
 ## FCPXML import
 
 A timeline exported from DaVinci Resolve or Final Cut as FCPXML, placed anywhere in the project folder, is listed under
-**Timelines** in Media. Double-clicking it, or right-click → **Import as composition**, creates a new composition for each
+**FCPXML files** in Media. Double-clicking it, or right-click → **Import as composition**, creates a new composition for each
 import.
 
 Imported:
@@ -49,9 +63,9 @@ Skipped: titles, generators, effects, crop, blend modes and multicam clips. The 
 
 ## FCPXML export
 
-The other way: the main timeline (**Render** stage → **Editing app** → *Export timeline for DaVinci Resolve*) or one
-composition (right-click it in Media → **Export for DaVinci Resolve**) is written as FCPXML to
-`timelines/<name>.fcpxml` in the project folder. In Resolve: File ▸ Import ▸ Timeline. It is listed under **Timelines**
+The other way: the timeline picked in the **Render** stage (**Editing app** → *Export timeline for DaVinci Resolve*), or a
+composition from its right-click menu in Media (**Export for DaVinci Resolve**), is written as FCPXML to
+`timelines/<name>.fcpxml` in the project folder. In Resolve: File ▸ Import ▸ Timeline. It is listed under **FCPXML files**
 too, so it can be imported back.
 
 Exported (the same set as the import):
@@ -68,5 +82,5 @@ Footage is referenced by its path in the project folder (`file://`), nothing is 
 
 Not exported, listed in the message afterwards: generators, masks, effects, colour / blur / 3D looks, blend modes,
 clip-to-below, audio-reactive modulation, the project camera, other transitions (made cross fades), looping or
-held-frame clips that run past their footage, stock clips that aren't downloaded.
+held-frame clips that run past their footage.
 

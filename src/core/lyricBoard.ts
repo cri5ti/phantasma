@@ -6,13 +6,13 @@ import type { BoardItem, BoardKind } from './types';
 // ---- version graph: now generic (core/history.ts), re-exported for the lyrics code ---------------------
 export { chainLegacy, layoutGraph as layoutVersions, type GNode as VNode, type GLaid as VLaid } from './history';
 
-// ---- idea board cards (shared by the storyboard and the lyrics stage) -------------------------------
+// ---- idea board cards (shared by the Plan and the lyrics stage) -------------------------------
 
 /** the card kinds that hold text the AI can write */
 export const TEXT_KINDS: BoardKind[] = ['idea', 'note', 'lyric', 'style', 'theme', 'reference', 'question', 'character', 'location', 'shot'];
 export const KIND_COLORS: Record<BoardKind, string> = {
   idea: '#5b8cff', note: '#ffc14d', lyric: '#ff6b9a', style: '#b48cff', theme: '#3ddc97', reference: '#4dd4ff', question: '#ff8a4d',
-  stock: '#8d96ad', media: '#8d96ad', section: '#e0a040', image: '#c9a3ff', character: '#ff9d6b', location: '#6bd1b0', shot: '#ff5c7a', group: '#6b7794', frame: '#7a86ad', ref: '#6b7794',
+  media: '#8d96ad', section: '#e0a040', image: '#c9a3ff', character: '#ff9d6b', location: '#6bd1b0', shot: '#ff5c7a', group: '#6b7794', frame: '#7a86ad', ref: '#6b7794',
 };
 
 /** what the AI can be asked to produce: each has its own angle so results differ in kind, not just wording */
@@ -33,13 +33,13 @@ export const GEN_TYPES: GenType[] = [
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 
 /** the name a card is referred to by: its title, else the start of its text */
-export function cardLabel(b: Pick<BoardItem, 'title' | 'text' | 'kind' | 'media' | 'stock'> & { image?: string }): string {
+export function cardLabel(b: Pick<BoardItem, 'title' | 'text' | 'kind' | 'media'> & { image?: string }): string {
   if (b.title?.trim()) return b.title.trim();
   const t = stripMarks((b.text ?? '').replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '')).replace(/\s+/g, ' ').trim();
   if (t) return t.length > 40 ? t.slice(0, 38).replace(/\s\S*$/, '') + '…' : t;
   const img = (b as any).image ?? /!\[[^\]\n]*\]\(([^)\s]+)\)/.exec(b.text ?? '')?.[1];
   if (img) return String(img).split('/').pop()!.replace(/\.\w+$/, '');
-  return b.kind === 'media' ? `footage ${b.media}` : b.stock ? `${b.stock.provider} ${b.stock.id}` : b.kind;
+  return b.kind === 'media' ? `footage ${b.media}` : b.kind;
 }
 
 /** `[[label]]` mentions in the text of a card, resolved to card ids */

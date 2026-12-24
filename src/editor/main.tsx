@@ -2,15 +2,17 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { loadAnalysis } from '../core/audio';
 import { loadLibrary } from '../gen/userShaders';
+import { loadScriptLibrary } from '../gen/scriptGen';
 import { batchLoadNotices } from '../gen/assets';
 import { emptyProject, newGenLayer, tempoFromAnalysis } from '../core/project';
 import { newTrack, normalizeProject } from '../core/timeline';
-import { blocksAsFrames } from '../core/plan';
+import { migrateLegacy } from '../core/legacy';
+import { blocksAsFrames, flowBoards } from '../core/plan';
 import type { MediaItem, Project } from '../core/types';
 import { App } from './App';
-import { linkDownloaded } from './storyActions';
 import { initStore } from './store';
 import { startGenWatch } from './plan/gen/watch';
+import { startMcpBridge } from './mcpBridge';
 import { applyView, loadView, startViewSync } from './viewState';
 import { installNoSwipeNav } from './noSwipeNav';
 import { installNumberCaret } from './numberCaret';
@@ -56,6 +58,7 @@ async function boot() {
   });
 
   await loadLibrary().catch((e) => console.error(e)); // shader generators and transitions, ready for the first frame
+  await loadScriptLibrary().catch((e) => console.error(e)); // script generators: their names and params for saved clips and agents
 
   let project: Project;
   let fresh = false;
@@ -83,12 +86,14 @@ async function boot() {
     project.layers.push(bg, sp);
   }
   // clips onto tracks (older files: one row per layer) and onto whole frames; saved on the next edit
+  project = migrateLegacy(project); // the old storyboard, stock picks and brief: their cards, lyrics and notes carried over (core/legacy.ts)
   project = normalizeProject(project);
   project = blocksAsFrames(project); // section references from before blocks were frames
+  project = flowBoards(project); // boards from before auto layout: in the order they were seen, once
   const store = initStore(project);
   startGenWatch(); // cards waiting for a generation get their results, whatever stage is open
+  startMcpBridge(); // outside agents (MCP) drive the Plan tools in this tab
   store.set({ media, audio, zoom: Math.max(2, (window.innerWidth - 260) / project.duration) });
-  linkDownloaded(media);
   if (fresh) store.save();
   document.title = `${project.name} — phantasma`;
   // last view of this project folder (URL fragment wins over localStorage)

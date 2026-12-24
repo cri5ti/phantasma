@@ -15,9 +15,9 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['Canvas', [
         ['drag empty space', 'box-select'], ['wheel · middle-drag · Space+drag', 'pan'], ['Ctrl / ⌘ + wheel', 'zoom'],
         ['click / Shift-click', 'select / toggle'], ['drag a selected card', 'move the selection (Alt: free of the grid)'],
-        ['Enter / F2', 'edit the card'], ['arrows', 'go to the next card'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards (up / down: a text card\'s height)'], ['+ / −', 'bigger / smaller card content (nothing selected: zoom)'], ['drag any edge of a card', 'resize it'],
+        ['Enter / F2', 'edit the card'], ['while editing: Enter · Ctrl / ⌘ + Enter · Esc', 'new line (next list item) · done · discard'], ['arrows', 'go to the next card'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards (up / down: a text card\'s height)'], ['+ / −', 'bigger / smaller card content (nothing selected: zoom)'], ['drag any edge of a card', 'resize it'],
         ['Ctrl+A', 'select all'], ['Ctrl+C / X / V', 'copy / cut / paste (a picture card copies as its image; an image pastes as a card)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / as a reference'],
-        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Ctrl / ⌘ + F', 'frame the selection (nothing selected: a new frame under the pointer)'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'], ['@name', 'refer to the card titled @name'], ['**bold** · - list · `code` · ``` block', 'markdown in a card'],
+        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Ctrl / ⌘ + F', 'frame the selection (nothing selected: a new frame under the pointer)'], ['Ctrl / ⌘ + 1 2 3 4 · 0', 'lay out the selected frame or group (or the board) as row, column, wrap, free · a frame\'s auto'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'], ['@name', 'refer to the card titled @name'], ['# heading · **bold** · - list · `code` · ``` block', 'markdown in a card'],
         ['drag cards onto a board', 'move them there (Alt: copy)'], ['hold dragged cards over a page card or a board', 'it opens, still dragging (Esc: put back)'],
       ]],
       ['Blocking timeline', [['Delete', 'take the blocks off the timeline'], ['Alt + drag', 'place freely (no snapping)'], ['Ctrl + wheel', 'zoom'], ['double-click', 'a new card at that time']]],
@@ -36,6 +36,14 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['drag block', 'move (later blocks follow) · Alt: only this one'], ['drag track', 'paint the brush label · Alt: erase · Ctrl: paint over spans'],
     ]]],
   },
+  script: {
+    name: 'Script',
+    groups: [['Writing', [
+      ['/ at the start of a line', 'insert a scene heading, character, chapter, beat, note, transition, title or lyrics line'], ['⌘Z / ⇧⌘Z', 'undo / redo the text'],
+      ['⌥⇧↑ / ⌥⇧↓', 'move the scene (or chapter) under the caret up / down'], ['F2', 'rename the character or place under the caret everywhere it is written'], ['double-click INT / EXT or the time of day', 'change it'], ['double-click in the outline, Cast or Places', 'rename it where it stands (Enter applies, Esc keeps)'], ['⌘F', 'find'], ['pinch, or ⌘ / Ctrl + wheel', 'zoom the text (the slider in the top bar too)'], ['Tab / Enter in the / menu', 'accept'],
+      ['⌥↵', 'a new note card for the selected words (or the word at the caret), tied to them'], ['⌥L', 'tie the card chosen on the notes board to the selected words'], ['click tied words', 'show their card on the notes board'],
+    ]]],
+  },
   daw: {
     name: 'DAW',
     groups: [
@@ -45,10 +53,31 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ]],
       ['Blocks', [
         ['V / C / B', 'select / split / sweep tool'], ['click lane', 'playhead'], ['drag lane', 'select a range (snaps) across tracks'], ['click / Shift-click block', 'select'],
-        ['drag block', 'move (to another track too); drop overwrites'], ['drag block edges', 'trim'], ['drag top corners', 'fade in / out'], ['double-click block', 'split there'],
+        ['drag block', 'move (to another track too); drop overwrites'], ['drag block edges', 'trim'], ['drag top corners', 'fade in / out'], ['double-click block', 'open it in the Wave editor'],
         ['S', 'split selection / range at the playhead / range edges'], ['Delete', 'delete blocks / cut the range out'], ['⌘C / ⌘X / ⌘V', 'copy / cut / paste at the playhead (focused track)'],
         ['⌘D', 'duplicate after itself'], ['⌘A', 'select all'], ['sweep: drag → / ←', 'insert time / remove the time before the point, every track (Shift: one track)'],
         ['ruler top strip', 'drag: set the loop · drag it or its ends · double-click: on / off'],
+      ]],
+    ],
+  },
+  wave: {
+    name: 'Wave',
+    groups: [
+      ['Transport and view', [
+        ['Space / Shift+Space', 'play / pause · play the selection'], ['L', 'loop the selection on / off'], ['Home / Enter · End', 'to the start (of the selection) · the end'],
+        ['← / →', 'cursor a pixel (a sample when zoomed in that far; Shift: 20 px)'], ['Alt+← / →', 'move the selection’s end'],
+        ['+ / −, ⌘ / Ctrl + wheel', 'zoom (at the cursor / the pointer), down to single samples'], ['wheel', 'scroll'], ['Alt + wheel', 'waveform height'], ['Shift+Z / F', 'fit the whole edit / zoom to the selection'],
+        ['click the ruler', 'move the cursor (drag: scrub)'], ['Esc', 'clear the selection · back to the stage you came from'],
+      ]],
+      ['Selecting and editing', [
+        ['V / E', 'select / volume curve tool'], ['Z', 'snap selection edges to zero crossings (Alt while dragging: off)'], ['R', 'ripple / overwrite edit: what follows moves, or nothing moves (cuts leave silence, pastes write over)'],
+        ['drag', 'select'], ['drag a selection edge', 'adjust it'], ['Shift-click', 'extend the selection'], ['double-click', 'select the piece under the pointer'],
+        ['⌘X / ⌘C / ⌘V', 'cut / copy / paste (at the cursor, or over the selection)'], ['⌘D', 'duplicate after itself'], ['Delete', 'delete (what follows moves up)'],
+        ['⌘L / ⌘T', 'silence / crop to the selection'], ['⌘A', 'select all'], ['right-click', 'every edit (reverse, fades, normalize…)'],
+      ]],
+      ['Volume curve (E)', [
+        ['click', 'add a point (on the curve when you click near it)'], ['drag a point', 'move it (Shift: level only · Alt: fine)'], ['Alt + drag a stretch', 'bend it'],
+        ['double-click a point', 'remove it'], ['right-click a point', 'set its level, straighten, remove, clear the curve'],
       ]],
     ],
   },
@@ -56,7 +85,6 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
     name: 'Media',
     groups: [
       ['Library', [['arrows', 'move the selection (Shift: extend)'], ['Enter', 'add at the playhead'], ['F2', 'rename the file'], ['Delete', 'delete'], ['Ctrl+A', 'select all'], ['double-click', 'place on the timeline (comps: open)'], ['Ctrl+V', 'paste a picture / video as footage']]],
-      ['Stock', [['Enter in the search box', 'search'], ['click', 'select for download'], ['Esc', 'close the preview / clear the selection']]],
     ],
   },
   edit: {
@@ -80,7 +108,7 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['Path mask on the player', [
         ['click (drag)', 'a corner point (a curve) while drawing · select a shape · add a point on an edge'], ['Enter / double-click / first point', 'close the polygon'], ['drag a point, handle / inside a shape', 'move it / the whole shape'], ['double-click a point', 'corner ↔ smooth'], ['Alt+click, right-click a point', 'delete the point'], ['Alt+drag a handle', 'move it alone'], ['Delete', 'delete the selected shape'], ['Esc', 'stop drawing · deselect · leave'],
       ]],
-      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Shift+F', 'find stock footage'], ['Tab', 'to Plan']]],
+      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Tab', 'to Plan']]],
     ],
   },
   render: { name: 'Render', groups: [['Render', [['Esc / Tab', 'back to the previous page']]]] },

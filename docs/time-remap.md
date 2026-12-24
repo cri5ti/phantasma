@@ -32,14 +32,20 @@ The street clip of the demo project plays forward, holds, plays back briefly and
 
 ## Optical flow
 
-**Optical flow** under *Speed*, then **Compute flow**, creates interpolated frames (×2, ×4, ×8) with RAFT, so slowed clips
-play smoothly. Only the source seconds that the timeline uses are computed (the span of every flow-enabled clip of that
+**Optical flow** under *Speed*, then **Compute flow**, creates interpolated frames (×2, ×4, ×8), so slowed clips play
+smoothly. Only the source seconds that the timeline uses are computed (the span of every flow-enabled clip of that
 footage, ±0.5 s). Trimming outside that span plays the original frames until the flow is computed again (the clip shows ≈?
 and the render warns). With time remap, the computed range is what the curve reaches and the factor comes from its slowest
 motion.
 
-- The flow is stored in `_phantasma/flow/`. It needs the `.venv-flow` environment ([Getting started](getting-started.md#local-ai-tools)).
-- Cost is roughly 0.8 s per source frame at ×4 on Apple silicon.
+- **Engine** (in *Settings*):
+  - **Apple** (default): macOS's own frame-rate conversion (VideoToolbox, macOS 15.4+), on the GPU and Neural Engine.
+    About 0.1 s per source frame at ×4 for 720p, encoding included. On our test footage it rebuilt left-out frames
+    better than RAFT at its finest settings. Its only setting is *Mode* (normal or quality). The small helper it runs
+    is compiled on first use with the Xcode command line tools.
+  - **RAFT**: optical flow plus our own in-between builder, with every setting (flow size, iterations, occlusion…). From
+    0.3 s per source frame (Balanced) to several seconds (Max).
+- The flow is stored in `_phantasma/flow/`. Both engines need the `.venv-flow` environment ([Getting started](getting-started.md#local-ai-tools)).
 
 > [!NOTE]
 > In the editor, reverse playback and speeds under 1/16× play by seeking, so they can look less smooth than in the render.

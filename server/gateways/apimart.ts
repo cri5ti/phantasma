@@ -6,8 +6,10 @@
 //   GET  /v1/pricing/model (a quote for the parameters), /v1/balance
 //   GET  /api/pricing/model?model=  (public, no key)          list prices, for comparing models (cached a day)
 // The fake gateway (fake.ts) is this same adapter on a mock of those endpoints, so the whole pipeline runs without a key.
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Cost, GatewayId, GenSpec, GenWhat, JobOutput, ModelInfo, ParamSpec, RefSlot } from '../../src/core/gen';
 import type { PriceInfo } from '../../src/core/genPrice';
@@ -28,6 +30,37 @@ export interface ApimartOpts {
 }
 
 const DAY = 86_400_000;
+
+/** Run ffmpeg / ffprobe, collecting what it prints. */
+function run(cmd: string, args: string[], signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { signal, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', (e) => reject(new Error(`${cmd} is needed to convert a reference picture (${e.message})`)));
+    p.on('exit', (code) => (code ? reject(new Error(`${cmd} failed: ${err.trim().split('\n').pop()}`)) : resolve(out)));
+  });
+}
+
+/** The pictures the gateway's upload takes as they are. APIMart answers "400 invalid image content" to the rest
+ *  (WebP, which the picture models themselves return, for one). */
+const UPLOAD_OK = new Set(['.png', '.jpg', '.jpeg']);
+
+/** A picture the upload does not take, as JPEG (PNG if it has transparency): decoded and written again by ffmpeg.
+ *  JPEG at high quality keeps a 2560×1440 picture near 1 MB, well inside the models' total size limits. */
+async function convertedPicture(file: string, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: string; ext: string }> {
+  const fmt = (await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', file], signal)).trim();
+  // pixel formats with an alpha channel (a palette may have one too)
+  const alpha = /yuva|rgba|bgra|argb|abgr|gbrap|^ya\d|^pal8/.test(fmt);
+  const ext = alpha ? 'png' : 'jpg';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-ref-'));
+  const out = path.join(dir, `ref.${ext}`);
+  try {
+    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-frames:v', '1', ...(alpha ? [] : ['-q:v', '2', '-pix_fmt', 'yuvj420p']), out], signal);
+    return { bytes: fs.readFileSync(out), mime: alpha ? 'image/png' : 'image/jpeg', ext };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 
 /** models APIMart takes (its playground sends them) but leaves out of /v1/models: id → the listed model whose schema
  *  it shares. Requests go out under the unlisted id itself. */
@@ -268,17 +301,25 @@ export function createApimart(o: ApimartOpts): Gateway {
 
   /** a reference file → its URL at the gateway (uploaded once while it lasts) */
   async function upload(src: string, file: string, ctx: RunCtx, progress: (sent: number, total: number) => void): Promise<{ url: string; size: number }> {
-    const bytes = fs.readFileSync(file);
-    const mime = MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+    let bytes: Buffer = fs.readFileSync(file);
+    let mime = MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+    let name = path.basename(file);
     const kind = mime.startsWith('video/') ? 'videos' : mime.startsWith('audio/') ? 'audios' : 'images';
+    // (cached by what the file holds, converted or not)
     const sha = crypto.createHash('sha1').update(bytes).digest('hex');
     const cache = readJson<Record<string, { url: string; until: number }>>(`${o.id}-uploads.json`, {});
     if (cache[sha] && cache[sha].until > Date.now() + 3_600_000) {
       ctx.log(`reference ${src}: already uploaded`);
       return { url: cache[sha].url, size: bytes.length };
     }
+    if (kind === 'images' && !UPLOAD_OK.has(path.extname(file).toLowerCase())) {
+      const was = bytes.length;
+      const c = await convertedPicture(file, ctx.signal);
+      bytes = c.bytes; mime = c.mime; name = `${path.basename(file, path.extname(file))}.${c.ext}`;
+      ctx.log(`reference ${src}: ${mime === 'image/png' ? 'PNG' : 'JPEG'} instead of ${path.extname(file).slice(1).toUpperCase()} (${kb(was)} → ${kb(bytes.length)}): the gateway takes only PNG and JPEG`);
+    }
     const boundary = `mvgen-${crypto.randomUUID()}`;
-    const filename = path.basename(file).replace(/["\r\n]/g, (c) => encodeURIComponent(c));
+    const filename = name.replace(/["\r\n]/g, (c) => encodeURIComponent(c));
     const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`);
     const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
     let sent = 0;

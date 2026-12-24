@@ -528,7 +528,7 @@ repeats that share their lines: editing a line in one changes every copy. Arrang
 Each user message starts with an <editor_state> block: the style, meter, the block in focus, the current selection,
 the layers and tags over the focus, and what happened to your earlier proposals. Read more with the get_* tools when
 you need it (full lyrics, structure, layers, tags, saved versions) rather than guessing. The user also keeps an idea board of
-cards (ideas, styles, themes, references, questions) with links, shared with the video storyboard. Cards attached to the focus
+cards (ideas, styles, themes, references, questions) with links, shared with the Plan. Cards attached to the focus
 block, pinned cards and cards the user @-mentions arrive in <cards_in_play> — treat them as the brief for that part. Read the
 rest with list_cards / get_card before writing in a new direction; add_card keeps a direction worth coming back to. Versions form a graph (list_versions
 shows each one's parent), so the user explores several drafts side by side.
@@ -562,7 +562,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   T('get_layers', 'Arrangement layers (track spans by label, energy curve) over a bar range.', { from_bar: num, to_bar: num }),
   T('get_tags', 'All word tags (replace / keep / note) with their text and line.', {}),
   T('get_selection', 'The current selection with two lines of context around it.', {}),
-  T('list_cards', "The user's idea board (shared with the storyboard): cards of ideas, styles, themes, references, notes, questions, lyric lines, with ids, tags and links. Pinned cards and cards in play are shown in full.", {}),
+  T('list_cards', "The user's idea board (shared with the Plan): cards of ideas, styles, themes, references, notes, questions, lyric lines, with ids, tags and links. Pinned cards and cards in play are shown in full.", {}),
   T('get_card', 'Full text of one board card (by id or exact title).', { id: str }, ['id']),
   T('add_card', 'Put a card on the idea board (added immediately, the user can edit or delete it). Use it to keep a direction, style or theme worth coming back to — not for lyric edits. links: titles of existing cards this builds on.', {
     kind: { type: 'string', enum: ['idea', 'style', 'theme', 'reference', 'note', 'question', 'lyric'] }, title: str, text: str, tags: { type: 'array', items: str }, links: { type: 'array', items: str },

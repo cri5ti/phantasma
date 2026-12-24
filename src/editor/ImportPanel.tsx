@@ -16,7 +16,7 @@ const ext = (n: string) => (n.split('.').pop() ?? '').toLowerCase();
 const SUPPORTED: { icon: React.ReactNode; title: string; formats: string; text: string }[] = [
   { icon: <L.Image />, title: 'Pictures', formats: 'png jpg webp gif · bmp tiff avif svg', text: 'Footage in the Media (the others are converted to PNG). Dropped on the timeline, they also become clips there.' },
   { icon: <L.Film />, title: 'Videos', formats: VIDEO_EXT.join(' '), text: 'Footage in the Media, with a proxy and thumbnails built for smooth editing.' },
-  { icon: <L.Music />, title: 'Song or stem', formats: AUDIO_EXT.join(' '), text: 'You are asked: the main song is analysed (loudness, bands, beats, sections) and sets the project’s length and tempo. A stem becomes a track in the DAW.' },
+  { icon: <L.Music />, title: 'Song or stem', formats: AUDIO_EXT.join(' '), text: 'You are asked: the main song is analysed (loudness, bands, beats, sections) and sets the project’s length and tempo. A stem becomes a track in the DAW; a sound becomes an audio clip on the timeline (dropped on the timeline, every sound file does).' },
   { icon: <L.FileArchive />, title: 'Zip of stems', formats: 'zip', text: 'Unpacked: audio into stems/ as DAW tracks, pictures and videos into the Media. You are asked whether their mix is the main song.' },
 ];
 
@@ -44,6 +44,7 @@ const Row: React.FC<{ it: ImportItem }> = ({ it }) => {
             <div className="imp-btns">
               <button className={!song ? 'accent' : ''} onClick={() => choose(it.id, 'song')} title={song ? `becomes the project’s song (now ${song}); that file stays in the folder` : 'the song of this project: analysed for beats, sections and loudness'}><L.Disc3 /> Main song{song ? ' (replace)' : ''}</button>
               <button className={song ? 'accent' : ''} onClick={() => choose(it.id, 'stem')} title="one instrument or part: a track in the DAW, saved in stems/"><L.AudioLines /> A stem</button>
+              <button onClick={() => choose(it.id, 'sound')} title="a sound effect, voice, ambience…: an audio clip on the timeline at the playhead, saved in audio/"><L.Volume2 /> A sound</button>
             </div>
           </div>
         ) : null}

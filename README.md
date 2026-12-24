@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-Phantasma is a music video editor that runs locally in the browser. It covers writing lyrics, arranging the audio,
-planning shots, collecting footage, editing and rendering.
+Phantasma is a video editor that runs locally in the browser, for music videos and film. It covers writing (lyrics or a
+screenplay), storyboarding, planning shots, arranging and editing audio down to the sample, collecting footage, editing,
+overlays drawn from data, and rendering.
 
 ![The phantasma editor: media on the left, the preview in the middle, a clip's properties on the right and the timeline below](docs/screenshots/editor.webp)
 
 A project is a folder that holds the song, the footage and a JSON file with the edit. Each stage is a tab at the top of the
 editor. Editing and rendering run on the local machine, and the render matches the editor's preview. Data leaves the machine
-only for the AI features, transcription and stock search that are enabled by the user.
+only for the AI features, transcription and generation that are enabled by the user.
 
 ## Examples
 
@@ -32,7 +33,9 @@ More videos: subscribe to [Alt Delight on YouTube](https://www.youtube.com/@altd
 
 - [Plan](#plan)
 - [Lyrics](#lyrics)
+- [Script](#script)
 - [DAW](#daw)
+- [Wave](#wave)
 - [Media](#media)
 - [Edit](#edit)
 - [Render](#render)
@@ -49,6 +52,9 @@ More videos: subscribe to [Alt Delight on YouTube](https://www.youtube.com/@altd
   pictures and clips, and one of them can be made the "main" that goes onto the Edit timeline.
 - Splitting a picture grid into cards, and audio cards from DAW blocks.
 - An AI chat that can act on the plan: block out the song, add cues, build boards and cards. Each action is an undo step.
+- Any MCP agent (Claude Code, Codex, Cursor, …) can drive the plan with the same tools: read the lyrics, the tempo and
+  the key of each section, search and edit cards, add and describe pictures. The same goes for the Edit timeline: place and move
+  footage, set properties, parameters and keyframes, add effects and transitions.
 - Text, picture and video generation through several services, or the built-in mock without accounts.
 - Reusable prompt-writing instructions as skills.
 
@@ -65,6 +71,15 @@ Details: [Plan](docs/plan.md), [Generation](docs/generate.md), [Skills](docs/ski
 
 Details: [Lyrics](docs/lyrics.md).
 
+## Script
+
+- A story, treatment or screenplay as plain [Fountain](https://fountain.io) text on one long page: scenes, characters, beats,
+  notes, chapters and sung lines, with a slash menu, an outline and versions.
+- A storyboard that follows the script: a composition with a clip per scene, action and line of dialogue, and the pictures
+  and videos pasted onto it.
+
+Details: [Script](docs/script.md).
+
 ## DAW
 
 ![The DAW: twelve tracks of blocks, with the drum track selected](docs/screenshots/daw.webp)
@@ -75,13 +90,19 @@ Details: [Lyrics](docs/lyrics.md).
 
 Details: [DAW](docs/daw.md).
 
+## Wave
+
+- One piece of audio edited down to the sample: a DAW block, a clip's own sound, a line of dialogue or the song.
+- Cut, copy and paste, silence, crop, reverse, gain, normalize, fades and a volume curve, kept as an edit until it is baked.
+
+Details: [Wave](docs/wave.md).
+
 ## Media
 
-![The Media stage: generated clips with their usage counts, and the composition](docs/screenshots/media.webp)
+![The Media stage in details mode: the composition and a table of clips with size, duration, frame rate and a footage-use bar showing which part of each is on the timeline](docs/screenshots/media.webp)
 
 - Library of pictures, videos and compositions from the project's media folders, with where each clip is used.
 - Splitting a picture into tiles.
-- Stock footage search with recorded attribution.
 
 Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 
@@ -99,6 +120,9 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 - Keyframes on nearly every setting, with dopesheet and graph editors, and time remapping.
 - Audio-driven animation: settings can follow loudness, frequency bands, onsets, beats and bars.
 - Visualizers, particles, GLSL shader generators and word-timed lyrics.
+- Script generators: overlays written as JavaScript that read the project's data (annotations, titles, charts), with
+  parameters in the inspector.
+- Audio tracks with a fader, pan and effects, sound files dropped on the timeline, and a video's own sound mixed in.
 - 3D card rotation, camera parallax, cut-out character rigs and mesh deformation.
 - GLSL files in the project, reloaded on save.
 
@@ -110,7 +134,7 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 - [Animation](docs/animation.md)
 - [Transitions](docs/transitions.md)
 - [Effects](docs/effects.md) and [green screen](docs/green-screen.md)
-- [Generators](docs/generators.md)
+- [Generators](docs/generators.md) and [script generators](docs/script-generators.md)
 - [Morphing](docs/morphing.md): point meshes, layers, mattes, optical flow
 - [Time remapping](docs/time-remap.md): speed, holds, reverse, optical flow
 - [Camera, 3D and character layers](docs/camera-and-3d.md)
@@ -152,12 +176,13 @@ Open <http://localhost:5170>, select **New project**, and add a song or stems to
 shortcuts of the current stage. On Windows, use PowerShell instead of Git Bash.
 
 The editor works without accounts. API keys (Anthropic or OpenAI for the AI features, OpenAI for transcription, APIMart for
-image and video generation, Pexels and Pixabay for stock footage) and the local AI tools for optical flow and morphing are
+image and video generation) and the local AI tools for optical flow and morphing are
 optional ([Getting started](docs/getting-started.md)).
 
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Changelog](CHANGELOG.md)
 - [Getting started](docs/getting-started.md)
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [Files and formats](docs/files.md)
@@ -169,5 +194,4 @@ phantasma is built with React, Vite and [Mediabunny](https://mediabunny.dev/) (M
 renderer). The code is released under the [MIT licence](LICENSE).
 
 Some optional models (depth estimation, face parsing, image generation) are limited to non-commercial or research use.
-Their terms apply to commercial work. Stock footage remains under its provider's licence, and attribution is recorded in
-the project's `stock/credits.json`.
+Their terms apply to commercial work.

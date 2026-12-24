@@ -163,7 +163,7 @@ const SkillsDialog: React.FC<{ name?: string }> = ({ name }) => {
 description: one line, shown in the / list
 output: prompt        # prompt · cards · reply
 for: video            # image · video · text: what the prompt is for
-context: [brief]      # always sent: brief, lyrics, sections
+context: [lyrics]     # always sent: lyrics, sections
 questions: auto       # auto: the model may ask · never
 inputs:               # asked in a form before anything is sent
   - id: camera

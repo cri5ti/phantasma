@@ -30,7 +30,7 @@ registerScopeUi('sheet', {
     );
   },
   badge: (v) => {
-    const n = (store.state.project.storyboard?.board ?? []).filter((m) => m.versions?.includes(v.id)).length;
+    const n = (store.state.project.plan?.main?.board ?? []).filter((m) => m.versions?.includes(v.id)).length;
     return n ? <span className="nb" title="idea-board cards about this version" onClick={() => lx.set({ panel: 'board' })}> ✎{n}</span> : null;
   },
   compare: async (ia, ib) => {

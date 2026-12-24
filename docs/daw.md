@@ -29,7 +29,9 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 - Clicking a lane moves the playhead. Dragging across lanes selects a range (snapped to the grid). Click and Shift-click
   select blocks.
 - Dragging a block moves it, also onto another track; hold Shift while dragging to keep its timing and only change track. Right-click a block (or a selection of blocks on one track) and choose Join to merge them back into a single block, the opposite of a split. The pauses between them stay. If the blocks still sit where they were in the source, the result is one longer block of the same file. If they were moved apart or differ in gain or mute, Join bakes them into a new WAV in `_phantasma/daw/baked/`, with the pauses as silence, fades and gain included, and the block then points at that file. A drop overwrites what it covers. Dragging the edges trims. Dragging
-  the top corners sets fades. Double-clicking splits at that point. **S** splits the selection at the playhead.
+  the top corners sets fades. Double-clicking opens the block in the [Wave](wave.md) editor (cuts, copy and paste, levels on a
+  curve, down to the sample); a block playing an edit shows **✎** before its name. **S** splits the selection at the playhead (so
+  do the split tool and right-click → Split here).
 - **Delete** removes selected blocks or cuts the selected range from every track. **⌘C**, **⌘X**, **⌘V**, **⌘D** copy, cut,
   paste at the playhead and duplicate.
 - **Sweep**: dragging right from a point inserts time on every track (blocks across the point split, later blocks move).

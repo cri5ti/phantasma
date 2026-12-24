@@ -4,16 +4,14 @@ import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { isBlock, isBox, plainText, reading, sectionOfRef } from '../../core/plan';
 import { store } from '../store';
-import { refKey } from '../../core/storyboard';
 import type { BoardItem } from '../../core/types';
-import { sb } from '../storyActions';
 import { cardImages, cardTags } from '../../core/plan';
 
-export const isTextCard = (b: BoardItem) => !['stock', 'media', 'group', 'ref', 'frame'].includes(b.kind);
+export const isTextCard = (b: BoardItem) => !['media', 'group', 'ref', 'frame'].includes(b.kind);
 
 /** identity used for duplicate detection */
 const dupKey = (b: BoardItem) =>
-  isBox(b) ? `g:${b.id}` : b.kind === 'ref' ? `r:${b.ref?.board}:${b.ref?.id}` : b.stock ? `s:${refKey(b.stock)}` : b.kind === 'media' ? `m:${b.media}` : b.image ? `i:${b.image}` : `${cardImages(b).join('|')}${plainText(b.text).toLowerCase().replace(/\s+/g, ' ')}`;
+  isBox(b) ? `g:${b.id}` : b.kind === 'ref' ? `r:${b.ref?.board}:${b.ref?.id}` : b.kind === 'media' ? `m:${b.media}` : b.image ? `i:${b.image}` : `${cardImages(b).join('|')}${plainText(b.text).toLowerCase().replace(/\s+/g, ' ')}`;
 
 export interface AiPreset { label: string; mode: string; prompt: string; replace: boolean; hint?: string }
 export const AI_PRESETS: AiPreset[] = [
@@ -23,8 +21,7 @@ export const AI_PRESETS: AiPreset[] = [
   { label: 'Video prompts', mode: 'prompts', replace: false, hint: 'one model-ready prompt per card', prompt: 'For each card write ONE prompt for an AI video model: a single paragraph, present tense, concrete and visual (subject, action, setting, light, colour, lens / camera move, style). No abstractions, no cuts, no lyrics, no quotes. The card text = the prompt.' },
   { label: 'Character sheets', mode: 'characters', replace: false, hint: 'fixed looks to paste into every prompt', prompt: 'For each person or creature in these cards write a character card with a precise, repeatable look: age, build, face, hair, wardrobe, props, distinguishing details — one paragraph that can be pasted into any image or video prompt to keep them consistent. Use the character\'s name as the first words of the text.' },
   { label: 'Locations', mode: 'locations', replace: false, hint: 'places with light and mood', prompt: 'For each place in these cards write a location card for an AI image / video model: architecture, materials, time of day, light direction and colour, weather, props, depth cues — one paragraph. Start with the place\'s name.' },
-  { label: 'Make search queries', mode: 'queries', prompt: 'For each card, write a concrete 2-5 word stock footage search query as the card text (subject + action + light/place), tags = the idea\'s motifs.', replace: false },
-  { label: 'Bolder variations', mode: 'variations', prompt: 'Give 2 bolder, more surprising variations of each card, still filmable with stock footage or our generators.', replace: false },
+  { label: 'Bolder variations', mode: 'variations', prompt: 'Give 2 bolder, more surprising variations of each card, still filmable or makeable with our generators.', replace: false },
   { label: 'Assign to sections', mode: 'sections', prompt: 'Rewrite each card unchanged in substance but tag it with the song section(s) where it fits best (use the section labels), plus mood tags.', replace: true },
 ];
 
@@ -78,9 +75,7 @@ export const CleanupMenu: React.FC<{
   const seen = new Set<string>();
   const dups = new Set<string>();
   [...board].sort(reading).forEach((b) => { const k = dupKey(b); if (seen.has(k)) dups.add(b.id); else seen.add(k); });
-  const empty = new Set(board.filter((b) => isTextCard(b) && !b.gen && !b.ask && !b.text?.trim()).map((b) => b.id));
-  const used = new Set(sb().shots.flatMap((s) => s.candidates.map(refKey)));
-  const unusedStock = new Set(board.filter((b) => b.kind === 'stock' && b.stock && !used.has(refKey(b.stock))).map((b) => b.id));
+  const empty = new Set(board.filter((b) => isTextCard(b) && !b.gen && !b.proposal && !b.ask && !b.text?.trim()).map((b) => b.id));
   const aiIdeas = new Set(board.filter((b) => !!b.source).map((b) => b.id));
   const hidden = new Set(filtering ? board.filter((b) => !matches(b)).map((b) => b.id) : []);
 
@@ -108,9 +103,8 @@ export const CleanupMenu: React.FC<{
       {item('In timeline order', startOf.size, () => arrange(timeGroups(), 'Arranged in timeline order', scoped), 'the timeline\'s sections first, in song order; the rest after')}
       {item('Tidy in place (grid)', board.length, () => arrange([[...board].sort(reading)], 'Tidied', scoped), 'keeps reading order, removes overlaps')}
       <div className="cat">Remove from {scoped ? 'selection' : 'board'}</div>
-      {item('Duplicates', dups.size, () => remove(dups, 'duplicate(s)'), 'same text, image, stock clip or footage - keeps the first')}
+      {item('Duplicates', dups.size, () => remove(dups, 'duplicate(s)'), 'same text, image or footage - keeps the first')}
       {item('Empty notes', empty.size, () => remove(empty, 'empty card(s)'))}
-      {item('Stock not used by any shot', unusedStock.size, () => remove(unusedStock, 'unused stock card(s)'), 'stock cards whose clip is not a candidate of any shot')}
       {item('AI cards', aiIdeas.size, () => remove(aiIdeas, 'AI idea(s)'), 'cards written by the AI')}
       {item('Cards hidden by the filter', filtering ? hidden.size : 0, () => remove(hidden, 'filtered-out card(s)'), filtering ? 'everything dimmed by the current tag/text filter' : 'set a tag or text filter first')}
     </div>

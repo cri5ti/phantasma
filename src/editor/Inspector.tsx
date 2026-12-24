@@ -13,6 +13,7 @@ import { allGenerators, getGen } from '../gen/registry';
 import { isShaderId } from '../gen/userShaders';
 import { EffectsPanel, ShaderStatus } from './EffectsPanel';
 import { isRigId, loadRig, rigError, rigFile, rigInfo } from '../gen/rig';
+import { isScriptId, loadScript, scriptDataError, scriptError, scriptFile, scriptInfo, SCRIPT_LIB } from '../gen/scriptGen';
 import { isLayerSrc, LAYER_SRC } from '../gen/mesh';
 import { addRect, addShape, editMask, editShape, removeShape, setMaskEdit, setMaskSpace, setPathEase, togglePathKey } from './maskEdit';
 import { autoMesh, clearMesh, keyRest, meshCtx, precompose } from './meshEdit';
@@ -30,7 +31,10 @@ import { computeFlow, FLOW_DEFAULTS, flowFactor, type FlowOpts } from './flowAct
 import { editGroup, groupSpan, setMembersEnabled, ungroup } from './groups';
 import { MediaPick, footageOpts } from './MediaPick';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
-import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, srcKey, type Src } from './tracks';
+import { mergeAudio, setSound, setSoundGain, splitAudio, splitOf } from './clipSoundActions';
+import { AudioClipInspector, AudioTrackInspector } from './AudioInspector';
+import { openClip } from './wave/state';
+import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, showComp, srcKey, type Src } from './tracks';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
@@ -48,11 +52,15 @@ export const Inspector: React.FC = () => {
   const sel = useStore((s) => s.sel);
   const layer = useStore((s) => containerOf(s.project, s.comp).layers.find((l) => l.id === s.sel.layerId));
   const comp = useStore((s) => s.comp);
+  // an audio track targeted on its head (no clip selected): its mixer strip
+  const audioTrack = useStore((s) => (s.trackSel && containerOf(s.project, s.comp).tracks.find((t) => t.id === s.trackSel)?.kind === 'audio' ? s.trackSel : null));
   const [kind, id, panel]: [string, string, React.ReactNode] =
     sel.section !== undefined && !comp ? ['tempo', String(sel.section), <TempoPanel index={sel.section} />]
       : sel.groupId ? ['group', sel.groupId, <GroupPanel id={sel.groupId} />]
         : sel.trans ? ['trans', sel.trans, <TransitionPanel id={sel.trans} />]
+          : layer?.kind === 'audio' ? ['audio', layer.id, <AudioClipInspector layer={layer} />]
           : layer ? ['layer', layer.id, <PickScope.Provider value={layer.id}><LayerInspector layer={layer} /></PickScope.Provider>]
+            : audioTrack ? ['track', audioTrack, <AudioTrackInspector id={audioTrack} />]
             : comp ? ['comp', comp, <CompPanel id={comp} />]
               : ['project', '', <ProjectPanel />];
   return <InspShell kind={kind} sig={`${kind}:${id}`}>{panel}</InspShell>;
@@ -126,6 +134,16 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           <div className="hint">Edit the .frag file, save, and the clip recompiles. Header lines <code>// @param</code> and <code>// @tex</code> define the controls below.</div>
         </Section>
       ) : null}
+      {isScriptId(layer.gen) ? (
+        <Section title="Script" key={`js${assetVer}`}>
+          <div className="shader-row">
+            <span className="scene-file" title={`edit ${scriptFile(layer.gen).startsWith(SCRIPT_LIB) ? 'the file in mvgen/generators (every project uses it)' : 'the file in your code editor'} — it reloads on save`}>{scriptFile(layer.gen).replace(SCRIPT_LIB, 'mvgen/generators/')}</span>
+            <button onClick={() => void loadScript(scriptFile(layer.gen!), true)} title="read the file again"><L.RefreshCw /></button>
+          </div>
+          {scriptError(layer.gen) ?? scriptDataError(layer.gen, layer.params) ? <pre className="scene-error">{scriptError(layer.gen) ?? scriptDataError(layer.gen, layer.params)}</pre> : null}
+          <div className="hint">Edit the .js file, save, and the clip redraws. Header lines <code>// @param</code>, <code>// @data</code> and <code>// @image</code> define the controls below; the file's <code>draw(g)</code> draws each frame.{scriptInfo(layer.gen)?.desc ? ` ${scriptInfo(layer.gen)!.desc}` : ''}</div>
+        </Section>
+      ) : null}
       {isRigId(layer.gen) ? (
         <Section title="Skeleton" key={`rig${assetVer}`}>
           <div className="grid2">
@@ -175,6 +193,7 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         <TrackPick layer={layer} />
         <TransSummary layer={layer} />
       </Section>
+      {layer.kind === 'video' ? <SoundPanel layer={layer} /> : null}
       <EffectsPanel layer={layer} />
       {groups.map(([g, defs]) => (
         <Section key={g} title={g} defaultOpen={g !== 'Look' && g !== 'Tint' && g !== '3D' && !g.startsWith('Bone')}>
@@ -192,6 +211,54 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
       ))}
       <MasksPanel layer={layer} />
     </div>
+  );
+};
+
+/** A video clip's own sound: on / off (extracted from the video the first time), level, the Wave editor. */
+const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
+  const [busy, setBusy] = useState(false);
+  const s = layer.sound;
+  const on = !!s?.on;
+  const remapped = isRemapped(layer);
+  const speed = typeof layer.params.speed === 'number' ? layer.params.speed : 1;
+  const edited = !!s?.src?.startsWith('wave:');
+  const ids = () => { const sel = store.state.sel; return sel.layerIds?.includes(layer.id) ? sel.layerIds : [layer.id]; };
+  const split = useStore((st) => splitOf(layer, st.project));
+  if (split) {
+    // its sound lives on an audio track now: that clip is where it is edited
+    return (
+      <Section title="Sound">
+        <div className="dim">The sound is on its own track, as the audio clip “{split.name}”. This clip stays silent.</div>
+        <div className="row">
+          <button onClick={() => store.set({ sel: { layerId: split.id } })}><L.Volume2 /> Select its audio clip</button>
+          <button onClick={() => mergeAudio(ids())} title="delete the audio clip and let the video play its sound again"><L.Undo2 /> Put it back</button>
+        </div>
+      </Section>
+    );
+  }
+  return (
+    <Section title="Sound" defaultOpen={on}>
+      <BoolProp id="l.sound" label="Play its sound" hint="the video's own audio, mixed with the song (the preview and the render); extracted to a WAV the first time"
+        value={on} onChange={(v) => { setBusy(true); void setSound(ids(), v).finally(() => setBusy(false)); }} />
+      {busy ? <div className="dim">extracting the sound…</div> : null}
+      {layer.media ? (
+        <div className="row">
+          <button disabled={busy || remapped} onClick={() => { setBusy(true); void splitAudio(ids()).finally(() => setBusy(false)); }}
+            title="the sound becomes an audio clip on its own track (same place, speed and fades) and this clip goes silent: trim, move, level, pan, effects and the Wave editor, like any audio"><L.Split /> Split audio to its own track</button>
+        </div>
+      ) : null}
+      {s ? (
+        <>
+          <NumProp id="l.soundGain" label="Level (dB)" hint="on top of the clip's fades" value={s.gain ?? 0} step={0.1} min={-36} max={12} slider
+            onChange={(v) => setSoundGain(layer.id, v)} />
+          <div className="row">
+            <button onClick={() => void openClip(layer.id)} title="cuts, copy / paste, levels on a curve, down to the sample — the clip plays the edit until you bake it"><L.AudioLines /> Edit in Wave{edited ? ' (edited)' : ''}</button>
+          </div>
+          {on && remapped ? <div className="dim">Silent while its time is remapped.</div> : on && speed !== 1 ? <div className="dim">Plays at {speed}× (the pitch follows).</div> : null}
+          <div className="dim mono">{s.src.startsWith('wave:') ? 'a Wave edit (not baked)' : s.src}</div>
+        </>
+      ) : null}
+    </Section>
   );
 };
 
@@ -544,7 +611,7 @@ const GroupPanel: React.FC<{ id: string }> = ({ id }) => {
           <button onClick={() => setMembersEnabled(id, !members.some((l) => l.enabled))}>{members.some((l) => l.enabled) ? 'Hide all' : 'Show all'}</button>
           <button onClick={() => ungroup(id)}>Ungroup</button>
         </div>
-        <div className="hint">Focus filters the timeline to these layers; playback, audio, lyrics and the storyboard are unchanged and other groups keep playing. Drag the group bar to move all members; drag it up/down to change row.</div>
+        <div className="hint">Focus filters the timeline to these layers; playback, audio and lyrics are unchanged and other groups keep playing. Drag the group bar to move all members; drag it up/down to change row.</div>
       </Section>
       <Section id="Group layers" title={`Layers (${members.length})`}>
         {members.map((l) => (
@@ -579,8 +646,8 @@ const SourcePanel: React.FC<{ layer: Layer; name: React.ReactNode }> = ({ layer,
       <div className="src-body">
         <div className="src-name">{name}<span className="tag">{layer.kind === 'comp' ? 'composition' : layer.kind}</span></div>
         {missing ? <div className="warn">source missing</div> : null}
-        {item && !item.remote ? <div className="src-path" title="path relative to the project folder">{item.src}</div> : null}
-        <div className="dim">{comp ? `composition · ${comp.duration.toFixed(2)}s · ${comp.layers.length} clips` : item ? `${item.kind} · ${item.width}×${item.height}${item.kind === 'video' ? ` · ${item.duration.toFixed(2)}s` : ''}${item.remote ? ' · streamed' : ''}${item.outside ? ' · outside the media folders' : ''}` : 'not in the project media'}</div>
+        {item ? <div className="src-path" title="path relative to the project folder">{item.src}</div> : null}
+        <div className="dim">{comp ? `composition · ${comp.duration.toFixed(2)}s · ${comp.layers.length} clips` : item ? `${item.kind} · ${item.width}×${item.height}${item.kind === 'video' ? ` · ${item.duration.toFixed(2)}s` : ''}${item.outside ? ' · outside the media folders' : ''}` : 'not in the project media'}</div>
         <div className="btns">
           <MediaPick value={value} onPick={relink} title="relink this clip to other media (timing, transform, keys and masks stay)"
             opts={[...(missing && value ? [{ value, label: `${value} (missing)` }] : []), ...footageOpts(media, comps, 'any', (id) => canPlace({ kind: 'comp', id }))]} />
@@ -602,6 +669,7 @@ const TrackPick: React.FC<{ layer: Layer }> = ({ layer }) => {
 const CompPanel: React.FC<{ id: string }> = ({ id }) => {
   const c = useStore((s) => s.project.comps?.find((x) => x.id === id));
   const project = useStore((s) => s.project);
+  const canBack = useStore((s) => s.compTrail.length > 0);
   if (!c) return <ProjectPanel />;
   const uses = compUses(project, id);
   const aud = auditionOf(project, id);
@@ -629,7 +697,9 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
         <PlainProp id="c.tracks" label="Tracks"><span>{c.tracks.length} · {c.layers.length} clips</span></PlainProp>
         <PlainProp id="c.used" label="Used"><span>{uses.length}× {uses.length ? <span className="dim">({uses.map((u) => fmtTime(u.layer.start)).slice(0, 4).join(', ')}{uses.length > 4 ? '…' : ''})</span> : null}</span></PlainProp>
         <div className="btns" style={{ marginTop: 8 }}>
-          <button onClick={() => exitComp()}><L.ArrowLeft /> Back out <i className="dim">Esc</i></button>
+          {canBack
+            ? <button onClick={() => exitComp()}><L.ArrowLeft /> Back out <i className="dim">Esc</i></button>
+            : <button onClick={() => showComp(null)} title="a timeline of its own (placed nowhere): switch to the main one"><L.ArrowLeft /> Main timeline</button>}
           <button onClick={() => store.set({ mediaSel: srcKey({ kind: 'comp', id }) })}>Show in Media</button>
         </div>
         <div className="hint">
@@ -667,13 +737,20 @@ const FlowSettings: React.FC<{ opts: FlowOpts; set: (o: FlowOpts) => void; test:
   return (
     <div className="flow-set">
       <div className="flow-sum" data-anchor="s:flowSettings" onClick={() => insp.setOpen('flowSettings', !open)}>
-        {open ? <L.ChevronDown /> : <L.ChevronRight />} Settings <span className="dim">{opts.interp} · {opts.flowSide}px · {opts.iters} it{opts.model === 'small' ? ' · small' : ''}{test ? ` · test ${test}s` : ''}</span>
+        {open ? <L.ChevronDown /> : <L.ChevronRight />} Settings <span className="dim">{opts.engine === 'apple' ? `Apple · ${opts.appleQuality}` : `${opts.interp} · ${opts.flowSide}px · ${opts.iters} it${opts.model === 'small' ? ' · small' : ''}`}{test ? ` · test ${test}s` : ''}</span>
       </div>
       {open || filtering ? (
         <>
+          {sel('engine', 'Engine', 'Apple: macOS\'s own frame-rate conversion (VideoToolbox, GPU / Neural Engine) — about 50× faster than RAFT and as good or better on our footage; its only setting is Mode · RAFT: optical flow + our in-between builder, every setting below', [['apple', 'Apple (fast)'], ['raft', 'RAFT']])}
+          {opts.engine === 'apple' ? <>
+            {sel('appleQuality', 'Mode', 'normal or quality-first processing in Apple\'s frame-rate conversion (quality is a little slower)', [['normal', 'normal'], ['quality', 'quality']])}
+            <SelectProp id="flow.test" label="Test" hint="compute only the first seconds of the range, to try settings quickly (the copy then covers only that part — compute again for the whole range)" search="optical flow"
+              value={String(test)} options={[['0', 'whole range'], ['2', 'first 2 s'], ['4', 'first 4 s'], ['8', 'first 8 s']]} onChange={(v) => setTest(Number(v))} />
+            {rng('crf', 'Quality', 'x264 CRF of the final copy: lower = bigger file, fewer artefacts (16 default)', 8, 28, 1)}
+          </> : <>
           <div className="flow-presets">
             {Object.keys(FLOW_PRESETS).map((k) => <button key={k} onClick={() => set({ ...opts, ...FLOW_PRESETS[k] })} title={JSON.stringify(FLOW_PRESETS[k])}>{k}</button>)}
-            <button onClick={() => set({ ...FLOW_DEFAULTS })} title="back to the defaults">Reset</button>
+            <button onClick={() => set({ ...FLOW_DEFAULTS, engine: opts.engine })} title="RAFT's settings back to the defaults">Reset</button>
           </div>
           <SelectProp id="flow.test" label="Test" hint="compute only the first seconds of the range, to try settings quickly (the copy then covers only that part — compute again for the whole range)" search="optical flow"
             value={String(test)} options={[['0', 'whole range'], ['2', 'first 2 s'], ['4', 'first 4 s'], ['8', 'first 8 s']]} onChange={(v) => setTest(Number(v))} />
@@ -688,6 +765,7 @@ const FlowSettings: React.FC<{ opts: FlowOpts; set: (o: FlowOpts) => void; test:
           {rng('occ', 'Occlusion', 'tolerance of the forward/backward check: below 1 more pixels count as hidden and are taken from the frame that sees them; above 1 fewer', 0.2, 4, 0.1)}
           {sel('warp', 'Resample', 'how frames are sampled when warped: bicubic is a little sharper, slower', [['bilinear', 'bilinear'], ['bicubic', 'bicubic']])}
           {rng('crf', 'Quality', 'x264 CRF of the final copy: lower = bigger file, fewer artefacts (16 default)', 8, 28, 1)}
+          </>}
         </>
       ) : null}
     </div>
@@ -724,7 +802,7 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
   const fmt = (v: number) => v.toFixed(2);
   return (
     <div className={`flowbox ${on ? 'on' : ''}`}>
-      {item.remote ? <div className="hint">Streamed clip — download it first (storyboard) to compute flow.</div> : busy ? (
+      {busy ? (
         <>
           <div className="flow-st">{job!.state === 'queued' ? 'queued…' : `computing ×${job!.meta.factor} · ${fmt(job!.meta.from)}–${job!.meta.to === null ? 'end' : fmt(job!.meta.to)}s · ${job!.done}/${job!.total || '?'} frames${job!.etaMs !== null ? ` · ${Math.ceil(job!.etaMs / 60000)} min left` : ''}`}</div>
           <div className="mp-scan-bar"><span style={{ width: `${pct ?? 0}%` }} /></div>
@@ -733,7 +811,7 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
       ) : (
         <>
           <div className="flow-st">
-            {have ? <>flow ×{have} · source {fmt(item.flow!.from ?? 0)}–{fmt(item.flow!.to ?? item.duration)}s{item.flow!.params ? <span className="dim" title={JSON.stringify(item.flow!.params)}> · {String(item.flow!.params.interp)} {String(item.flow!.params.flow_side)}px {String(item.flow!.params.iters)}it</span> : null}</> : <span className="dim">no flow computed for this clip</span>}
+            {have ? <>flow ×{have} · source {fmt(item.flow!.from ?? 0)}–{fmt(item.flow!.to ?? item.duration)}s{item.flow!.params ? <span className="dim" title={JSON.stringify(item.flow!.params)}> · {item.flow!.params.engine === 'apple' ? `Apple ${String(item.flow!.params.quality)}` : `${String(item.flow!.params.interp)} ${String(item.flow!.params.flow_side)}px ${String(item.flow!.params.iters)}it`}</span> : null}</> : <span className="dim">no flow computed for this clip</span>}
             {have && !covered ? <span className="warn"> · this clip uses {fmt(win.from)}–{fmt(win.to)}s, outside it</span> : null}
             {have && covered && have < want ? <span className="warn"> · {slowed ? 'slowest speed' : 'speed'} {speed} wants ×{want}</span> : null}
           </div>
@@ -745,7 +823,7 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
           </div>
           <div className="btns">
             <button className={ok ? '' : 'accent'} onClick={() => go(Math.max(want, ok ? have : want))}
-              title={`RAFT optical flow over source ${fmt(range.from)}–${fmt(range.to)}s only (what the flow-enabled clips of this footage use, ± ${FLOW_HANDLE}s), ${want - 1} in-between frame(s) per frame. Offset / speed / loop stay as they are.`}>
+              title={`${opts.engine === 'apple' ? 'Apple frame-rate conversion' : 'RAFT optical flow'} over source ${fmt(range.from)}–${fmt(range.to)}s only (what the flow-enabled clips of this footage use, ± ${FLOW_HANDLE}s), ${want - 1} in-between frame(s) per frame. Offset / speed / loop stay as they are.`}>
               {ok ? <><L.RefreshCw /> Recompute</> : <><L.Waves /> Compute flow ×{want}</>} <span className="dim">{fmt(range.from)}–{fmt(range.to)}s</span>
             </button>
             {[2, 4, 8].filter((f) => f !== want).map((f) => <button key={f} onClick={() => go(f)} title={`compute ×${f} instead (same range)`}>×{f}</button>)}

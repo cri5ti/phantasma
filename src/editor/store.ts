@@ -5,9 +5,8 @@ import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
 import { Tempo } from '../core/tempo';
 import { alignProject, frameCount } from '../core/frames';
-import { emptyStoryboard } from '../core/storyboard';
 import { auditionOf, containerOf } from '../core/timeline';
-import type { MediaItem, Project, StockRef, Storyboard } from '../core/types';
+import type { BoardItem, MediaItem, Project } from '../core/types';
 import type { ActionEntry } from '../core/history';
 import type { Src } from './tracks';
 import { attribute } from './history/scopes';
@@ -45,7 +44,7 @@ export interface KeyRef {
 }
 
 /** the stages, in top-bar order */
-export const MODES = ['plan', 'lyrics', 'daw', 'media', 'edit', 'render'] as const;
+export const MODES = ['plan', 'lyrics', 'script', 'daw', 'wave', 'media', 'edit', 'render'] as const;
 export type Mode = (typeof MODES)[number];
 
 export interface UIState {
@@ -73,24 +72,18 @@ export interface UIState {
   taps: number[];
   /** the open stage (top-bar tabs) */
   mode: Mode;
-  /** Media stage sub-tab */
-  mediaTab: 'library' | 'stock';
   /** long-running action (AI, search, download) */
   busy: string | null;
   /** run shown in the AI log tab (null = newest) */
   aiRun: string | null;
-  /** thumbnail being hovered (enlarged floating preview) */
-  hoverRef: { ref: StockRef; x: number; y: number; w: number; h: number } | null;
-  /** clip shown big over the player */
-  peek: StockRef | null;
   /** a clip of the open composition shown alone on the player, the others faded on the timeline */
   isolate: string | null;
   /** "Match shot" waiting for a click on the reference clip: the clips (ids) it will grade; `cut`: from the frames where the two clips meet */
   matchPick: { ids: string[]; cut: boolean } | null;
   /** timeline shows only this group's layers (playback unchanged) */
   focusGroup: string | null;
-  /** right-click menu on a footage thumbnail */
-  footMenu: { x: number; y: number; ref: StockRef } | null;
+  /** right-click menu on a footage thumbnail: send it to the Plan's default board */
+  footMenu: { x: number; y: number; media: string } | null;
   /** tracks expanded into dopesheet key rows */
   dope: string[];
   /** params shown in the timeline's graph rows (dopesheet.ts graphId: track | param path) */
@@ -175,6 +168,8 @@ class Store {
   private ptr = 0;
   private seq = 0;
   private lastMerge: { key: string; at: number } | null = null;
+  /** an outside agent acting (editor/mcpBridge.ts): the actions it makes say so in the history ("Agent · …") */
+  actor: string | null = null;
   private saveTimer: any = null;
   /** time is kept outside the main state so playback doesn't re-render the world */
   time = 0;
@@ -204,11 +199,8 @@ class Store {
       histVer: 0,
       taps: [],
       mode: !project.audio ? 'lyrics' : 'edit',
-      mediaTab: 'library',
       busy: null,
       aiRun: null,
-      hoverRef: null,
-      peek: null,
       isolate: null,
       matchPick: null,
       focusGroup: null,
@@ -311,7 +303,9 @@ class Store {
    */
   edit(fn: (d: Draft<Project>) => void, opts?: string | EditOpts) {
     const merge = typeof opts === 'string' ? opts : opts?.merge;
-    const label = typeof opts === 'object' ? opts.label : undefined;
+    const label0 = typeof opts === 'object' ? opts.label : undefined;
+    const by = (l: string) => (this.actor && !l.startsWith(`${this.actor} · `) ? `${this.actor} · ${l}` : l);
+    const label = label0 !== undefined ? by(label0) : undefined;
     const own = typeof opts === 'object' ? opts.scope : undefined;
     const attr = (x: Project, y: Project) => { const r = attribute(x, y, merge); return own ? { ...r, scopes: [own, ...r.scopes.filter((s) => s !== own && s !== 'project')] } : r; };
     const before = this.state.project;
@@ -326,12 +320,12 @@ class Store {
       const step = this.steps[this.ptr];
       const a = attr(this.steps[this.ptr - 1].state, after);
       step.state = after;
-      step.e = { ...step.e, at: now, count: step.e.count + 1, scopes: a.scopes, label: label ?? (step.named ? step.e.label : a.label) };
+      step.e = { ...step.e, at: now, count: step.e.count + 1, scopes: a.scopes, label: label ?? (step.named ? step.e.label : by(a.label)) };
       if (label) step.named = true;
     } else {
       this.steps.splice(this.ptr + 1);
       const a = attr(before, after);
-      this.steps.push({ e: { id: ++this.seq, at: now, label: label ?? a.label, scopes: a.scopes, merge, count: 1 }, state: after, named: !!label });
+      this.steps.push({ e: { id: ++this.seq, at: now, label: label ?? by(a.label), scopes: a.scopes, merge, count: 1 }, state: after, named: !!label });
       if (this.steps.length > MAX_STEPS) this.steps.shift();
       this.ptr = this.steps.length - 1;
     }
@@ -380,11 +374,11 @@ class Store {
     this.set({ histVer: this.state.histVer + 1 });
   }
 
-  /** Mutate the storyboard (created on first use). */
-  editSB(fn: (d: Draft<Storyboard>) => void, merge?: string) {
+  /** Mutate the Plan's default board (created on first use). */
+  editMain(fn: (d: Draft<{ board: BoardItem[] }>) => void, merge?: string) {
     this.edit((p) => {
-      p.storyboard ??= emptyStoryboard();
-      fn(p.storyboard);
+      p.plan ??= { boards: [] };
+      fn((p.plan.main ??= { board: [] }) as Draft<{ board: BoardItem[] }>);
     }, merge);
   }
 

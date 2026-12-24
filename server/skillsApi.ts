@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { BUILTINS, isBuiltin, SKILL_NAME, SKILL_OUTPUTS, type Builtin, type FileScope, type Skill, type SkillOutput } from '../src/core/skills';
+import { BUILTINS, isBuiltin, isRetiredBuiltin, SKILL_NAME, SKILL_OUTPUTS, type Builtin, type FileScope, type Skill, type SkillOutput } from '../src/core/skills';
 import type { SkillQuestion } from '../src/core/types';
 
 type Send = (res: any, code: number, body: unknown) => void;
@@ -39,8 +39,8 @@ description: What this skill makes
 output: prompt
 # the kind of generation the prompt is for: image, video or text
 for: video
-# always sent along: brief, lyrics, sections
-context: [brief]
+# always sent along: lyrics, sections
+context: [lyrics]
 # auto = the model may ask when something is unclear · never
 questions: auto
 # asked before anything is sent (optional)
@@ -88,7 +88,7 @@ export function parseSkill(text: string, name: string, scope: FileScope, at: { d
   if (kind && !['text', 'image', 'video'].includes(kind)) errors.push('for: text, image or video');
   const list = (v: unknown): string[] => (v === undefined || v === null ? [] : Array.isArray(v) ? v.map(String) : String(v).split(',')).map((x) => x.trim()).filter(Boolean);
   const context = list(head.context).map((c) => c.replace(/^@/, '').toLowerCase());
-  for (const c of context) if (!isBuiltin(c)) errors.push(`context: “${c}” is not one of ${BUILTINS.join(', ')}`);
+  for (const c of context) if (!isBuiltin(c) && !isRetiredBuiltin(c)) errors.push(`context: “${c}” is not one of ${BUILTINS.join(', ')}`);
   const inputs = inputsOf(head.inputs, errors);
   for (const inc of list(head.include)) {
     const f = path.resolve(at.dir, inc);

@@ -23,7 +23,6 @@ export function matchProblem(l: Layer): string {
   const m = mediaOf(l);
   if (l.kind !== 'video' && l.kind !== 'image') return 'only footage and pictures can be matched';
   if (!m) return 'its media is missing';
-  if (m.remote) return 'its media is not downloaded yet';
   return '';
 }
 

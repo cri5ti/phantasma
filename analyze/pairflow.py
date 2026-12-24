@@ -40,6 +40,14 @@ import time
 import cv2
 import numpy as np
 
+# python.org builds of Python on macOS ship without a CA bundle, so torch's weight download (urllib) fails with
+# CERTIFICATE_VERIFY_FAILED; point it at certifi's or the system bundle unless the user set one
+if not os.environ.get("SSL_CERT_FILE"):
+    for _ca in ([__import__("certifi").where()] if __import__("importlib.util").util.find_spec("certifi") else []) + ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"]:
+        if os.path.exists(_ca):
+            os.environ["SSL_CERT_FILE"] = _ca
+            break
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 UFM_ID = "infinity1096/UFM-Base-DINOv2L-init"

@@ -1,12 +1,12 @@
-// Per-project view memory: stage (and Media sub-tab), timeline viewport + playhead, idea-board viewport, preview toggles.
+// Per-project view memory: stage, timeline viewport + playhead, idea-board viewport, preview toggles.
 // Saved in localStorage under a key derived from the project folder, and mirrored into the URL fragment
-// (#p=…&m=media&tab=stock&t=62.50&z=12&s=30&bv=10,-40,0.8) so a link reopens the same view.
+// (#p=…&m=media&t=62.50&z=12&s=30&bv=10,-40,0.8) so a link reopens the same view.
 // Precedence on load: URL fragment (when it belongs to this project) > localStorage > defaults.
 import { MODES, store, type Mode, type UIState, maxZoom } from './store';
+import { compPath, compTree } from '../core/timeline';
 
 export interface ViewState {
   mode?: Mode;
-  tab?: UIState['mediaTab'];
   /** playhead (s) */
   t?: number;
   /** timeline px/s and left edge (s) */
@@ -34,7 +34,6 @@ function hash(s: string) {
 }
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32);
 
-const TABS: UIState['mediaTab'][] = ['library', 'stock'];
 /** a stage that still exists (saved views can name ones that were removed) */
 const modeOf = (v: unknown) => (MODES.includes(v as Mode) ? (v as Mode) : undefined);
 const num = (v: string | null) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
@@ -47,7 +46,6 @@ function parseHash(h: string): { p?: string; v: ViewState } {
     p: q.get('p') ?? undefined,
     v: {
       mode: modeOf(q.get('m')),
-      tab: TABS.find((t) => t === q.get('tab')),
       t: num(q.get('t')),
       z: num(q.get('z')),
       s: num(q.get('s')),
@@ -64,7 +62,6 @@ function toHash(v: ViewState) {
   const q = new URLSearchParams();
   q.set('p', projectKey);
   if (v.mode) q.set('m', v.mode);
-  if (v.tab) q.set('tab', v.tab);
   if (v.t !== undefined) q.set('t', v.t.toFixed(2));
   if (v.z !== undefined) q.set('z', String(+v.z.toFixed(3)));
   if (v.s !== undefined) q.set('s', v.s.toFixed(2));
@@ -100,7 +97,6 @@ export function applyView(v: ViewState) {
   const p = store.state.project;
   const patch: Record<string, unknown> = {};
   if (modeOf(v.mode)) patch.mode = v.mode;
-  if (v.tab && TABS.includes(v.tab)) patch.mediaTab = v.tab;
   if (v.z !== undefined) patch.zoom = Math.max(1, Math.min(maxZoom(store.state.project.fps), v.z));
   if (v.s !== undefined) patch.scroll = Math.max(0, Math.min(p.duration, v.s));
   if (v.proxies !== undefined) patch.useProxies = v.proxies;
@@ -109,7 +105,9 @@ export function applyView(v: ViewState) {
   if (v.c !== undefined) {
     const has = !!p.comps?.some((x) => x.id === v.c);
     patch.comp = has ? v.c : null;
-    patch.compTrail = has ? [{ comp: null, t: 0, zoom: patch.zoom ?? store.state.zoom, scroll: 0 }] : [];
+    // the way back is its place in the hierarchy (none for a timeline of its own)
+    const up = has ? (compPath(compTree(p), v.c) ?? [v.c]).slice(0, -1) : [];
+    patch.compTrail = up.map((c) => ({ comp: c, t: 0, zoom: patch.zoom ?? store.state.zoom, scroll: 0 }));
   }
   const groups = (patch.comp ? p.comps?.find((x) => x.id === patch.comp)?.groups : p.groups) ?? [];
   if (v.g !== undefined) patch.focusGroup = groups.some((x) => x.id === v.g) ? v.g : null;
@@ -128,7 +126,7 @@ function seekWhenReady(t: number, tries = 40) {
 function current(): ViewState {
   const s = store.state;
   return {
-    mode: s.mode, tab: s.mediaTab, t: store.time, z: s.zoom, s: s.scroll, bv: boardView.current,
+    mode: s.mode, t: store.time, z: s.zoom, s: s.scroll, bv: boardView.current,
     proxies: s.useProxies, res: s.previewScale, g: s.focusGroup ?? undefined,
     c: s.comp ?? undefined,
   };
@@ -159,7 +157,7 @@ export function startViewSync() {
   let prev = current();
   store.subscribe(() => {
     const s = store.state;
-    if (s.mode !== prev.mode || s.mediaTab !== prev.tab || s.zoom !== prev.z || s.scroll !== prev.s
+    if (s.mode !== prev.mode || s.zoom !== prev.z || s.scroll !== prev.s
       || s.useProxies !== prev.proxies || s.previewScale !== prev.res || (s.focusGroup ?? undefined) !== prev.g
       || (s.comp ?? undefined) !== prev.c) {
       prev = current();

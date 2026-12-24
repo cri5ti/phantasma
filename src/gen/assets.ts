@@ -19,7 +19,7 @@ export const mediaItems = () => mediaMap;
 export function resolveRef(ref: string): string | null {
   if (!ref) return null;
   const m = mediaMap.get(ref);
-  if (m) return m.remote ? m.src : assetFn(m.src);
+  if (m) return assetFn(m.src);
   if (/^https?:\/\//.test(ref)) return ref;
   return /\.[a-z0-9]{2,5}$/i.test(ref) ? assetFn(ref) : null;
 }

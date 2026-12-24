@@ -192,7 +192,7 @@ export function selectBlock(id: string, e: { shiftKey: boolean; ctrlKey: boolean
 const NO_CARDS: import('../../core/types').BoardItem[] = [];
 export const SheetView: React.FC = () => {
   const s = useSheet();
-  const cards = useStore((x) => x.project.storyboard?.board) ?? NO_CARDS;
+  const cards = useStore((x) => x.project.plan?.main?.board) ?? NO_CARDS;
   const zoom = useLx((x) => x.zoom);
   const editing = useLx((x) => x.editing);
   const raw = useLx((x) => x.raw);

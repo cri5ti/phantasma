@@ -2,7 +2,7 @@
 // project folder, where the Media panel lists it too (so it can be imported back).
 import { exportFcpxml } from '../core/fcpxmlExport';
 import { store } from './store';
-import { task } from './storyActions';
+import { task } from './mediaActions';
 
 /** the Media panel looks for timeline files again */
 export const TIMELINES_CHANGED = 'mv-timelines-changed';

@@ -3,7 +3,7 @@ name: video_gen
 description: A video prompt for one shot, with camera, places and continuity thought through
 output: prompt
 for: video
-context: [brief]
+context: [lyrics]
 questions: auto
 include: [camera.md]
 inputs:
@@ -22,10 +22,10 @@ Think through every item below before writing. Put in what matters for this shot
 3. **Primary location** – the place we are in: surfaces, depth, what the subject touches.
 4. **Secondary location** – what is seen beyond it: through a window, down the street, on the horizon.
 5. **Background** – what moves or lives back there (people, traffic, weather, light changes), and what must stay still.
-6. **Light and colour** – time of day, direction and quality of light, the palette, following the look in the brief.
+6. **Light and colour** – time of day, direction and quality of light, the palette, following the look of the references and the cards.
 7. **Camera** – shot size, angle, lens, movement and its speed (see the camera notes). End with “Camera: …”.
 8. **Continuity** – what has to match the references and the shots around it: wardrobe, props, side of frame, weather.
 9. **Avoid** – only if there is a real risk: text in frame, extra people, warped hands, cuts.
 
 Ask me when the action or the location is unclear, or when two references contradict each other. Do not ask about
-things the brief or the references already settle.
+things the cards or the references already settle.

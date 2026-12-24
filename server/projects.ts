@@ -1,5 +1,5 @@
 // The projects root: every direct child folder is a project. Lists them with what each one has (lyrics, music,
-// storyboard, timeline, renders — the manager page's icons), keeps their tags, creates and renames them, and holds the
+// plan, timeline, renders — the manager page's icons), keeps their tags, creates and renames them, and holds the
 // server side of each opened project (server/projectApi.ts), made the first time it is asked for.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,11 +9,11 @@ export interface ProjectInfo {
   name: string;
   title: string;
   hasProject: boolean;
-  stages: { lyrics: boolean; sheet: boolean; synced: boolean; music: boolean; story: boolean; video: boolean; render: boolean };
+  stages: { lyrics: boolean; sheet: boolean; synced: boolean; music: boolean; plan: boolean; video: boolean; render: boolean };
   audio: string;
   duration: number;
   clips: number;
-  shots: number;
+  cards: number;
   renders: number;
   modified: number;
   /** folders with nothing phantasma-ish in them (only images, …) */
@@ -55,7 +55,8 @@ export function projectsRoot(root: string, base: string) {
     const lyricLines = p.lyrics?.lines?.length ?? 0;
     const sheetBlocks = p.sheet?.blocks?.length ?? 0;
     const srt = files.some((f) => /\.(srt|lrc)$/i.test(f)) || files.some((f) => /^lyrics/i.test(f));
-    const shots = p.storyboard?.shots?.length ?? 0;
+    // cards of the Plan (an older project keeps them on its storyboard board until it is opened once)
+    const cards = (p.plan?.main?.board?.length ?? p.storyboard?.board?.length ?? 0) + (p.plan?.boards ?? []).reduce((n: number, b: any) => n + (b?.board?.length ?? 0), 0);
     const clips = p.layers?.length ?? 0;
     const info = {
       name,
@@ -66,14 +67,14 @@ export function projectsRoot(root: string, base: string) {
         sheet: sheetBlocks > 0,
         synced: lyricLines > 0,
         music: audio.length > 0 || !!p.audio,
-        story: shots > 0,
+        plan: cards > 0,
         video: clips > 0,
         render: outs.length > 0,
       },
       audio: audio[0] ?? p.audio ?? '',
       duration: p.duration || 0,
       clips,
-      shots,
+      cards,
       renders: outs.length,
       modified: Math.max(pst?.mtimeMs ?? 0, ...outs, fs.statSync(dir).mtimeMs),
     };

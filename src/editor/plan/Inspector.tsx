@@ -4,7 +4,7 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { cardLabel, outgoing } from '../../core/lyricBoard';
-import { MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, fmt, imageUrl, inlineTags, sectionOfRef, TIMELINE, isBlock, blockName } from '../../core/plan';
+import { BOARD_LAYOUTS, cardImages, isVideoSrc, picAlts, withAlt, MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, fmt, imageUrl, inlineTags, sectionOfRef, TIMELINE, isBlock, blockName } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { useStore } from '../store';
 import { Img, NameScope, TextEditor } from './Card';
@@ -102,8 +102,16 @@ const FramePanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }
       <div className="pi-h"><span className="kind">Frame</span><b className="grow">{b.title || 'unlabelled'}</b></div>
       <div className="pi-body" key={b.id}>
         <input className="pi-title" placeholder="label (optional)" key={b.title ?? ''} defaultValue={b.title ?? ''} onBlur={(e) => { const v = e.target.value.trim(); if (v !== (b.title ?? '')) edit((x) => { x.title = v || undefined; }); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
-        <div className="pi-row"><label>size</label>{size('w', FRAME_W, FRAME_MIN_W)}<span className="dim">×</span>{size('h', FRAME_H, FRAME_MIN_H)}</div>
-        <div className="dim">{n} thing{n === 1 ? '' : 's'} directly in it. Drag cards in or out. While it is selected, drag it (its label or the empty space inside) to move it with its contents, or an edge to resize its bounds. Not selected, a drag inside it box-selects.</div>
+        <div className="pi-row"><label>layout</label>
+          <select value={b.layout ?? ''} onChange={(e) => edit((x) => { const v = e.target.value as BoardItem['layout'] | ''; if (v) x.layout = v; else delete x.layout; if (v === 'wrap' && !x.w) x.w = FRAME_W; })} onKeyDown={(e) => e.stopPropagation()}>
+            <option value="">auto (across what it is in)</option>
+            {BOARD_LAYOUTS.map((l) => <option key={l.id} value={l.id}>{l.label.toLowerCase()} — {l.hint}</option>)}
+          </select>
+        </div>
+        {b.layout === 'free'
+          ? <div className="pi-row"><label>size</label>{size('w', FRAME_W, FRAME_MIN_W)}<span className="dim">×</span>{size('h', FRAME_H, FRAME_MIN_H)}</div>
+          : <div className="pi-row"><label>width</label>{b.w === undefined && b.layout !== 'wrap' ? <button onClick={() => edit((x) => { x.w = FRAME_W; })} title="a fixed width: a column's cards get as wide as it is">as wide as what it holds</button> : <>{size('w', FRAME_W, FRAME_MIN_W)}{b.layout !== 'wrap' ? <button onClick={() => edit((x) => { delete x.w; })} title="as wide as what it holds">auto</button> : null}</>}</div>}
+        <div className="dim">{n} thing{n === 1 ? '' : 's'} directly in it. {b.layout === 'free' ? 'Drag cards in or out; they stay where they are put. While it is selected, drag it (its label or the empty space inside) to move it with its contents, or an edge to resize its bounds.' : 'It lays them out itself, in order: drag a card to where it should go (the line shows where), Ctrl/⌘ while letting go places it absolutely. It is as tall as what it holds.'} Not selected, a drag inside it box-selects.</div>
       </div>
     </div>
   );
@@ -178,6 +186,53 @@ const GenerateImage: React.FC<{ b: BoardItem; boardId: string; prompt: string }>
   );
 };
 
+/** a description per picture (the alt text of its ![…](src)): shown on hover, searched, read by the AI */
+const PicDescriptions: React.FC<{ b: BoardItem; edit: (fn: (x: BoardItem) => void) => void }> = ({ b, edit }) => {
+  const pics = cardImages(b);
+  if (!pics.length) return null;
+  const alts = picAlts(b);
+  return (
+    <>
+      <div className="pi-sec">Picture descriptions</div>
+      {pics.map((src) => (
+        <div key={src} className="pi-row pi-alt">
+          {isVideoSrc(src) ? <span className="pi-alt-pic"><L.Film /></span> : <Img className="pi-alt-pic" src={imageUrl(src)} title={src} />}
+          <input defaultValue={alts.get(src) ?? ''} key={`${src}:${alts.get(src) ?? ''}`} placeholder="what is in it — subject, framing, light, mood"
+            onBlur={(e) => { const v = e.target.value.trim(); if (v !== (alts.get(src) ?? '')) edit((x) => { const w = withAlt(x, src, v); if (w) { x.text = w.text; x.image = w.image; } }); }}
+            onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+        </div>
+      ))}
+    </>
+  );
+};
+
+/** free key → value metadata (mood, shot, lens, status…): edit a value, clear it to remove, add one at the bottom */
+const MetaFields: React.FC<{ b: BoardItem; edit: (fn: (x: BoardItem) => void) => void }> = ({ b, edit }) => {
+  const [k, setK] = useState('');
+  const entries = Object.entries(b.meta ?? {});
+  const put = (key: string, v: string) => edit((x) => {
+    const m = { ...(x.meta ?? {}) };
+    if (v.trim()) m[key] = v.trim(); else delete m[key];
+    if (Object.keys(m).length) x.meta = m; else delete x.meta;
+  });
+  const keyDown = (e: React.KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); };
+  return (
+    <>
+      <div className="pi-sec">Details</div>
+      {entries.map(([key, v]) => (
+        <div key={key} className="pi-row">
+          <label title={key}>{key}</label>
+          <input defaultValue={v} key={`${key}:${v}`} placeholder="(cleared: removed)" onBlur={(e) => { if (e.target.value.trim() !== v) put(key, e.target.value); }} onKeyDown={keyDown} />
+        </div>
+      ))}
+      <div className="pi-row pi-meta-new">
+        <input value={k} onChange={(e) => setK(e.target.value)} placeholder="+ field" onKeyDown={keyDown} />
+        <input key={entries.length} placeholder="value" disabled={!k.trim()} onBlur={(e) => { const key = k.trim().slice(0, 40); if (key && e.target.value.trim()) { put(key, e.target.value); setK(''); } }} onKeyDown={keyDown} />
+      </div>
+    </>
+  );
+};
+
 const CardPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }> = ({ b, cards, boardId }) => {
   const edit = (fn: (x: BoardItem) => void, merge?: string) => editBoard(boardId, (d) => { const x = d.board.find((y) => y.id === b.id); if (x) fn(x); }, merge);
   const pageSize = useStore((s) => (b.page && boardExists(s.project, b.page) ? boardCards(s.project, b.page).length : -1));
@@ -209,6 +264,8 @@ const CardPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }>
           <input defaultValue={b.tags.join(', ')} key={b.tags.join(',')} placeholder="comma separated" onBlur={(e) => edit((x) => { x.tags = e.target.value.split(',').map((t) => t.trim().replace(/^#/, '').toLowerCase()).filter(Boolean); })} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
         </div>
         {inlineTags(b.text).length ? <div className="pi-row"><label /><div className="pi-chips">{inlineTags(b.text).map((t) => <span key={t} className="chip" title="written in the text">#{t}</span>)}</div></div> : null}
+        <PicDescriptions b={b} edit={edit} />
+        <MetaFields b={b} edit={edit} />
 
         {b.kind !== 'group' && b.kind !== 'ref' ? (
           <>

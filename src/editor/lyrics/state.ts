@@ -2,7 +2,6 @@
 import type { Draft } from 'immer';
 import { useRef, useSyncExternalStore } from 'react';
 import { emptySheet, sheetDuration, sheetToText, SheetClock } from '../../core/sheet';
-import { emptyStoryboard } from '../../core/storyboard';
 import type { LyricSheet } from '../../core/types';
 import { syncFromSheet } from '../history/scopes';
 import { store, useStore } from '../store';
@@ -113,8 +112,8 @@ export function clockOf(s: LyricSheet) {
 }
 
 /**
- * Mutate the sheet (one undo step; `merge` coalesces drags). The storyboard brief's lyrics follow the sheet, and a
- * project without a song gets its duration from the sheet.
+ * Mutate the sheet (one undo step; `merge` coalesces drags). A project without a song gets its
+ * duration from the sheet.
  */
 export function editSheet(fn: (d: Draft<LyricSheet>) => void, merge?: string) {
   store.edit((p) => {

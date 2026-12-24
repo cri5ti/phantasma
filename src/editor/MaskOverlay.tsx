@@ -4,6 +4,10 @@
 //                               click the first point / Enter / double-click = close · Esc = stop
 //   otherwise:  drag a point, a handle or (inside a shape) the whole shape · click an edge = add a point there
 //               double-click a point = corner ↔ smooth · Alt+drag a handle = move it alone · Alt+click / right-click a point = delete it
+//               drag on the empty player = a box that selects the points in it · Cmd/Ctrl+click a point (or a shape) = add / take it
+//               from the selected points · drag one of several selected points = move them all · Delete = delete the selected points
+//               (the middle button pans a zoomed view)
+//               Shift (while dragging or placing a point) = snap to the horizontal / vertical axis of the player
 //               Delete = delete the shape · Esc = deselect, then hide the controls
 // Coordinates: an SVG in stage units over the letterboxed player; getScreenCTM handles fit + zoom / pan. Points live in the
 // mask's space (the clip's, or the canvas's): maskFrame carries them to the player, and back for editing.
@@ -11,7 +15,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { inside, nearestOnEdge, shapePts, smoothHandles, splitAt, svgPath, type Pt } from '../core/maskPath';
 import { containerOf } from '../core/timeline';
 import type { MaskPoint, MaskShape } from '../core/types';
-import { addShape, editPts, editTopology, maskFrame, removeShape, round1, setMaskEdit } from './maskEdit';
+import { addShape, editPts, editPtsOf, editTopology, maskFrame, removeShape, round1, setMaskEdit } from './maskEdit';
 import { store, useStore, useTempo, useTime } from './store';
 import { hideTip, tip } from './toast';
 
@@ -19,6 +23,8 @@ type Which = 'i' | 'o';
 type Drag =
   | { kind: 'pt'; shape: string; i: number; start: Pt; base: Pt }
   | { kind: 'shape'; shape: string; start: Pt; base: Pt[] }
+  | { kind: 'group'; start: Pt; items: { shape: string; i: number; base: Pt }[] }
+  | { kind: 'box'; a: Pt; b: Pt; add: boolean }
   | { kind: 'handle'; shape: string; i: number; which: Which; alt: boolean }
   | { kind: 'pull'; shape: string; i: number };
 
@@ -29,6 +35,7 @@ type Hit =
   | { k: 'edge'; shape: string; seg: number; t: number; q: Pt }
   | { k: 'shape'; shape: string };
 type Hot = (Hit | { k: 'first' }) & { alt: boolean };
+const pkey = (shape: string, i: number) => `${shape}:${i}`;
 const hotKey = (h: Hot | null) => (h ? JSON.stringify(h) : '');
 
 const HELP = [
@@ -36,6 +43,8 @@ const HELP = [
   'Click: a corner point · click and drag: a curve · click the first point, Enter or double-click: close the shape · Esc: stop',
   'Drag a point, a handle or a whole shape · click an edge: add a point · double-click a point: corner ↔ smooth',
   'Alt+click a point: delete it · Alt+drag a handle: move it alone · Delete: delete the shape · Esc: deselect, then hide the controls',
+  'Drag on the empty player: a box that selects points · Cmd/Ctrl+click: add / remove a point (or a whole shape) · drag a selected point: move them all',
+  'Hold Shift while dragging or placing a point: snap to the horizontal / vertical axis',
   'Drag the empty player to pan a zoomed view. The mask button under the player shows / hides all this.',
   'Keyframes: the ◇ on a shape’s Path row (Inspector). With keys, moving points sets a key at the playhead.',
 ];
@@ -62,6 +71,8 @@ const Editor: React.FC = () => {
   const [hover, setHover] = useState<Pt | null>(null);
   const [hot, setHot] = useState<Hot | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [picks, setPicks] = useState<ReadonlySet<string>>(new Set()); // the selected points ("shape:index"), when there are several
+  const [box, setBox] = useState<{ a: Pt; b: Pt } | null>(null); // the selection box, in stage units
   const [k, setK] = useState(1); // stage units per screen px
   const path = layer && mask?.kind === 'path' ? mask : null;
   const layerId = layer?.id, maskId = path?.id;
@@ -89,11 +100,11 @@ const Editor: React.FC = () => {
   }, []);
 
   // keys ahead of the editor's shortcuts (Delete would delete the clip, Esc clears the selection)
-  const live = useRef({ shapes, shapeId, drawing, layerId, maskId });
-  live.current = { shapes, shapeId, drawing, layerId, maskId };
+  const live = useRef({ shapes, shapeId, drawing, layerId, maskId, picks });
+  live.current = { shapes, shapeId, drawing, layerId, maskId, picks };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      const { shapes, shapeId, drawing, layerId, maskId } = live.current;
+      const { shapes, shapeId, drawing, layerId, maskId, picks } = live.current;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey) return;
       const eat = () => { e.preventDefault(); e.stopImmediatePropagation(); };
@@ -102,8 +113,18 @@ const Editor: React.FC = () => {
       else if (e.key === 'Escape') {
         eat();
         if (drawing) finish(layerId, maskId, shapes.find((s) => s.id === drawing));
+        else if (picks.size) setPicks(new Set());
         else if (shapeId) store.set({ sel: { ...store.state.sel, shapeId: undefined } });
         else setMaskEdit(false);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && picks.size && !drawing) {
+        eat();
+        for (const s of shapes) {
+          const gone = new Set(s.pts.map((_, i) => i).filter((i) => picks.has(pkey(s.id, i))));
+          if (!gone.size) continue;
+          if (s.pts.length - gone.size < 3) removeShape(layerId, maskId, s.id);
+          else editTopology(layerId, maskId, s.id, (pts) => pts.filter((_, i) => !gone.has(i)));
+        }
+        setPicks(new Set());
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && shapeId && shapes.some((s) => s.id === shapeId)) { eat(); removeShape(layerId, maskId, shapeId); }
     };
     window.addEventListener('keydown', key, true);
@@ -118,17 +139,33 @@ const Editor: React.FC = () => {
   const lin = (v: Pt, a: Pt): Pt => fwd([a[0] + v[0], a[1] + v[1]]); // a handle's end on the player
   const scale = Math.sqrt(Math.abs(M.a * M.d - M.b * M.c)) || 1; // mask space → stage
 
-  const toLocal = (e: React.PointerEvent | PointerEvent): Pt => {
+  const toStage = (e: React.PointerEvent | PointerEvent): Pt => {
     const q = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.current!.getScreenCTM()!.inverse());
-    const r = inv.transformPoint(new DOMPoint(q.x, q.y));
+    return [q.x, q.y];
+  };
+  const toLocal = (e: React.PointerEvent | PointerEvent): Pt => {
+    const [x, y] = toStage(e);
+    const r = inv.transformPoint(new DOMPoint(x, y));
     return [round1(r.x), round1(r.y)];
+  };
+  /** a vector in the mask's space snapped to the player's horizontal or vertical axis (whichever it leans to) */
+  const snapVec = (v: Pt): Pt => {
+    const sx = M.a * v[0] + M.c * v[1], sy = M.b * v[0] + M.d * v[1]; // → stage
+    const q = Math.abs(sx) >= Math.abs(sy) ? [sx, 0] : [0, sy];
+    return [inv.a * q[0] + inv.c * q[1], inv.b * q[0] + inv.d * q[1]];
   };
   const r = 5.5 * k; // a point, in stage units: 5.5 screen px
   const tolPt = (11 * k) / scale, tolEdge = (7 * k) / scale; // reach, in the mask's space
   const dist = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   // (a keyframed path takes an edit as a key at the playhead; adding and removing points is done in all its keys)
   const edit = (id: string, fn: (pts: MaskPoint[], s: MaskShape) => void, merge?: string, plain = false) => editPts(layerId, maskId, id, fn, merge, plain);
-  const topo = (id: string, fn: (pts: MaskPoint[]) => MaskPoint[]) => editTopology(layerId, maskId, id, fn);
+  const topo = (id: string, fn: (pts: MaskPoint[]) => MaskPoint[]) => { if (picks.size) setPicks(new Set()); editTopology(layerId, maskId, id, fn); }; // (point numbers change)
+  const toggle = (keys: string[]) => {
+    const on = keys.every((k) => picks.has(k));
+    const next = new Set(picks);
+    for (const k of keys) { if (on) next.delete(k); else next.add(k); }
+    setPicks(next);
+  };
   const select = (id: string) => store.set({ sel: { ...store.state.sel, shapeId: id } });
   // the selected shape first, then from the top of the stack down
   const order = [...shapes].reverse().sort((a, b) => +(b.id === shapeId) - +(a.id === shapeId));
@@ -159,6 +196,12 @@ const Editor: React.FC = () => {
     return within ? { k: 'shape', shape: within.id } : null;
   };
 
+  /** p, snapped to an axis through the point q */
+  const shiftFrom = (q: { x: number; y: number }, p: Pt): Pt => {
+    const v = snapVec([p[0] - q.x, p[1] - q.y]);
+    return [round1(q.x + v[0]), round1(q.y + v[1])];
+  };
+
   const onDown = (e: React.PointerEvent) => {
     if (e.button === 1) return; // middle = pan the view
     e.stopPropagation();
@@ -172,17 +215,30 @@ const Editor: React.FC = () => {
       const s = shapes.find((x) => x.id === drawing);
       if (!s) return store.set({ maskDraw: null });
       if (e.button === 2 || twice || (s.pts.length >= 3 && dist(p, [s.pts[0].x, s.pts[0].y]) < tolPt)) return finish(layerId, maskId, s);
-      topo(s.id, (pts) => [...pts, { x: p[0], y: p[1] }]);
+      const at = e.shiftKey && s.pts.length ? shiftFrom(s.pts[s.pts.length - 1], p) : p;
+      topo(s.id, (pts) => [...pts, { x: at[0], y: at[1] }]);
       drag.current = { kind: 'pull', shape: s.id, i: s.pts.length };
       return grab();
     }
     const hit = pick(p);
     if (!hit) {
-      // empty (only a mask without shapes gets here): start one
+      // empty: a mask without shapes starts one; otherwise a box to select points with
       if (!shapes.length) addShape(layerId, maskId, [{ x: p[0], y: p[1] }], true);
+      else if (e.button === 0) {
+        const a = toStage(e);
+        drag.current = { kind: 'box', a, b: a, add: e.metaKey || e.ctrlKey };
+        setBox({ a, b: a });
+        grab();
+      }
       return;
     }
     const s = shapes.find((x) => x.id === hit.shape)!;
+    const multi = e.metaKey || e.ctrlKey;
+    if (multi && e.button === 0 && hit.k !== 'handle') {
+      // Cmd/Ctrl+click: a point in or out of the selection; a shape (inside or its edge): all of its points
+      select(s.id);
+      return toggle(hit.k === 'pt' ? [pkey(s.id, hit.i)] : s.pts.map((_, i) => pkey(s.id, i)));
+    }
     if (hit.k === 'handle') {
       if (e.button !== 0) return;
       drag.current = { kind: 'handle', shape: s.id, i: hit.i, which: hit.which, alt: e.altKey };
@@ -203,6 +259,13 @@ const Editor: React.FC = () => {
         });
         return;
       }
+      if (picks.size > 1 && picks.has(pkey(s.id, i)) && e.button === 0) {
+        // one of several selected points: they all move
+        const items = shapes.flatMap((x) => x.pts.flatMap((q, j) => (picks.has(pkey(x.id, j)) ? [{ shape: x.id, i: j, base: [q.x, q.y] as Pt }] : [])));
+        drag.current = { kind: 'group', start: p, items };
+        return grab();
+      }
+      if (picks.size) setPicks(new Set());
       drag.current = { kind: 'pt', shape: s.id, i, start: p, base: [s.pts[i].x, s.pts[i].y] };
       return grab();
     }
@@ -215,6 +278,7 @@ const Editor: React.FC = () => {
       drag.current = { kind: 'pt', shape: s.id, i: hit.seg + 1, start: p, base: [q.x, q.y] };
       return grab();
     }
+    if (picks.size) setPicks(new Set());
     drag.current = { kind: 'shape', shape: s.id, start: p, base: s.pts.map((q) => [q.x, q.y] as Pt) };
     grab();
   };
@@ -224,7 +288,8 @@ const Editor: React.FC = () => {
     const p = toLocal(e);
     if (!d) {
       if (drawing) {
-        setHover(p);
+        const last = shapes.find((x) => x.id === drawing)?.pts.slice(-1)[0];
+        setHover(e.shiftKey && last ? shiftFrom(last, p) : p);
         const first = shapes.find((x) => x.id === drawing)?.pts[0];
         const near = first && (shapes.find((x) => x.id === drawing)?.pts.length ?? 0) >= 3 && dist(p, [first.x, first.y]) < tolPt;
         const next: Hot | null = near ? { k: 'first', alt: false } : null;
@@ -237,18 +302,29 @@ const Editor: React.FC = () => {
       return;
     }
     e.stopPropagation();
+    if (d.kind === 'box') {
+      d.b = toStage(e);
+      return setBox({ a: d.a, b: d.b });
+    }
+    if (d.kind === 'group') {
+      const [dx, dy] = e.shiftKey ? snapVec([p[0] - d.start[0], p[1] - d.start[1]]) : [p[0] - d.start[0], p[1] - d.start[1]];
+      return editPtsOf(layerId, maskId, [...new Set(d.items.map((x) => x.shape))], (pts, id) => {
+        for (const x of d.items) { const q = x.shape === id ? pts[x.i] : undefined; if (q) { q.x = round1(x.base[0] + dx); q.y = round1(x.base[1] + dy); } }
+      }, `${maskId}.group.drag`);
+    }
     const merge = `${maskId}.${d.shape}.drag`;
     if (d.kind === 'pt') {
-      const dx = p[0] - d.start[0], dy = p[1] - d.start[1];
+      const [dx, dy] = e.shiftKey ? snapVec([p[0] - d.start[0], p[1] - d.start[1]]) : [p[0] - d.start[0], p[1] - d.start[1]];
       edit(d.shape, (pts) => { const q = pts[d.i]; if (q) { q.x = round1(d.base[0] + dx); q.y = round1(d.base[1] + dy); } }, merge);
     } else if (d.kind === 'shape') {
-      const dx = p[0] - d.start[0], dy = p[1] - d.start[1];
+      const [dx, dy] = e.shiftKey ? snapVec([p[0] - d.start[0], p[1] - d.start[1]]) : [p[0] - d.start[0], p[1] - d.start[1]];
       edit(d.shape, (pts) => { if (pts.length === d.base.length) pts.forEach((q, i) => { q.x = round1(d.base[i][0] + dx); q.y = round1(d.base[i][1] + dy); }); }, merge);
     } else if (d.kind === 'pull') {
       edit(d.shape, (pts) => {
         const q = pts[d.i];
         if (!q) return;
-        const o: Pt = [round1(p[0] - q.x), round1(p[1] - q.y)];
+        const v: Pt = e.shiftKey ? snapVec([p[0] - q.x, p[1] - q.y]) : [p[0] - q.x, p[1] - q.y];
+        const o: Pt = [round1(v[0]), round1(v[1])];
         // a click that barely moves stays a corner
         if (Math.hypot(o[0], o[1]) < tolPt * 0.4) { delete q.o; delete q.i; } else { q.o = o; q.i = [-o[0], -o[1]]; }
       }, merge, true);
@@ -256,7 +332,8 @@ const Editor: React.FC = () => {
       edit(d.shape, (pts) => {
         const q = pts[d.i];
         if (!q) return;
-        const h: Pt = [round1(p[0] - q.x), round1(p[1] - q.y)];
+        const v: Pt = e.shiftKey ? snapVec([p[0] - q.x, p[1] - q.y]) : [p[0] - q.x, p[1] - q.y];
+        const h: Pt = [round1(v[0]), round1(v[1])];
         const len = Math.hypot(h[0], h[1]);
         const other: Which = d.which === 'o' ? 'i' : 'o';
         if (len < 0.5) delete q[d.which]; else q[d.which] = h;
@@ -265,7 +342,18 @@ const Editor: React.FC = () => {
       }, merge);
     }
   };
-  const onUp = () => { drag.current = null; setDragging(false); };
+  const onUp = () => {
+    const d = drag.current;
+    drag.current = null;
+    setDragging(false);
+    if (d?.kind !== 'box') return;
+    setBox(null);
+    const [x0, x1] = [Math.min(d.a[0], d.b[0]), Math.max(d.a[0], d.b[0])], [y0, y1] = [Math.min(d.a[1], d.b[1]), Math.max(d.a[1], d.b[1])];
+    if (x1 - x0 < 3 * k && y1 - y0 < 3 * k) return d.add ? undefined : setPicks(new Set()); // a click: nothing selected
+    const next = new Set(d.add ? picks : []);
+    for (const s of shapes) s.pts.forEach((q, i) => { const [x, y] = fwd([q.x, q.y]); if (x >= x0 && x <= x1 && y >= y0 && y <= y1) next.add(pkey(s.id, i)); });
+    setPicks(next);
+  };
 
   const draft = drawing ? shapes.find((s) => s.id === drawing) : undefined;
   const lastPt = draft?.pts[draft.pts.length - 1];
@@ -289,6 +377,8 @@ const Editor: React.FC = () => {
         onPointerLeave={() => { setHover(null); setHot(null); }}
         onContextMenu={(e) => e.preventDefault()}
       >
+        {/* the empty player: drag a box to select points (the middle button pans) */}
+        {!drawing && shapes.length ? <rect x={0} y={0} width={W} height={H} className="mbg" /> : null}
         {shapes.map((s) => {
           const d = svgPath(s.pts, s.id !== drawing && s.pts.length >= 3, fwd);
           return (
@@ -316,11 +406,12 @@ const Editor: React.FC = () => {
           const smooth = !!(q.i || q.o);
           const on = (hot?.k === 'pt' && hot.shape === s.id && hot.i === i) || (hot?.k === 'first' && s.id === drawing && i === 0);
           const del = on && hot?.k === 'pt' && hot.alt;
-          const cls = `mpt ${s.op} ${s.id === shapeId ? 'sel' : ''} ${i === 0 && s.id === drawing ? 'first' : ''} ${on ? 'hot' : ''} ${del ? 'del' : ''}`;
+          const cls = `mpt ${s.op} ${s.id === shapeId ? 'sel' : ''} ${i === 0 && s.id === drawing ? 'first' : ''} ${on ? 'hot' : ''} ${del ? 'del' : ''} ${picks.has(pkey(s.id, i)) ? 'psel' : ''}`;
           const rr = s.id === shapeId ? r : r * 0.7;
           // smooth points are round, corners square
           return smooth ? <circle key={`${s.id}${i}`} cx={x} cy={y} r={rr} className={cls} /> : <rect key={`${s.id}${i}`} x={x - rr} y={y - rr} width={rr * 2} height={rr * 2} className={cls} />;
         }))}
+        {box ? <rect x={Math.min(box.a[0], box.b[0])} y={Math.min(box.a[1], box.b[1])} width={Math.abs(box.a[0] - box.b[0])} height={Math.abs(box.a[1] - box.b[1])} className="mbox" /> : null}
         {ghost ? (
           <g>
             <circle cx={ghost[0]} cy={ghost[1]} r={r * 0.9} className="mghost" />

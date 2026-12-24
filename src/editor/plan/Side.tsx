@@ -1,10 +1,15 @@
 // Plan stage side panel: the tree of boards, with their frames and pages (expand / collapse; drag to reorder; create,
-// rename, duplicate, delete — and drop cards on a row to move / Alt-copy them there) and the tag filter for the open board.
+// rename, duplicate, delete — in the row's right-click menu; drop cards on a row to move / Alt-copy them there) and the tag filter for the open board.
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { boardsOf, cardTags, MAIN, planTree, type TreeNode } from '../../core/plan';
+import { awaitsVerdict } from '../../core/gen';
+import type { BoardItem } from '../../core/types';
+import { boardCards, boardsOf, cardTags, MAIN, planTree, withMembers, type TreeNode } from '../../core/plan';
 import { useStore } from '../store';
 import { createBoard, deleteBoard, duplicateBoard, placeNode, removeFrame, renameBoard, renameFrame, sendCards, setGlobal, GLOBAL_HINT } from './actions';
+import { goToCard } from './gen/goto';
+import { setVerdict } from './gen/verdict';
+import { ContextMenu, type MenuItem } from './Menu';
 import { pl, usePlan } from './state';
 
 const CARDS = 'application/x-mv-plan-cards', NODE = 'application/x-mv-plan-node';
@@ -22,11 +27,31 @@ function above(nodes: TreeNode[], board: string): string[] | undefined {
 }
 const holds = (n: TreeNode, key: string): boolean => n.key === key || n.kids.some((k) => holds(k, key));
 
+/** a card waiting for the person: an agent's proposal to send (gen/proposal.ts), or a generated result to accept / reject */
+interface Waiting { board: string; card: string }
+
+/** for each row, the cards `waits` under it, in order: on its board (a frame: inside it), then in the pages below it */
+function waitingByRow(project: Parameters<typeof boardCards>[0], tree: TreeNode[], waits: (c: BoardItem) => boolean): Map<string, Waiting[]> {
+  const out = new Map<string, Waiting[]>();
+  const walk = (n: TreeNode): { list: Waiting[]; pages: Waiting[] } => {
+    const cards = boardCards(project, n.board);
+    const inside = n.frame ? new Set(withMembers([n.frame], cards)) : null;
+    const own = cards.filter((c) => waits(c) && (!inside || inside.has(c.id))).map((c) => ({ board: n.board, card: c.id }));
+    const pages: Waiting[] = [];
+    for (const k of n.kids) { const r = walk(k); pages.push(...(k.type === 'page' ? r.list : r.pages)); }
+    const list = [...own, ...pages];
+    if (list.length) out.set(n.key, list);
+    return { list, pages };
+  };
+  tree.forEach(walk);
+  return out;
+}
+
 const ICON = { board: <L.LayoutDashboard />, page: <L.FileText />, frame: <L.Frame /> };
 const HINT = {
-  board: 'a board · click to open · double-click to rename · drag to reorder · drop cards here to move them (Alt = copy)',
+  board: 'a board · click to open · double-click to rename · right-click for more · drag to reorder · drop cards here to move them (Alt = copy)',
   page: 'a page: a board opened by a card · click to open · double-click to rename (renames its card) · drag to reorder · drop cards here to move them (Alt = copy)',
-  frame: 'a frame · click to show and select it · double-click to label · drag to reorder · drop cards here to move them into it (Alt = copy)',
+  frame: 'a frame · click to show and select it · double-click to label · right-click for more · drag to reorder · drop cards here to move them into it (Alt = copy)',
 };
 
 export const PlanSide: React.FC = () => {
@@ -35,9 +60,14 @@ export const PlanSide: React.FC = () => {
   const sel = usePlan((s) => s.sel);
   const fTags = usePlan((s) => s.tags);
   const any = usePlan((s) => s.any);
-  const boards = useMemo(() => boardsOf(project), [project.storyboard?.board, project.plan]);
-  const tree = useMemo(() => planTree(project), [project.storyboard?.board, project.plan]);
+  const boards = useMemo(() => boardsOf(project), [project.plan]);
+  const tree = useMemo(() => planTree(project), [project.plan]);
+  const media = useStore((s) => s.media);
+  const toSend = useMemo(() => waitingByRow(project, tree, (c) => !!c.proposal), [tree, project.plan]);
+  const toJudge = useMemo(() => waitingByRow(project, tree, (c) => awaitsVerdict(c, media)), [tree, project.plan, media]);
+  const making = useMemo(() => waitingByRow(project, tree, (c) => !!c.gen && !c.gen.error), [tree, project.plan]);
   const [rename, setRename] = useState<string | null>(null);
+  const [ctx, setCtx] = useState<{ x: number; y: number; n: TreeNode } | null>(null);
   const [dropOn, setDropOn] = useState<string | null>(null);
   const [shut, setShut] = useState(loadShut);
   const keep = (next: Set<string>) => { setShut(next); try { localStorage.setItem(SHUT, JSON.stringify([...next])); } catch { /* ignore */ } };
@@ -77,6 +107,42 @@ export const PlanSide: React.FC = () => {
     const k = sendCards(j.ids, j.board, n.board, e.altKey, n.frame);
     if (k) pl.toast(`${e.altKey ? 'Copied' : 'Moved'} ${k} card(s) to ${n.name} - Ctrl+Z to undo`);
   };
+  /** the badge: to the first proposal under the row, and on to the next at each click */
+  const nextWaiting = (list: Waiting[]) => {
+    const at = list.findIndex((w) => w.board === cur.id && sel.includes(w.card));
+    const w = list[(at + 1) % list.length];
+    goToCard(w.board, w.card);
+  };
+  /** the row's right-click menu: what used to show as buttons on hover */
+  const menuItems = (n: TreeNode): MenuItem[] => {
+    const rn: MenuItem = { label: 'Rename', icon: <L.Pencil />, run: () => setRename(n.key) };
+    // results nobody judged yet, here and below: one verdict for all of them
+    const open = toJudge.get(n.key) ?? [];
+    const judge: MenuItem[] = open.length ? [
+      { label: `Approve ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsUp />, title: 'mark them all as liked (#approved); nothing else changes', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'approved') },
+      { label: `Reject ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsDown />, title: 'fade them all and tag them #rejected', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'rejected') },
+      { sep: true },
+    ] : [];
+    if (n.frame) return [...judge, rn, { sep: true }, { label: 'Delete frame', icon: <L.Trash2 />, danger: true, title: 'what is in it stays', run: () => removeFrame(n.board, n.frame!) }];
+    return [
+      ...judge,
+      rn,
+      { label: 'Global references', icon: <L.Globe />, on: n.global, title: GLOBAL_HINT, run: () => setGlobal(n.board, !n.global) },
+      { label: 'Duplicate', icon: <L.Copy />, run: () => pl.open(duplicateBoard(n.board)) },
+      ...(n.board !== MAIN ? [{ sep: true } as MenuItem, { label: n.type === 'page' ? 'Delete page' : 'Delete board', icon: <L.Trash2 />, danger: true, title: n.type === 'page' ? 'its cards go too; Ctrl+Z brings them back' : 'Ctrl+Z brings it back', run: () => deleteBoard(n.board) } as MenuItem] : []),
+    ];
+  };
+  /** a row's badge for one kind of waiting card (none: nothing shown) */
+  const badge = (n: TreeNode, by: Map<string, Waiting[]>, kind: string, icon: React.ReactNode, noun: string, what: string) => {
+    const list = by.get(n.key);
+    if (!list) return null;
+    return (
+      <button className={`ps-ask ${kind}`} title={`${list.length} ${noun}${list.length === 1 ? '' : 's'} ${what} — click to go to ${list.length === 1 ? 'it' : 'the first (again: the next)'}`}
+        onClick={(e) => { e.stopPropagation(); nextWaiting(list); }} onDoubleClick={(e) => e.stopPropagation()} draggable={false}>
+        {icon}{list.length}
+      </button>
+    );
+  };
   const open = (n: TreeNode) => {
     pl.open(n.board);
     if (n.frame) pl.set({ focus: { id: n.frame, fit: true, n: Date.now() } });
@@ -95,6 +161,7 @@ export const PlanSide: React.FC = () => {
           style={{ paddingLeft: 2 + depth * 13 }}
           draggable={rename !== n.key}
           onClick={() => open(n)}
+          onContextMenu={(e) => { e.preventDefault(); setCtx({ x: e.clientX, y: e.clientY, n }); }}
           onDoubleClick={() => setRename(n.key)}
           onDragStart={(e) => { held.current = { node: n, among }; e.dataTransfer.setData(NODE, n.key); e.dataTransfer.effectAllowed = 'move'; setMoving(n.key); }}
           onDragEnd={endDrag}
@@ -127,16 +194,10 @@ export const PlanSide: React.FC = () => {
               onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); if (e.key === 'Escape') setRename(null); }} />
           ) : <span className="ps-name">{n.name}</span>}
           {n.global ? <span className="ps-global" title={`global references: ${GLOBAL_HINT}`}><L.Globe /></span> : null}
+          {badge(n, making, 'making', <L.Loader />, 'card', 'under generation')}
+          {badge(n, toSend, 'send', <L.Bot />, 'request', 'an agent proposed, waiting for you to send or discard')}
+          {badge(n, toJudge, 'judge', <L.ThumbsUp />, 'result', 'made by a generation, waiting for your verdict: approve or reject')}
           <i>{n.count}</i>
-          <span className="ps-act" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-            {n.frame ? <button title="delete this frame (what is in it stays)" onClick={() => removeFrame(n.board, n.frame!)}><L.Trash2 /></button> : (
-              <>
-                <button className={n.global ? 'on' : ''} title={`global references ${n.global ? 'on' : 'off'}: ${GLOBAL_HINT}`} onClick={() => setGlobal(n.board, !n.global)}><L.Globe /></button>
-                <button title="duplicate this board" onClick={() => pl.open(duplicateBoard(n.board))}><L.Copy /></button>
-                {n.board !== MAIN ? <button title={n.type === 'page' ? 'delete this page (its cards go too; Ctrl+Z brings them back)' : 'delete this board (Ctrl+Z brings it back)'} onClick={() => deleteBoard(n.board)}><L.Trash2 /></button> : null}
-              </>
-            )}
-          </span>
         </div>
         {closed ? null : n.kids.map((k) => row(k, n.kids, depth + 1))}
       </div>
@@ -149,6 +210,7 @@ export const PlanSide: React.FC = () => {
       <div className="ps-boards" onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setIns(null); }}>
         {tree.map((n) => row(n, tree, 0))}
       </div>
+      {ctx ? <ContextMenu x={ctx.x} y={ctx.y} items={menuItems(ctx.n)} close={() => setCtx(null)} /> : null}
       {cur.id === MAIN ? <div className="ps-note dim">“{cur.name}” is the main board: the Lyrics stage shows it too.</div> : null}
 
       <div className="ps-h"><b>Tags</b><span className="grow" />

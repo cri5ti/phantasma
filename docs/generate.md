@@ -16,6 +16,7 @@ the canvas. Design notes: [design/generate.md](../design/generate.md).
 | Anthropic | ✓ | – | – | `ANTHROPIC_API_KEY` |
 | APIMart | ✓ | ✓ | ✓ | `APIMART_API_KEY`; model list, parameters, prices and balance come from its API |
 | This machine | – | ✓ | – | local image tool ([Getting started](getting-started.md#local-ai-tools)) |
+| SDXL-Turbo (Local) | – | ✓ | – | free, on this machine, text to picture in 1–4 steps. Nothing to set up by hand: the first picture installs its Python packages (needs [uv](https://docs.astral.sh/uv/)) and downloads the fp16 weights (≈ 6.9 GB, resumable) into `.models/`. The download has its own progress bar in the **Log** (bytes, speed, time left), and the picture that asked for it follows it. Weights: `stabilityai/sdxl-turbo`, Stability AI community licence (non-commercial research use) |
 
 The fake gateway runs the APIMart request path (schemas, uploads, polling, downloads, quotes) against a mock transport. The
 mock follows APIMart's published documentation and has not been checked against the live service.
@@ -44,6 +45,14 @@ Details:
 
 ![Request preview](screenshots/plan-generate-preview.webp)
 
+**Proposals.** An outside agent ([Plan](plan.md#outside-agents-mcp)) can propose pictures and / or videos, one at a time
+(`plan_prepare_generation`) or several at once (`plan_prepare_generation_batch`). Each becomes a **proposal card** on the
+board, right after the cards it is made from, and they open in one review with a tab for each request, each showing the
+same preview as above, with its own cost, **Generate this** and a bin. **Generate all** sends every tab that can be sent
+(a tab with an error cannot). Nothing is sent until you press one of them, there or on a card. **Later** closes the review
+and keeps the cards, to send or discard from the card (also after a reload); **Discard** takes the unsent ones off the
+board. The agent that proposed them waits and is told how each ended: done, failed, or cancelled (discarded).
+
 ## Prompt syntax
 
 - `@card`: the selected cards, including cards that a group contains.
@@ -70,13 +79,18 @@ Details:
   charged.
 - Results are stored in `ideas/`.
 
-![Generated picture card with Accept and Reject](screenshots/plan-gen-card.webp)
+![Generated picture card with Approve, Reject and To footage](screenshots/plan-gen-card.webp)
 
-- **Accept** copies the files into `footage/generated/` and adds them to [Media](media.md). The card keeps pointing at
-  `ideas/`. Accept cannot be undone.
-- **Reject** fades the card and tags it `#rejected`. It can be undone.
-- Right-click → **Add to timeline at playhead** (several cards: back to back) and **Place on the timeline…**. Both accept
-  first.
+- **Approve** marks the card as liked (tag `#approved`, a thin green outline). **Reject** fades it and tags it
+  `#rejected`. Both are only marks: nothing becomes footage, both can be undone, and clicking the active one clears it.
+- **To footage** is a separate step: it copies the files into `footage/generated/` and adds them to [Media](media.md).
+  The card keeps pointing at `ideas/`. It cannot be undone.
+- Right-click → **Approve**, **Reject** and **Add to footage** work on every selected result at once. In the side panel,
+  right-click a board or frame → **Approve N results** / **Reject N results** judges everything there nobody has judged.
+- Right-click → **Add to timeline at playhead** (several cards: back to back) and **Place on the timeline…**. Both add
+  to the footage first.
+- Agents over MCP ask before they use a generated card that is not approved as a reference or add it to the footage.
+  They cannot approve for you.
 
 ## Jobs and history
 

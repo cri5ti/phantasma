@@ -33,6 +33,12 @@ every project; switch between them from the project name in the editor's top bar
 > Previews and exports are drawn by the browser (WebGL and WebCodecs): use a recent Chrome, Edge or another Chromium-based
 > browser. `npm run render` uses Google Chrome (or the browser `MV_CHROME` points to).
 
+> [!NOTE]
+> WebCodecs only exists on secure pages: `localhost` is one, but `http://<ip>:5170` from another machine is not (the editor
+> says "not a secure context" when it tries to decode footage). So the same server also answers over https on the next port,
+> `https://<ip>:5171`: open that on the other machine, and accept the self-signed certificate once. The http address stays as
+> it is, and MCP clients keep using it. `--https-port` changes the port, `--no-https` turns it off.
+
 ## Project folders
 
 A project is a folder. The editor creates and updates the files it needs.
@@ -42,7 +48,6 @@ my-video/
   song.wav              the track (optional when starting from lyrics)
   stems/                optional, one audio file per instrument
   footage/              pictures and clips, in any sub-folders
-    stock/              stock downloads
     generated/          accepted generation results
   ideas/                pictures used on Plan boards
   shaders/  rigs/  skills/   project shaders, character rigs and skills (optional)
@@ -69,7 +74,6 @@ over the file. Keys are read locally and sent only to the provider they belong t
 - `OPENAI_API_KEY`: lyric transcription with `whisper-1` (the model can be overridden with `MV_TRANSCRIBE_MODEL`), and
   OpenAI models in [Generation](generate.md).
 - `APIMART_API_KEY`: APIMart text, image and video models in [Generation](generate.md).
-- `PEXELS_API_KEY`, `PIXABAY_API_KEY`: stock search in [Media](media.md#stock-footage).
 
 ## Local AI tools
 
@@ -80,6 +84,7 @@ Each tool uses its own Python environment. The setup commands are at the top of 
 - Matte refinement, filling hidden areas, depth: [analyze/segworker.py](../analyze/segworker.py)
 - Face tracking for morphs: [analyze/faces.py](../analyze/faces.py)
 - Local image generation: [analyze/imgworker.py](../analyze/imgworker.py)
+- SDXL-Turbo (Local) image generation: [analyze/sdxlworker.py](../analyze/sdxlworker.py). Set up and downloaded (≈ 6.9 GB) by the first picture, no commands needed
 
 Vocal isolation (Demucs) and forced-alignment word timing require two additional packages:
 

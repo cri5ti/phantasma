@@ -23,6 +23,8 @@ import {
 } from './state';
 import { onTick, startTick, stopTick } from './wave';
 import { writeDawBlocks } from './clipboard';
+import { isWaveSrc, waveIdOf } from '../../core/wave';
+import { bake, edits, openBlock } from '../wave/state';
 import './daw.css';
 
 const fmtClock = (t: number) => {
@@ -321,7 +323,7 @@ const Side: React.FC = () => {
       {blocks.length ? (
         <section>
           <h4>{blocks.length > 1 ? `${blocks.length} blocks` : 'Block'}</h4>
-          {blocks.length === 1 ? <div className="dim mono">{b0!.src.split('/').pop()} · {fmtClock(b0!.start)} → {fmtClock(blockEnd(b0!))} ({b0!.dur.toFixed(2)} s)</div> : null}
+          {blocks.length === 1 ? <div className="dim mono">{isWaveSrc(b0!.src) ? `wave edit ‘${edits().find((w) => `wave:${w.id}` === b0!.src)?.name ?? '?'}’ · not baked` : b0!.src.split('/').pop()} · {fmtClock(b0!.start)} → {fmtClock(blockEnd(b0!))} ({b0!.dur.toFixed(2)} s)</div> : null}
           <div className="dw-knobs">
             <Knob label="Gain" value={b0?.gain ?? 0} min={-24} max={12} def={0} step={0.1} unit="dB" bipolar color={blocks[0].t.color} onChange={(v) => editBlocks((b) => { b.gain = v || undefined; }, `bgain-${sel.join()}`)} />
             <Knob label="Fade in" value={b0?.fadeIn ?? 0} min={0} max={Math.max(0.01, Math.min(8, b0?.dur ?? 1))} def={0} step={0.001} unit="s" color={blocks[0].t.color}
@@ -331,6 +333,8 @@ const Side: React.FC = () => {
           </div>
           <div className="dw-row">
             <button className={b0?.mute ? 'on' : ''} onClick={() => editBlocks((b) => { b.mute = !b0?.mute || undefined; })}>{b0?.mute ? 'Unmute' : 'Mute'}</button>
+            {blocks.length === 1 && b0!.src ? <button onClick={() => openBlock(b0!.id)} {...tip('Edit the waveform', 'Open the block in the Wave editor: cuts, copy / paste, levels on a curve, down to the sample', 'double-click')}><L.AudioLines /> Waveform</button> : null}
+            {blocks.length === 1 && isWaveSrc(b0!.src) ? <button onClick={() => void bake(waveIdOf(b0!.src))} {...tip('Bake the wave edit', 'Render it into a WAV; the block plays that file')}>Bake</button> : null}
             <button onClick={() => splitSmart()} title="S">Split at playhead</button>
             <button onClick={() => duplicate()} title="⌘D">Duplicate</button>
             <button onClick={() => deleteSelection()} title="Delete">Delete</button>
@@ -377,7 +381,6 @@ const LyricsBox: React.FC<{ t: DawTrack }> = ({ t }) => {
   const dl = useStore((s) => s.project.daw?.lyrics);
   const projected = useStore((s) => s.project.lyrics);
   const hasSheet = useStore((s) => !!s.project.sheet?.blocks.some((b) => b.lines.some((l) => l.text.trim())));
-  const briefText = useStore((s) => !!s.project.storyboard?.brief.lyrics.trim());
   const busy = useStore((s) => s.busy);
   const [tools, setTools] = useState<{ openai: boolean; stemTranscript: boolean } | null>(null);
   useEffect(() => {
@@ -390,7 +393,7 @@ const LyricsBox: React.FC<{ t: DawTrack }> = ({ t }) => {
   const played = projected?.lines.reduce((a, l) => a + l.words.length, 0) ?? 0;
   const timed = projected?.lines.length ?? 0;
   const go = (f: () => Promise<unknown>) => () => void f().catch((e) => store.set({ busy: `⚠ ${e?.message ?? e}` }));
-  const text = hasSheet ? 'the lyric sheet' : briefText ? 'the lyrics saved with the project' : 'nothing yet — Whisper’s own words';
+  const text = hasSheet ? 'the lyric sheet' : 'nothing yet — Whisper’s own words';
   return (
     <div className="dw-lyr">
       {following ? (

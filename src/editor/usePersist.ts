@@ -1,6 +1,6 @@
 // Per-browser settings shared by several screens.
 import { useState } from 'react';
-import type { LLMChoice } from './storyActions';
+import type { LLMChoice } from './mediaActions';
 
 const ls = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },

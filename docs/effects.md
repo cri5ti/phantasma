@@ -21,10 +21,10 @@ Menu groups:
 - **Colour**: Color, Tones, Channels (and [Match shot](#match-shot) to set them from another clip).
 - **Key & blur**: Green screen, Edge blur.
 - **Detail**: Sharpen.
-- **Motion**: Motion track, Motion blur.
+- **Motion**: Motion track, Motion blur, Frame cadence.
 - **Looks**: Teal & orange, Warm film, Cool night, Bleach bypass, Faded matte, Neon pop, Mono, Sepia.
-- **Stylize**: Chromatic aberration, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate, VHS / CRT, Vignette,
-  Wave, Zoom blur.
+- **Stylize**: Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate, VHS / CRT,
+  VHS rewind, Vignette, Wave, Zoom blur.
 - **Project**: effect shaders from the project's `shaders/effects/`.
 
 ![Effects section of a clip with the Glow effect](screenshots/edit-effects-panel.webp)
@@ -133,6 +133,24 @@ it is [precomposed](#precomposed-compositions), which is how to blur a compositi
 transition itself is not blurred: put the effect on the composition around it. The blur is applied after all of the
 clip's other effects, wherever it sits in the list. A mask is applied after the blur, so its edge stays sharp.
 
+## Frame cadence
+
+Holds source pictures at a lower frame rate and averages samples of their motion over a virtual shutter. Add it to a video
+clip or enable **Precompose** on a composition clip and add it there to sample motion inside the composition. It runs
+before the clip's other pixel effects. The project frame rate and audio stay as they are.
+
+- **Target FPS** sets the rate of the held pictures. The default is 24.
+- **Shutter angle** sets the exposure length. 180° uses half the target frame interval. Set it to 0° for sharp held pictures.
+- **Shutter shift** biases the exposure toward earlier or later moments.
+- **Shutter curve** weights the samples uniformly or favours the middle with a triangle or cosine curve.
+- **Shutter samples** sets how many times the source is sampled per exposure. Higher values cost more, especially on
+  precompositions. Preview reads high-frame-rate footage from the source when its regular proxy would lose frames.
+- **Frame blend (%)** eases into the next held picture over that portion of each frame interval. Leave it at 0 for hard
+  frame steps.
+
+The default 24 FPS and 180° shutter are a starting point for high-frame-rate footage. Shorten the shutter if fast movement
+or a cut inside a precomposition produces visible double images.
+
 ## Handheld camera
 
 Library effect (Stylize) that moves footage or a generator as if filmed by hand. The motion depends only on time and the
@@ -178,8 +196,37 @@ the attached layer. In older projects, **Edit points** converts the saved manual
 
 ## Shader effects
 
-Chromatic aberration, Film grain, Glitch, Glow, Kaleidoscope, Pixelate, VHS / CRT, Vignette, Wave and Zoom blur are GLSL
-files in the library. Project effects are listed under **Project**. See [Shaders](shaders.md).
+Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Kaleidoscope, Pixelate, VHS / CRT, VHS rewind, Vignette, Wave and Zoom blur
+are GLSL files in the library. Project effects are listed under **Project**. See [Shaders](shaders.md).
+
+### VHS rewind
+
+A tape being rewound: tracking-noise bands sweep up the picture, the lines inside them are thrown sideways, and short white
+dropouts flash on single lines. Now and then the picture slips up with a black sync bar, the bottom strip is dragged sideways
+(head switching) and the colours smear and wash out. Like Glitch it can run all the time or only in bursts on the beat. All
+sizes are in stage pixels.
+
+- **Amount**, **Only on beats**: overall strength, and how much of it follows the beat.
+- **Bands**: *Noise bands* (how many), *Sweep speed*, *Tear* (how far lines inside a band are thrown), *Static*.
+- **Tape**: *Smear* (colour smear), *Dropouts*, *Vertical slip*, *Head switching*, *Washed colour*.
+
+### Cloud text
+
+Turns text into drifting cloud. It is made for the Lyrics generator and other text clips: the letters become soft, billowing
+puffs that sway on slow, smooth curves, with fog around them and wisps trailing down the wind. The letters' own shapes stay
+readable. All sizes are in stage pixels.
+
+- **Flow**: *Sway* (how far the letters drift), *Curve size* (bigger is smoother and wider), *Ripple* (a slow wave rolling
+  along the line), *Flow speed* (how fast the curves change), *Wind* and *Wind direction* (the drift of the puffs and the way
+  the wisps trail), *Bass boost* (the bass makes the sway bigger).
+- **Cloud**: *Softness* (blur of the letters' body), *Billow* (how much the puffs bulge out of and bite into the letters),
+  *Puff size*, *Feather* (softness of the puffs' edges).
+- **Fog**: *Fog* and *Fog size* (the haze around the words), *Wisps* and *Wisp length*.
+- **Look**: *Light* and *Shadow* colours (lit tops, shadowed undersides, by *Shading*), *Text colour* (0 uses the Light and
+  Shadow colours, 1 the text's own), *Crisp core* (a little of the sharp letters, for legibility), *Mix*.
+
+The cloud and fog spread around the letters, so the clip should have room around its text. With the Lyrics generator that is
+the whole frame.
 
 ## Precomposed compositions
 

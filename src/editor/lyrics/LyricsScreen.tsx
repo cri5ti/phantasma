@@ -34,7 +34,7 @@ const Header: React.FC = () => {
   const meter = useLx((x) => x.meter);
   const sound = useLx((x) => x.sound);
   const panel = useLx((x) => x.panel);
-  const notes = useStore((x) => x.project.storyboard?.board.filter((b) => b.kind !== 'stock' && b.kind !== 'media' && b.kind !== 'section').length ?? 0);
+  const notes = useStore((x) => x.project.plan?.main?.board.filter((b) => b.kind !== 'media' && b.kind !== 'section').length ?? 0);
   const an = useAnalysis();
   const warns = an.findings.filter((f) => f.level === 'warn').length;
   const playing = useStore((x) => x.playing);

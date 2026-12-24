@@ -6,7 +6,8 @@ import type { Draft } from 'immer';
 import type { Cue, Lyrics, Project } from '../core/types';
 import { feedsVideo } from '../core/daw';
 import { kickJobs } from './jobs';
-import { sb, task } from './storyActions';
+import { sheetToText } from '../core/sheet';
+import { task } from './mediaActions';
 import { store } from './store';
 import { toast } from './toast';
 
@@ -69,7 +70,8 @@ async function waitRun(id: string) {
   }
 }
 
-const userLyrics = () => sb().brief.lyrics;
+/** the lyrics as words: the lyric sheet's text */
+const userLyrics = () => { const s = store.state.project.sheet; return s?.blocks.length ? sheetToText(s) : ''; };
 
 function setLyrics(l: Lyrics, tr?: { stem?: string; model?: string }, label = 'Align the lyrics') {
   store.edit((p) => placeTimed(p, l, tr), { label });
@@ -111,7 +113,7 @@ export async function transcribe(opts: { useVocals: boolean; language?: string }
   return alignBest();
 }
 
-/** align the stored transcript: to the lyric sheet when there is one (keeps its line links), else to the brief text */
+/** align the stored transcript: to the lyric sheet when there is one (keeps its line links), else to the plain transcript */
 export async function alignBest() {
   const s = store.state.project.sheet;
   if (s?.blocks.some((b) => b.lines.some((l) => l.text.trim()))) {

@@ -11,7 +11,7 @@ import type { BoardItem, Project, SkillQuestion } from './types';
 
 export type GenWhat = 'text' | 'image' | 'video';
 export const GEN_WHATS: GenWhat[] = ['text', 'image', 'video'];
-export type GatewayId = 'openai' | 'anthropic' | 'apimart' | 'local' | 'fake';
+export type GatewayId = 'openai' | 'anthropic' | 'apimart' | 'local' | 'sdxl' | 'fake';
 export type Media = 'image' | 'video' | 'audio';
 /** what a reference picture / clip is used as */
 export type RefRole = 'reference' | 'first_frame' | 'last_frame' | 'mask' | 'video' | 'audio' | 'off';
@@ -154,6 +154,8 @@ export interface Preview {
   params: { key: string; label: string; value: string; sent: boolean }[];
   shape: Shape;
   cost?: Cost;
+  /** how long it is expected to take (undefined: nothing like it was made yet) */
+  expect?: Expect;
   warnings: string[];
   errors: string[];
 }
@@ -182,7 +184,7 @@ export interface GenJob {
   error?: string;
   estimate?: Cost;
   cost?: Cost;
-  /** how long a video like this took before (video only; see expectedTime) */
+  /** how long a video or picture like this took before (see expectedTime) */
   expect?: Expect;
   usage?: Record<string, unknown>;
   /** ids of the tasks at the gateway (asynchronous gateways): what lets a job be picked up again */
@@ -288,7 +290,7 @@ export function spentOn(rows: GenRow[]) {
     if (r.gateway === 'fake') { fake++; continue; }
     usd += r.cost?.usd ?? 0;
     credits += r.cost?.credits ?? 0;
-    if (r.status === 'done' && r.gateway !== 'local' && r.cost?.usd === undefined && r.cost?.credits === undefined) unknown++;
+    if (r.status === 'done' && r.gateway !== 'local' && r.gateway !== 'sdxl' && r.cost?.usd === undefined && r.cost?.credits === undefined) unknown++;
   }
   return { usd, credits, unknown, fake };
 }
@@ -610,7 +612,7 @@ export interface Expansion {
 }
 
 export interface ExpandOpts {
-  project: Pick<Project, 'storyboard' | 'plan'>;
+  project: Pick<Project, 'plan'>;
   boardId: string;
   /** ids of the selected cards: what `@card` stands for */
   selected: string[];
@@ -906,29 +908,40 @@ export function composeRequest(template: string, o: Omit<ExpandOpts, 'roles'>, s
   return { ...x, refs };
 }
 
-// ---- judging results: accept (into the footage) / reject -----------------------------------------------------------
+// ---- judging results: approve / reject (a verdict only), and — separately — adding them to the footage -------------
+// A verdict is a mark on the card (#approved / #rejected): "I like this" / "I don't". It changes nothing else. Making a
+// picture or clip footage (so it can be on the timeline) is its own step: `takes` below, server/mediaFolders.ts.
 
 export const REJECTED_TAG = 'rejected';
+export const APPROVED_TAG = 'approved';
+export type Verdict = 'approved' | 'rejected';
 export const isRejected = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>) => cardTags(b).includes(REJECTED_TAG);
+export const isApproved = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>) => cardTags(b).includes(APPROVED_TAG);
+export const verdictOf = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>): Verdict | undefined => (isRejected(b) ? 'rejected' : isApproved(b) ? 'approved' : undefined);
 
-/** the pictures / clips of a generated card: the ones that can be accepted (none: not generated footage) */
+/** the pictures / clips of a generated card: the ones that can be judged and added to the footage (none: not generated) */
 export const generatedFiles = (b: BoardItem): string[] =>
   (b.source?.job && !b.gen ? cardImages(b).filter((s) => !/^(https?:|data:|blob:)/.test(s)) : []);
 
-/** the footage a card's file became, if it was accepted and that footage is still there */
+/** the footage a card's file became, if it was added and that footage is still there */
 export const takeOf = (b: Pick<BoardItem, 'takes'>, src: string, media: { id: string }[]): string | undefined =>
   (Array.isArray(b.takes) ? b.takes.find((t) => t?.src === src && media.some((m) => m.id === t.media))?.media : undefined);
 
+/** a generated card nobody has judged yet: it has files, is neither approved nor rejected, and is not (all) footage yet */
+export const awaitsVerdict = (b: BoardItem, media: { id: string }[]): boolean =>
+  !verdictOf(b) && generatedFiles(b).some((src) => !takeOf(b, src, media));
 
+/** generated cards the person has not approved: what an agent must ask before it uses them as references */
+export const unapproved = (b: BoardItem): boolean => generatedFiles(b).length > 0 && !isApproved(b);
 
-// ---- how long a video should take, from the ones made before ------------------------------------------------------
+// ---- how long a video or picture should take, from the ones made before -------------------------------------------
 // A gateway's own progress is often useless (APIMart: 10 % for a minute or two, then 100 %), so the editor also keeps
-// its own clock: what the same model took before, scaled by the work — picture size × length.
+// its own clock: what the same model took before, scaled by the work — picture size × length (× pictures per card).
 
 export interface Expect {
   /** typical time from submit to result */
   ms: number;
-  /** how many earlier videos it is based on */
+  /** how many earlier videos / pictures it is based on */
   n: number;
 }
 
@@ -940,18 +953,28 @@ export function videoWork(params: Record<string, unknown>, defs: Record<string, 
   return px * (sh.duration ?? 5);
 }
 
+/** the same for a picture request: pixels × pictures per card (a model that does not say its size: 1024²) */
+export function imageWork(params: Record<string, unknown>, defs: Record<string, unknown> = {}): number {
+  const all = { ...defs, ...params };
+  const sh = shapeOf(all);
+  const px = sh.width && sh.height ? sh.width * sh.height : 1024 * 1024;
+  const n = Number(all.n);
+  return px * (Number.isFinite(n) && n >= 1 ? n : 1);
+}
+
 const median = (a: number[]) => { const b = [...a].sort((x, y) => x - y); const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
 
-/** The time a video request is expected to take: the earlier ones of the same gateway and model (done, with a known
+/** The time a video or picture request is expected to take: the earlier ones of the same gateway and model (done, with a known
  *  end), weighted by work. Same work (±2 %) → their median; otherwise the nearest ones, scaled by the ratio of the work
  *  to the power 0.8 (a part of the time — queue, upload, download — doesn't grow with the size). Undefined: none yet. */
 export function expectedTime(past: { spec: GenSpec; at: number; endedAt?: number; status: JobStatus }[], spec: GenSpec, defs: Record<string, unknown> = {}): Expect | undefined {
-  if (spec.what !== 'video') return undefined;
-  const w = videoWork(spec.params ?? {}, defs);
+  if (spec.what !== 'video' && spec.what !== 'image') return undefined;
+  const work = spec.what === 'video' ? videoWork : imageWork;
+  const w = work(spec.params ?? {}, defs);
   const same = past
-    .filter((j) => j.status === 'done' && j.endedAt && j.endedAt > j.at && j.spec.what === 'video' && j.spec.gateway === spec.gateway && j.spec.model === spec.model)
+    .filter((j) => j.status === 'done' && j.endedAt && j.endedAt > j.at && j.spec.what === spec.what && j.spec.gateway === spec.gateway && j.spec.model === spec.model)
     .slice(-40)
-    .map((j) => ({ ms: j.endedAt! - j.at, w: videoWork(j.spec.params ?? {}, defs) }));
+    .map((j) => ({ ms: j.endedAt! - j.at, w: work(j.spec.params ?? {}, defs) }));
   if (!same.length) return undefined;
   const exact = same.filter((x) => Math.abs(x.w / w - 1) < 0.02);
   if (exact.length) return { ms: Math.round(median(exact.map((x) => x.ms))), n: exact.length };
@@ -959,7 +982,7 @@ export function expectedTime(past: { spec: GenSpec; at: number; endedAt?: number
   return { ms: Math.round(median(near.map((x) => x.ms * (w / x.w) ** 0.8))), n: near.length };
 }
 
-/** how far along a video is by the clock (0–0.95; it never says "done" before the gateway does) and how long is left (null: it is taking longer than usual) */
+/** how far along a video or picture is by the clock (0–0.95; it never says "done" before the gateway does) and how long is left (null: it is taking longer than usual) */
 export function clockProgress(e: Expect, elapsedMs: number): { fraction: number; leftMs: number | null } {
   return { fraction: Math.min(0.95, Math.max(0, elapsedMs / e.ms)), leftMs: elapsedMs < e.ms ? e.ms - elapsedMs : null };
 }

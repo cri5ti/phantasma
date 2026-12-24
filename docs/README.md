@@ -22,8 +22,10 @@ are in [design/](../design/).
   - [Generation](generate.md): text, picture and video generation from cards
   - [Skills](skills.md): reusable prompt-writing instructions
 - [Lyrics](lyrics.md): sheet, bar timeline, analysis, word timing, AI chat, export
+- [Script](script.md): a story or screenplay in Fountain, scenes with their own ids, characters and places, versions, a notes board
 - [DAW](daw.md): stems, blocks, mixing, effects, mix to video
-- [Media](media.md): library, tile splitting, stock footage
+- [Wave](wave.md): one block or the song edited down to the sample, volume curve, bake
+- [Media](media.md): library, tile splitting
 - [Edit](edit.md): player, timeline, tracks, clips, inspector, tempo map, masks, analyzers
   - [Animation](animation.md): keyframes, dopesheet, graph, easings, audio modulation
   - [Transitions](transitions.md): cross fades, smooth cut, shader transitions, timing
@@ -41,6 +43,7 @@ are in [design/](../design/).
 
 - [Keyboard shortcuts](shortcuts.md)
 - [Shaders](shaders.md): library, file format, uniforms
+- [Script generators](script-generators.md): JavaScript generators with parameters and data files
 - [Files and formats](files.md): project folder, parameter encoding, code layout
 
 ## Screenshots

@@ -18,10 +18,13 @@ export const SCOPE_LABEL: Record<SkillScope, string> = { project: 'project', glo
 export type SkillOutput = 'prompt' | 'cards' | 'reply' | 'direct';
 export const SKILL_OUTPUTS: SkillOutput[] = ['prompt', 'cards', 'reply'];
 /** things of the song a skill can ask for, and `@name`d in a request */
-export const BUILTINS = ['lyrics', 'brief', 'sections'] as const;
+export const BUILTINS = ['lyrics', 'sections'] as const;
 export type Builtin = (typeof BUILTINS)[number];
-export const BUILTIN_HINT: Record<Builtin, string> = { lyrics: 'the lyrics', brief: 'the director brief and look', sections: 'the song’s sections' };
+export const BUILTIN_HINT: Record<Builtin, string> = { lyrics: 'the lyrics', sections: 'the song’s sections' };
 export const isBuiltin = (s: string): s is Builtin => (BUILTINS as readonly string[]).includes(s.toLowerCase());
+/** built-ins that no longer exist: a skill folder that still names one keeps loading (it is ignored) */
+export const RETIRED_BUILTINS = ['brief'] as const;
+export const isRetiredBuiltin = (s: string) => (RETIRED_BUILTINS as readonly string[]).includes(s.toLowerCase());
 
 export interface Skill {
   name: string;
@@ -133,7 +136,7 @@ export const mayAsk = (s: Pick<Skill, 'questions'>, run: Pick<CardSkill, 'round'
 
 // ---- what the model is told about the references ---------------------------------------------------------------------
 
-type ContextProject = Pick<Project, 'storyboard' | 'plan'> & Partial<Pick<Project, 'sheet' | 'tempo'>>;
+type ContextProject = Pick<Project, 'plan'> & Partial<Pick<Project, 'sheet' | 'tempo'>>;
 
 export interface ContextOpts {
   project: ContextProject;
@@ -168,12 +171,8 @@ interface Used { board: string; card: BoardItem; place: Place; /** how the answe
 
 const songSections = (p: ContextProject) => (p.tempo ?? []).map((t) => `- ${t.label || 'section'}: ${t.start.toFixed(1)}–${t.end.toFixed(1)} s, ${Math.round(t.bpm)} bpm`).join('\n');
 export function builtinText(p: ContextProject, what: Builtin): string {
-  if (what === 'brief') {
-    const b = p.storyboard?.brief;
-    return [b?.prompt.trim() ? `Director brief:\n${b.prompt.trim()}` : '', b?.style.trim() ? `Look & style:\n${b.style.trim()}` : ''].filter(Boolean).join('\n\n');
-  }
   if (what === 'lyrics') {
-    const words = (p.sheet?.blocks.some((b) => b.lines.length) ? sheetToText(p.sheet) : p.storyboard?.brief.lyrics ?? '').trim();
+    const words = (p.sheet?.blocks.some((b) => b.lines.length) ? sheetToText(p.sheet) : '').trim();
     return words ? `Lyrics:\n${words.slice(0, 6000)}` : '';
   }
   const s = songSections(p);

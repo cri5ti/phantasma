@@ -103,7 +103,7 @@ const FEATURES = [
   ['lyrics', 'pen-line', 'Lyrics'],
   ['music', 'music', 'Song'],
   ['synced', 'timer', 'Word-timed lyrics'],
-  ['story', 'layout-list', 'Storyboard'],
+  ['plan', 'layout-list', 'Plan board'],
   ['video', 'clapperboard', 'Timeline clips'],
   ['render', 'film', 'Rendered video'],
 ];
@@ -138,7 +138,7 @@ const dur = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padS
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function kind(st) {
   if (st.render) return 'Rendered';
-  if (st.video || st.story) return 'In the editor';
+  if (st.video || st.plan) return 'In the editor';
   if (st.music && st.lyrics) return 'Song + lyrics';
   if (st.music) return 'Song only';
   if (st.lyrics) return 'Lyrics only';
@@ -199,7 +199,7 @@ function render() {
 
 function row(p) {
   const st = p.stages;
-  const bits = [p.audio, dur(p.duration), p.clips && p.clips + (p.clips === 1 ? ' clip' : ' clips'), p.shots && p.shots + (p.shots === 1 ? ' shot' : ' shots'), p.renders && p.renders + (p.renders === 1 ? ' render' : ' renders')].filter(Boolean).join(' · ');
+  const bits = [p.audio, dur(p.duration), p.clips && p.clips + (p.clips === 1 ? ' clip' : ' clips'), p.cards && p.cards + (p.cards === 1 ? ' card' : ' cards'), p.renders && p.renders + (p.renders === 1 ? ' render' : ' renders')].filter(Boolean).join(' · ');
   const feats = FEATURES.map(([k, i, l]) => `<td class="f ${st[k] ? '' : 'off'}" title="${l}${st[k] ? '' : ' — not yet'}">${ic(i)}</td>`).join('');
   const tags = p.tags.map((t) => `<span class="tag" style="color:${hue(t)}" data-ftag="${esc(t)}" title="Filter by ${esc(t)}">${esc(t)}<b data-rm="${esc(t)}" title="Remove tag">${ic('x')}</b></span>`).join('');
   const name = renaming === p.name

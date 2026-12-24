@@ -6,13 +6,15 @@ import { containerOf, type Container } from '../core/timeline';
 import type { Effect, Layer, Prim } from '../core/types';
 import { GRADE_PRESETS } from '../comp/common';
 import { EFFECTS, type EffectDef } from '../comp/effects';
+import { acceptsCadence } from '../comp/effects/cadence';
 import { insp } from './insp';
 import { store } from './store';
 
 export const newEffect = (type: string, params: Record<string, Prim> = {}): Effect => ({ id: uid('fx'), type, enabled: true, params: type === 'track' ? { mode: 'pin', tScale: true, tRot: true, ...params } : params });
 
 /** a composition has no pixels of its own to key or blur until it is precomposed: before that only colour effects and tracks work on it */
-export const worksOn = (l: Pick<Layer, 'kind' | 'params'>, def: Pick<EffectDef, 'kind'>) => l.kind !== 'comp' || isPrecomposed(l) || def.kind === 'color' || def.kind === 'track';
+export const worksOn = (l: Pick<Layer, 'kind' | 'params'>, def: Pick<EffectDef, 'kind'>) =>
+  def.kind === 'cadence' ? acceptsCadence(l) : l.kind !== 'comp' || isPrecomposed(l) || def.kind === 'color' || def.kind === 'track';
 const kindOf = (type: string) => EFFECTS.find((d) => d.type === type) ?? ({ kind: 'shader' } as const);
 
 /** run `fn` on each of these clips of the open composition, with their effect list ready to change */

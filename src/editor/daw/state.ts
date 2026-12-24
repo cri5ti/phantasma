@@ -145,7 +145,7 @@ export function snap(t: number, alt = false): number {
 
 // ---- import ---------------------------------------------------------------------------------------------
 
-export interface DawFiles { stems: string[]; audio: string[] }
+export interface DawFiles { stems: string[]; audio: string[]; /** audio/: sounds for the timeline's audio tracks */ sounds?: string[] }
 let filesCache: DawFiles | null = null;
 export async function listFiles(force = false): Promise<DawFiles> {
   if (filesCache && !force) return filesCache;

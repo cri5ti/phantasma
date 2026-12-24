@@ -1,4 +1,4 @@
-// The little markdown cards understand: **bold**, `- ` / `1. ` lists, `code` and ``` fenced blocks.
+// The little markdown cards understand: `# ` … `###### ` headings, **bold**, `- ` / `1. ` lists, `code` and ``` fenced blocks.
 // Pure (no React / DOM). What is inside code is literal: never a #tag, an ![image] or a [[mention]].
 
 /** a closed ``` block (an unclosed fence is ordinary text, so it can't swallow the rest of a card) */
@@ -28,11 +28,17 @@ export const codeText = (span: string) => (/^[ \t]*```[^`\n]*\n/.test(span) ? fe
 
 export const stripBold = (s: string) => s.replace(BOLD, '$1');
 
+/** a heading line: `#` … `######`, then a space (`#tag` is a tag, never a heading) */
+const HEADING = /^[ \t]*(#{1,6})[ \t]+(.*)$/;
+/** heading marks gone, the words kept */
+export const stripHeadings = (s: string) => s.replace(/^[ \t]*#{1,6}[ \t]+/gm, '');
+
 /** markup characters gone, words kept: for names and one-line labels */
-export const stripMarks = (text: string) => shieldCode(text, stripBold, codeText);
+export const stripMarks = (text: string) => shieldCode(text, (s) => stripBold(stripHeadings(s)), codeText);
 
 export type MdBlock =
   | { t: 'line'; v: string }
+  | { t: 'h'; level: number; v: string }
   | { t: 'li'; depth: number; marker: string; v: string }
   | { t: 'code'; lang: string; code: string };
 
@@ -41,6 +47,8 @@ export function mdBlocks(text: string): MdBlock[] {
   const out: MdBlock[] = [];
   const lines = (chunk: string) => {
     for (const l of chunk.split('\n')) {
+      const h = HEADING.exec(l);
+      if (h) { out.push({ t: 'h', level: h[1].length, v: h[2] }); continue; }
       const m = /^([ \t]*)([-*+•]|\d{1,3}[.)])[ \t]+(.*)$/.exec(l);
       if (!m) { out.push({ t: 'line', v: l }); continue; }
       const depth = Math.min(4, Math.floor(m[1].replace(/\t/g, '  ').length / 2));

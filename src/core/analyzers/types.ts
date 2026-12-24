@@ -69,7 +69,7 @@ export const places = (p: Project): Place[] => [{ id: null, c: p }, ...(p.comps 
  */
 export function showing(c: { tracks: Track[]; layers: Layer[] }): Layer[] {
   const hidden = new Set(c.tracks.filter((t) => t.hidden).map((t) => t.id));
-  return c.layers.filter((l) => l.enabled && !hidden.has(l.track ?? ''));
+  return c.layers.filter((l) => l.kind !== 'audio' && l.enabled && !hidden.has(l.track ?? ''));
 }
 
 /** m:ss.ss, like the timeline's clock */

@@ -30,6 +30,10 @@ export interface Env {
   camAt?: (t: number) => CamState;
   /** composition nesting depth (0 = the one being rendered) */
   depth?: number;
+  /** remaining temporal samples per clip through nested precompositions */
+  cadenceBudget?: number;
+  /** a parent shutter needs the frames missing from a high-FPS clip's normal 30 FPS proxy */
+  cadenceSource?: boolean;
   /**
    * inside a time-remapped composition: how fast `t` runs against the video's clock (negative = backwards). Footage
    * then takes its source second from `t` itself instead of playing along in a Sequence

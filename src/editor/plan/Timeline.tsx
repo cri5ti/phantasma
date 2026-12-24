@@ -7,8 +7,7 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { boardCards, boardsOf, cardFiles, cardImages, fmt, imageUrl, isAudioSrc, isBlock, isVideoSrc, plainText, refTarget, sectionColor, SECTIONS_MIME, sectionsOf, songEnd, stillOf, TIMELINE, type Section } from '../../core/plan';
-import { barLines } from '../../core/storyboard';
-import { Tempo } from '../../core/tempo';
+import { barLines, Tempo } from '../../core/tempo';
 import type { BoardItem, Cue, MediaItem, Project } from '../../core/types';
 import { addCue, copyLyricLines, moveCue, moveCueEdge } from '../lyricsActions';
 import { CUE_ROW_H, CUE_TIP, cueColor, cueDrawOrder, cueLabelRoom, cueTimes, isRange, packCues } from '../../core/cues';
@@ -37,7 +36,7 @@ interface Pv { id: string; board: string; kind: 'text' | 'img' | 'video' | 'audi
 const PV = 34, PV_TEXT = 64, PV_GAP = 3;
 const clip20 = (t: string) => { const s = t.replace(/\s+/g, ' ').trim(); return s.length > 20 ? `${s.slice(0, 20)}…` : s; };
 /** what a card shows in a preview: its picture or clip, else audio, else its first words (a reference: what it shows) */
-function previewOf(p: Pick<Project, 'storyboard' | 'plan'>, board: string, c: BoardItem, media: MediaItem[]): Pv | undefined {
+function previewOf(p: Pick<Project, 'plan'>, board: string, c: BoardItem, media: MediaItem[]): Pv | undefined {
   const t = c.kind === 'ref' ? refTarget(p, c.ref) : { board, card: c };
   if (!t || t.board === TIMELINE) return undefined;
   const card = t.card, at = { id: c.id, board };
@@ -46,7 +45,6 @@ function previewOf(p: Pick<Project, 'storyboard' | 'plan'>, board: string, c: Bo
     const m = media.find((x) => x.id === card.media);
     if (m) return m.thumb ? { ...at, kind: 'img', src: m.thumb.split('/').map(encodeURIComponent).join('/'), tip: name } : { ...at, kind: m.kind === 'video' ? 'video' : 'img', src: imageUrl(m.src), tip: name };
   }
-  if (card.stock?.thumb) return { ...at, kind: 'img', src: card.stock.thumb, tip: name };
   const still = stillOf(card) ?? cardImages(card)[0];
   if (still) return { ...at, kind: isVideoSrc(still) ? 'video' : 'img', src: imageUrl(still), tip: name };
   const audio = cardFiles(card).find(isAudioSrc);
@@ -93,30 +91,29 @@ export const PlanTimeline: React.FC<{ boardId: string }> = ({ boardId }) => {
   const duration = useStore((s) => s.project.duration);
   const timeline = useStore((s) => s.project.plan?.timeline);
   const secs = useMemo(() => sectionsOf({ plan: { boards: [], timeline }, duration }), [timeline, duration]);
-  const storyboard = useStore((s) => s.project.storyboard);
   const plan = useStore((s) => s.project.plan);
   const media = useStore((s) => s.media);
   // each section's references on the boards (in board order): what has been planned around so far
   const refsOf = useMemo(() => {
     const m = new Map<string, RefSpot[]>();
-    for (const b of boardsOf({ storyboard, plan })) {
+    for (const b of boardsOf({ plan })) {
       for (const c of b.board) {
         if (!isBlock(c)) continue;
         m.set(c.ref!.id, [...(m.get(c.ref!.id) ?? []), { board: b.id, name: b.name, id: c.id, x: c.x, y: c.y }]);
       }
     }
     return m;
-  }, [storyboard, plan]);
+  }, [plan]);
   // what is inside each of those blocks (by the block's id): a preview per card
   const previews = useMemo(() => {
     const m = new Map<string, Pv[]>();
-    const p = { storyboard, plan };
+    const p = { plan };
     for (const spots of refsOf.values()) for (const sp of spots) {
       const cards = boardCards(p, sp.board);
       m.set(sp.id, blockCards(cards, sp.id).sort((a, b) => a.y - b.y || a.x - b.x).flatMap((c) => previewOf(p, sp.board, c, media) ?? []));
     }
     return m;
-  }, [refsOf, storyboard, plan, media]);
+  }, [refsOf, plan, media]);
   /** the last reference jumped to, so the next click on the same section goes on to the next one */
   const cycle = useRef<{ sec: string; order: RefSpot[]; i: number } | null>(null);
   /** go to a section's reference on its board: first the nearest (on the open board, closest to the middle of the view),

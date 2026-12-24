@@ -8,6 +8,7 @@ import type { GenCategory } from '../gen/types';
 import { loadRig, RIG_PREFIX } from '../gen/rig';
 import { anchorOf, PickMenu, Popover, type PickGroup, type PickItem } from './PickMenu';
 import { useShaderGroups } from './shaderFiles';
+import { useScriptGroups } from './scriptFiles';
 import { fmtTime, store, tempoNow } from './store';
 import { placeClip } from './tracks';
 
@@ -57,13 +58,14 @@ const GeneratorMenu: React.FC<{ span: [number, number]; done: () => void }> = ({
   const cat = (title: string, c: GenCategory): PickGroup => ({
     title,
     // generators with presets list them right under (e.g. Particles · Rain)
-    items: GENERATORS.filter((g) => g.category === c).flatMap((g): PickItem[] => [
+    items: GENERATORS.filter((g) => g.category === c && !g.hidden).flatMap((g): PickItem[] => [
       { key: g.id, label: g.name, run: () => add(g.id) },
       ...Object.keys(g.presets ?? {}).map((name) => ({ key: `${g.id}:${name}`, label: name, sub: true, run: () => add(g.id, `${g.name} · ${name}`, g.presets![name]) })),
     ]),
   });
   const [library, own] = useShaderGroups('generator', 'Shaders', (id) => add(id));
   const rigs = useRigs((id) => add(id));
+  const [scripts, ownScripts] = useScriptGroups((id) => add(id));
   return (
     <PickMenu search={`Add a generator at ${fmtTime(a)}–${fmtTime(b)}…`} columns={[
       [cat('Visualizers', 'visualizer')],
@@ -71,6 +73,7 @@ const GeneratorMenu: React.FC<{ span: [number, number]; done: () => void }> = ({
       [cat('Text', 'text'), cat('Shapes', 'shape'), cat('Fills', 'fill')],
       [library, own],
       [cat('Deform', 'deform'), rigs],
+      [scripts, ownScripts],
     ]} />
   );
 };

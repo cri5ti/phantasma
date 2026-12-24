@@ -1,4 +1,4 @@
-// LLM layer for the storyboard stage: Claude (default) or OpenAI, both returning schema-validated JSON.
+// LLM layer (the Plan's AI on selected cards, the chats): Claude (default) or OpenAI, both returning schema-validated JSON.
 //   ANTHROPIC_API_KEY (or an `ant auth login` profile)   MV_CLAUDE_MODEL  (default claude-opus-5-5)
 //   OPENAI_API_KEY                                       OPENAI_MODELS  (comma separated, first = default; default gpt-5)
 import Anthropic from '@anthropic-ai/sdk';
@@ -24,7 +24,7 @@ export function llmStatus() {
 
 let anthropic: Anthropic | null = null;
 let openai: OpenAI | null = null;
-/** Shared SDK clients — every LLM caller (storyboard, lyrics chat, analysis, board) goes through these. */
+/** Shared SDK clients — every LLM caller (Plan cards, lyrics chat, analysis, board) goes through these. */
 export const getAnthropic = () => (anthropic ??= new Anthropic());
 export const getOpenAI = () => (openai ??= new OpenAI());
 
@@ -138,57 +138,19 @@ export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data
   }
 }
 
-// ---- storyboard prompts ------------------------------------------------------------------
+// ---- AI on selected cards -----------------------------------------------------------------
 
-/** What the editor sends: everything the director needs to know about the song and the board. */
-export interface StoryContext {
+/** What the editor sends with a request: the song, so ideas fit its structure. */
+export interface SongContext {
   name: string;
   duration: number;
   sections: { label: string; start: number; end: number; bpm: number; barSec: number; energy: number }[];
   markers: { t: number; label: string }[];
-  brief: { prompt: string; lyrics: string; style: string };
-  /** parsed LRC lines when the lyrics carry timestamps */
+  /** the lyrics, as words (from the lyric sheet) */
+  lyrics?: string;
+  /** timed lyric lines, when the song has them */
   timedLyrics: { t: number; text: string }[] | null;
-  /** pinned ideas / notes from the board */
-  ideas: { text: string; tags: string[] }[];
-  generators: { id: string; name: string; category: string }[];
-  localMedia: { id: string; kind: string; duration: number }[];
-  /** regenerate only this window (other shots are kept and shown as context) */
-  range: { start: number; end: number } | null;
-  keep: { start: number; end: number; description: string }[];
-  instruction: string;
 }
-
-const SHOT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['concept', 'shots'],
-  properties: {
-    concept: { type: 'string', description: 'one-paragraph visual concept / treatment for the video' },
-    shots: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['start', 'end', 'section', 'description', 'query', 'mood', 'lyric', 'tags', 'source', 'gen', 'transition', 'fade'],
-        properties: {
-          start: { type: 'number' },
-          end: { type: 'number' },
-          section: { type: 'string' },
-          description: { type: 'string', description: 'what we see, one or two sentences' },
-          query: { type: 'string', description: '2-5 word stock footage search query, concrete nouns + action' },
-          mood: { type: 'string' },
-          lyric: { type: 'string', description: 'lyric sung over the shot, or empty' },
-          tags: { type: 'array', items: { type: 'string' } },
-          source: { type: 'string', enum: ['footage', 'gen'] },
-          gen: { type: 'string', description: 'generator id when source is gen, else empty' },
-          transition: { type: 'string', enum: ['cut', 'crossfade', 'dip'] },
-          fade: { type: 'number', description: 'transition length in seconds (0 for cut)' },
-        },
-      },
-    },
-  },
-} as const;
 
 const IDEA_SCHEMA = {
   type: 'object',
@@ -210,13 +172,11 @@ const IDEA_SCHEMA = {
   },
 } as const;
 
-const DIRECTOR = `You are a music video director and storyboard artist working with stock footage plus a set of
-audio-reactive generators (visualizers, shaders). You plan shots along the song's real structure so the edit
-breathes with the music. Your shots are later searched on stock libraries (Pexels, Pixabay), so search queries
-must be concrete and filmable: subjects, places, actions, light (e.g. "woman hair wind beach sunset"), never
+const DIRECTOR = `You are a music video director and storyboard artist. You work along the song's real structure so the
+video breathes with the music, and you keep ideas concrete and filmable: subjects, places, actions, light, never
 abstract words alone ("freedom", "nostalgia").`;
 
-function songFacts(c: StoryContext) {
+function songFacts(c: SongContext) {
   const r = (x: number) => +x.toFixed(2);
   const lines = [
     `Song: "${c.name}", ${r(c.duration)} s.`,
@@ -224,68 +184,28 @@ function songFacts(c: StoryContext) {
     ...c.sections.map((s) => `- ${s.label}: ${r(s.start)}-${r(s.end)}, ${r(s.bpm)} bpm, bar ${r(s.barSec)} s, energy ${r(s.energy)}`),
   ];
   if (c.markers.length) lines.push(`Markers: ${c.markers.map((m) => `${m.label}@${r(m.t)}`).join(', ')}`);
-  if (c.brief.prompt.trim()) lines.push('', `Director brief:\n${c.brief.prompt.trim()}`);
-  if (c.brief.style.trim()) lines.push('', `Look & style:\n${c.brief.style.trim()}`);
   if (c.timedLyrics?.length) lines.push('', 'Timed lyrics:', ...c.timedLyrics.map((l) => `[${r(l.t)}] ${l.text}`));
-  else if (c.brief.lyrics.trim()) lines.push('', `Lyrics (untimed — align them to sections by song form):\n${c.brief.lyrics.trim()}`);
-  if (c.ideas.length) lines.push('', 'Ideas pinned on the board (use them):', ...c.ideas.map((i) => `- ${i.text}${i.tags.length ? ` [${i.tags.join(', ')}]` : ''}`));
-  if (c.localMedia.length) lines.push('', `Footage already in the project folder: ${c.localMedia.map((m) => `${m.id} (${m.kind}${m.duration ? `, ${r(m.duration)} s` : ''})`).join('; ')}`);
-  lines.push('', `Generators available for source "gen": ${c.generators.map((g) => `${g.id} (${g.category})`).join(', ')}`);
+  else if (c.lyrics?.trim()) lines.push('', `Lyrics (untimed — align them to sections by song form):\n${c.lyrics.trim()}`);
   return lines.join('\n');
 }
 
-export async function generateShots(log: AiLog, provider: LLMProvider, model: string | undefined, c: StoryContext) {
-  const a = c.range?.start ?? 0;
-  const b = c.range?.end ?? c.duration;
-  const user = [
-    songFacts(c),
-    '',
-    c.range
-      ? `Plan shots ONLY for ${a.toFixed(2)}-${b.toFixed(2)} s. These neighbouring shots stay as they are:\n${c.keep.map((k) => `- ${k.start.toFixed(2)}-${k.end.toFixed(2)}: ${k.description}`).join('\n') || '(none)'}`
-      : `Plan the whole song, 0-${b.toFixed(2)} s.`,
-    c.instruction.trim() ? `\nExtra instruction: ${c.instruction.trim()}` : '',
-    `
-Rules:
-- Shots are contiguous: the first starts at ${a.toFixed(2)}, each next shot starts where the previous ends, the last ends at ${b.toFixed(2)}.
-- Cut on bar lines: shot lengths should be whole bars of the section (1-4 bars; longer only in quiet intros/outros).
-  Higher energy = shorter shots. Section boundaries should be shot boundaries.
-- Build visual motifs that recur (e.g. chorus always returns to the same subject) and escalate toward the climax.
-- "gen" shots: use sparingly for driving/abstract moments, pick a generator id from the list; leave query as a fallback search anyway.
-- Transitions: crossfade (1-3 s) in quiet/flowing parts, cut (fade 0) in energetic parts and on hard downbeats, dip at big section changes.
-- lyric: the line sung during the shot when you know it, else "".
-- tags: section name, mood, motif names, colour palette words.`,
-  ].join('\n');
-  return jsonCompletion<{ concept: string; shots: any[] }>({ provider, model, system: DIRECTOR, user, name: c.range ? 'storyboard-range' : 'storyboard', schema: SHOT_SCHEMA as any }, log);
-}
-
-export async function suggestIdeas(log: AiLog, provider: LLMProvider, model: string | undefined, c: StoryContext, count = 12) {
-  const user = [
-    songFacts(c),
-    '',
-    `Suggest ${count} distinct visual ideas for this video: motifs, signature shots, colour/lighting treatments,
-generator moments and transitions. Make each specific and filmable; mix safe and bold. Don't repeat the pinned ideas.`,
-    c.instruction.trim() ? `Focus: ${c.instruction.trim()}` : '',
-  ].join('\n');
-  return jsonCompletion<{ ideas: { text: string; tags: string[] }[] }>({ provider, model, system: DIRECTOR, user, name: 'ideas', schema: IDEA_SCHEMA as any }, log);
-}
-
-/** A card handed to the model for a group operation on the idea board. */
+/** A card handed to the model for a group operation on a board. */
 export interface CardIn { kind: string; text: string; tags: string[] }
 
 /** Split / merge / free-prompt over a selection of board cards → resulting idea cards. */
-export async function transformCards(log: AiLog, provider: LLMProvider, model: string | undefined, c: StoryContext, cards: CardIn[], task: string, mode: string) {
+export async function transformCards(log: AiLog, provider: LLMProvider, model: string | undefined, c: SongContext, cards: CardIn[], task: string, mode: string) {
   const user = [
     songFacts(c),
     '',
-    `Selected cards on the idea board (${cards.length}):`,
+    `Selected cards on the board (${cards.length}):`,
     ...cards.map((k, i) => `${i + 1}. [${k.kind}] ${k.text.replace(/\s+/g, ' ').trim()}${k.tags.length ? `  {tags: ${k.tags.join(', ')}}` : ''}`),
     '',
     `Task: ${task}`,
     '',
     `Return the resulting cards. Each card is one self-contained visual idea or note, concrete and filmable where it
 describes footage. Keep useful tags (section names, moods, motifs, colours) and add tags where they help grouping.
-Stock-clip and project-footage cards are context only — they stay on the board as they are, so don't output cards
-that merely describe or reference them; use them to inform the ideas. Never invent clip ids.`,
+Footage cards are context only — they stay on the board as they are, so don't output cards that merely describe or
+reference them; use them to inform the ideas. Never invent clip ids.`,
   ].join('\n');
   return jsonCompletion<{ ideas: { text: string; tags: string[] }[] }>({ provider, model, system: DIRECTOR, user, name: `cards-${mode}`, schema: IDEA_SCHEMA as any }, log);
 }

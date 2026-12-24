@@ -1,4 +1,4 @@
-// The Plan's main board as shown in the Lyrics drawer: the Plan canvas on `storyboard.board`.
+// The Plan's main board as shown in the Lyrics drawer: the Plan canvas on `plan.main`.
 // The board itself lives in src/editor/plan/.
 import React from 'react';
 import { MAIN } from '../core/plan';

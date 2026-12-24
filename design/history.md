@@ -17,7 +17,7 @@ pointer into the log; a new edit drops the entries after the pointer (linear his
 
 - **Attribution:** the store compares the project before / after by top-level key (immer keeps unchanged parts
   identical, so this is free) and asks each scope that owns a changed key — in priority order sheet, daw, timeline,
-  story, project — to `describe` the change: "Volume · Drums", "Move ‘Spectrum’", "Edit ‘Verse 1’", "Split · Bass".
+  plan, project — to `describe` the change: "Volume · Drums", "Move ‘Spectrum’", "Edit ‘Verse 1’", "Split · Bass".
 - **Labels:** automatic by default; pass `{ label }` for a better one (`'Paste 3 blocks'`). `merge` keys coalesce
   drags into one entry (counted), and their prefixes name the verb (`daw-move-…` → "Move blocks"; table `VERBS`).
   A given label survives later coalesced edits. `{ scope }` files a bookkeeping edit under a scope (snapshot pointers).
@@ -56,7 +56,7 @@ Per scope, saved through `/api/history/<scope>` (server/historyApi.ts). A snapsh
 |---|---|
 | Types, graph layout, grouping, entity diff (pure) | `src/core/history.ts` |
 | Action log, undo / redo / jump | `src/editor/store.ts` (`edit`, `actions`, `jump`, `markSnapshot`) |
-| Scopes (sheet, daw, timeline, story, project) | `src/editor/history/scopes.ts` |
+| Scopes (sheet, daw, timeline, plan, project) | `src/editor/history/scopes.ts` |
 | Snapshot client (save / load / fork / dirty) | `src/editor/history/snapshots.ts` |
 | Panel + drawer host | `src/editor/history/HistoryPanel.tsx`, `history.css` |
-| Snapshot store | `server/historyApi.ts` (mounted in `server/storyApi.ts`; lyrics registered by `server/sheetApi.ts`) |
+| Snapshot store | `server/historyApi.ts` (mounted in `server/routes.ts`; lyrics registered by `server/sheetApi.ts`) |

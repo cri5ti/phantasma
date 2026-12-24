@@ -3,6 +3,7 @@
 // scheduled on the AudioContext clock. It plays whatever session it was last given: call sync() after every change
 // (mixer and fx params update live; a track whose blocks changed is re-scheduled from the playhead).
 import { audible } from '../../core/daw';
+import { isWaveSrc } from '../../core/wave';
 import { tracked } from '../../core/loading';
 import type { DawBlock, DawSession, DawTrack } from '../../core/types';
 import { peaksOf } from './background';
@@ -98,7 +99,10 @@ class Engine {
 
   // ---- loading ------------------------------------------------------------------------------------------
 
-  /** decode a stem (3 at a time); resolves null on error */
+  /** bumps when a source is forgotten: a load that was under way for it then keeps its result to itself */
+  private gen = new Map<string, number>();
+
+  /** decode a stem (3 at a time); resolves null on error. `wave:<id>` is a Wave-stage edit, rendered (wave/source.ts) */
   load(src: string): Promise<AudioBuffer | null> {
     const have = this.buffers.get(src);
     if (have) return Promise.resolve(have);
@@ -106,26 +110,34 @@ class Engine {
     if (p) return p;
     this.status.set(src, 'loading');
     this.emit();
-    p = new Promise<void>((go) => { this.queue.push(go); this.pump(); })
+    const g = this.gen.get(src) ?? 0;
+    const virtual = isWaveSrc(src);
+    p = (virtual ? Promise.resolve() : new Promise<void>((go) => { this.queue.push(go); this.pump(); }))
       .then(async () => {
         try {
-          const r = await fetch(enc(src));
-          if (!r.ok) throw new Error(`${r.status} ${src}`);
-          const buf = await this.ctx.decodeAudioData(await r.arrayBuffer());
-          this.peaks.set(src, await peaksOf(buf));
+          const buf = virtual
+            ? await (await import('../wave/source')).renderSource(src)
+            : await (async () => {
+              const r = await fetch(enc(src));
+              if (!r.ok) throw new Error(`${r.status} ${src}`);
+              return this.ctx.decodeAudioData(await r.arrayBuffer());
+            })();
+          const pk = await peaksOf(buf);
+          if ((this.gen.get(src) ?? 0) !== g) return buf;
+          this.peaks.set(src, pk);
           this.buffers.set(src, buf);
           this.status.set(src, 'ready');
           return buf;
         } catch (e) {
           console.error('daw load', src, e);
-          this.status.set(src, 'error');
+          if ((this.gen.get(src) ?? 0) === g) this.status.set(src, 'error');
           return null;
         } finally {
-          this.active--;
-          this.pump();
+          if (!virtual) { this.active--; this.pump(); }
         }
       })
       .then((buf) => {
+        if ((this.gen.get(src) ?? 0) !== g) return buf;
         this.pending.delete(src);
         // a stem that arrives mid-playback joins in
         if (buf && this.playing && this.session) {
@@ -137,6 +149,20 @@ class Engine {
     this.pending.set(src, p);
     return tracked('stems', p);
   }
+
+  /** drop a source (its audio changed: a Wave edit); `reload` loads it again right away (playing tracks pick it up) */
+  forget(src: string, reload = false) {
+    this.gen.set(src, (this.gen.get(src) ?? 0) + 1);
+    this.pending.delete(src);
+    const had = this.buffers.delete(src);
+    this.peaks.delete(src);
+    this.status.delete(src);
+    if (reload) void this.load(src);
+    else if (had) this.emit();
+  }
+
+  /** is this source decoded, or on its way */
+  known(src: string) { return this.buffers.has(src) || this.pending.has(src); }
 
   private pump() {
     while (this.active < 3 && this.queue.length) { this.active++; this.queue.shift()!(); }

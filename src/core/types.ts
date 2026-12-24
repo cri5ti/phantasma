@@ -115,7 +115,8 @@ export interface Effect {
   params: ParamMap;
 }
 
-export type LayerKind = 'video' | 'image' | 'gen' | 'comp';
+/** `audio`: a stretch of a sound file on an audio track (core/clipSound.ts); it has no picture and never renders */
+export type LayerKind = 'video' | 'image' | 'gen' | 'comp' | 'audio';
 
 /** A timeline row. Clips (layers) sit on a track by `layer.track`; tracks stack bottom → top. */
 export interface Track {
@@ -127,6 +128,13 @@ export interface Track {
   /** clips can't be moved / trimmed */
   locked?: boolean;
   color?: string;
+  /** an audio track holds audio clips (`Layer.kind` 'audio') and is a mixer strip: `hidden` mutes it, `solo` solos it.
+   *  Video tracks leave this out. */
+  kind?: 'audio';
+  /** audio track: fader (dB), pan (-1 left … 1 right) and effects (the DAW's, in list order) */
+  volume?: number;
+  pan?: number;
+  fx?: DawEffect[];
 }
 
 /**
@@ -157,6 +165,9 @@ export interface Comp {
   /** song time the comp's 0 lines up with while it's edited on its own (audio, beat grid); default: its first use */
   audition?: number;
   color?: string;
+  /** a storyboard: the script's timing, kept in step with the script (core/storyboardComp.ts). Silent: no song, tempo grid or lyrics. */
+  kind?: 'storyboard';
+  storyboard?: { /** seconds per word and per reading, see core/storyboard.ts Pace */ pace?: { speech: number; reading: number }; /** false = the ripple edit mode is off (on by default) */ ripple?: boolean };
 }
 
 export interface Layer {
@@ -190,10 +201,30 @@ export interface Layer {
   color?: string; // timeline tint
   /** number of the tag the clip wears (Project.tags): it shows in that colour */
   tag?: number;
-  /** storyboard shot this layer was built from (rebuilt by "Build timeline") */
-  shot?: string;
   /** transition INTO this clip from the clip right before it on its track (see core/transitions.ts) */
   trans?: Transition;
+  /** a storyboard's clip: the script line it follows (`line`: its place among its node's dialogue lines and action paragraphs; -1 = the scene itself) */
+  script?: { node: string; line: number };
+  /** a storyboard picture: the id of the script clip (a line, an action block or a scene) it follows: it moves by what that clip moves. Free when absent or when that clip is gone */
+  anchor?: string;
+  /** a storyboard picture: the Plan card it was made from (to show it, or swap in what is generated for it) */
+  card?: { board: string; id: string };
+  /** a video clip's own sound, mixed with the song (core/clipSound.ts) */
+  sound?: ClipSound;
+}
+
+/** A clip's sound: the video's audio extracted to a WAV (`src`), or a Wave edit of it (`wave:<id>`), or a baked
+ *  file. Played from the clip's in-point at its speed, with its fades. An audio clip (kind 'audio') is all sound:
+ *  `on` is true and `len` is the length of the file. */
+export interface ClipSound {
+  on: boolean;
+  src: string;
+  /** dB */
+  gain?: number;
+  /** audio clips: seconds the sound file lasts (what the clip can show of it; a Wave edit's length) */
+  len?: number;
+  /** a video clip whose sound was split off to an audio clip: the audio clip's id (the video stays silent) */
+  split?: string;
 }
 
 /** a built-in, or a transition shader ("shader:<file>", gen/userShaders.ts) */
@@ -258,12 +289,10 @@ export interface Project {
   comps?: Comp[];
   /**
    * folders (or files) under the project folder that footage is picked from; unset = footage/ (older projects: the
-   * folders their media already came from). The storyboard's stock download folder is always included.
+   * folders their media already came from).
    */
   mediaFolders?: string[];
-  /** pre-production: brief, shot plan along the song, idea board */
-  storyboard?: Storyboard;
-  /** the Plan stage: extra idea boards (+ the default one living in the storyboard) */
+  /** the Plan stage: boards of cards, the default one (`plan.main`) and the plan timeline */
   plan?: Plan;
   /** the tags clips can wear (unset: the default five) */
   tags?: Tag[];
@@ -281,6 +310,8 @@ export interface Project {
   groups?: Group[];
   /** DAW stage: stem tracks cut into blocks, mixer, effects (see src/core/daw.ts) */
   daw?: DawSession;
+  /** Wave stage: audio being edited, not baked yet (see src/core/wave.ts) */
+  waves?: WaveEdit[];
   /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
   bases?: Record<string, { id: string; name: string }>;
   /** analyzer warnings the user dismissed (core/analyzers: the key of each finding) */
@@ -342,6 +373,9 @@ export interface DawBlock {
   fadeIn?: number;
   fadeOut?: number;
   mute?: boolean;
+  /** a file baked from a Wave edit: where its audio came from (`at` s into this block's file = `offset` s into `src`),
+   *  so lyrics on a stem keep following it */
+  origin?: { src: string; at: number; offset: number; dur: number }[];
 }
 
 export type DawFxType = 'eq' | 'comp' | 'filter' | 'drive' | 'delay' | 'reverb';
@@ -355,6 +389,42 @@ export interface DawEffect {
   params: Record<string, number>;
   /** eq only */
   bands?: EqBand[];
+}
+
+// ---- Wave stage ----------------------------------------------------------------------------------------
+// A non-destructive edit of a piece of audio: pieces of source files played back to back, and a volume curve over
+// the result. Nothing is written until it is baked into a WAV. A DAW block plays an edit through its src
+// `wave:<id>`; the song's edit replaces the song when baked. Times are seconds on the edit's own clock (0…length).
+
+export interface WaveEdit {
+  id: string;
+  name: string;
+  /** what it was opened from: a DAW block, the project's song, or a video clip's sound */
+  of: 'block' | 'song' | 'clip';
+  /** the audio it started as (a source file and the stretch of it) */
+  from: { src: string; offset: number; dur: number };
+  pieces: WavePiece[];
+  /** volume curve over the edit's time (dB), sorted by t; empty = 0 dB throughout */
+  curve: WavePoint[];
+}
+
+export interface WavePiece {
+  /** project-relative audio file; '' = silence */
+  src: string;
+  /** where in the source it starts (s) */
+  offset: number;
+  dur: number;
+  /** dB */
+  gain?: number;
+  /** played backwards */
+  reverse?: boolean;
+}
+
+export interface WavePoint {
+  t: number;
+  db: number;
+  /** shape of the stretch to the next point, -1 … 1 (0 = straight in dB; > 0 rises late, < 0 rises early) */
+  bend?: number;
 }
 
 export interface Group {
@@ -512,62 +582,9 @@ export interface Lyrics {
   source?: { kind: string; at: string; model?: string; matched?: number; total?: number };
 }
 
-// ---- storyboard ------------------------------------------------------------------
+// ---- Plan boards ----------------------------------------------------------------
 
-export type StockProvider = 'pexels' | 'pixabay' | 'mixkit';
-
-/** A stock search hit (remote) — thumbnails are hot-linked until downloaded. */
-export interface StockRef {
-  /** 'local' = footage already in the project folder (media is set) */
-  provider: StockProvider | 'local';
-  id: string;
-  kind: 'video' | 'image';
-  thumb: string;
-  /** small mp4 for hover/motion preview (videos) */
-  preview?: string;
-  /** ~720p mp4 from the CDN: big preview + streamed timeline stand-in until downloaded */
-  previewHd?: string;
-  /** provider page (attribution) */
-  page: string;
-  author?: string;
-  authorUrl?: string;
-  width: number;
-  height: number;
-  duration?: number;
-  tags?: string[];
-  /** media id once downloaded into the project folder */
-  media?: string;
-}
-
-export type ShotTransition = 'cut' | 'crossfade' | 'dip';
-
-export interface Shot {
-  id: string;
-  start: number;
-  end: number;
-  /** tempo section label it was planned for */
-  section?: string;
-  /** what we see */
-  description: string;
-  /** stock search query */
-  query: string;
-  mood?: string;
-  /** lyric line(s) sung over this shot */
-  lyric?: string;
-  tags: string[];
-  /** 'footage' = stock clip, 'gen' = one of our generators carries the shot */
-  source: 'footage' | 'gen';
-  gen?: string;
-  candidates: StockRef[];
-  /** index into candidates */
-  pick?: number;
-  /** transition INTO this shot */
-  transition: ShotTransition;
-  fade: number;
-  notes?: string;
-}
-
-export type BoardKind = 'idea' | 'note' | 'lyric' | 'stock' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question' | 'image' | 'character' | 'location' | 'shot' | 'group' | 'ref' | 'frame';
+export type BoardKind = 'idea' | 'note' | 'lyric' | 'media' | 'section' | 'style' | 'theme' | 'reference' | 'question' | 'image' | 'character' | 'location' | 'shot' | 'group' | 'ref' | 'frame';
 
 /** A card on the idea board (free canvas). */
 export interface BoardItem {
@@ -585,10 +602,11 @@ export interface BoardItem {
   pinned?: boolean;
   /** library versions of the lyrics this card is about */
   versions?: string[];
-  stock?: StockRef;
   /** local media id (kind === 'media') */
   media?: string;
   color?: string;
+  /** free key → value fields (mood, shot, lens, status…): written by hand in the inspector or by an AI */
+  meta?: Record<string, string>;
   /** card width on the canvas (default 210) */
   w?: number;
   /** text cards: a height set by hand, text that doesn't fit is ellipsized; absent = as tall as the content */
@@ -609,15 +627,21 @@ export interface BoardItem {
   ref?: { board: string; id: string };
   /** ref kind: a numbered dot, or the whole source card (outlined, still editable) */
   refView?: 'index' | 'card';
-  /** group kind: how the member cards are laid out — vertical, horizontal, or wrapping inside the group's width (`w`) */
-  layout?: 'v' | 'h' | 'wrap';
+  /** group kind: how the member cards are laid out — vertical, horizontal, or wrapping inside the group's width (`w`).
+   *  frame kind: its auto layout (unset: across the one it sits in — a column on a row, a row in a column); `free`: none,
+   *  what is in it keeps its own x / y */
+  layout?: 'v' | 'h' | 'wrap' | 'free';
+  /** absolutely positioned: out of the auto layout of the board or frame it is in, placed by its own x / y */
+  abs?: boolean;
+  /** a generation an agent proposed (plan_prepare_generation): nothing is sent until the person accepts it here */
+  proposal?: CardProposal;
   /** group kind: the member cards, in order (their own x/y are ignored while they are in a group).
    *  frame kind: what is inside the frame (cards, groups, frames); they keep their own x/y, in board units */
   members?: string[];
   /** a nested page: the id of the plan board this card opens. The card is that page's header there; the page's cards are the card's contents */
   page?: string;
   /** provenance for AI-suggested items; `job` = the generation (Plan → Generate) that made it */
-  source?: { model: string; at: string; prompt?: string; job?: string };
+  source?: { model: string; at: string; prompt?: string; job?: string; /** the agent's request it answered (gen/outcome.ts) */ ticket?: string };
   /** generated pictures / clips accepted into the footage: the card's file and the media id it became */
   takes?: { src: string; media: string }[];
   /** a card waiting for a generation (server/generateApi.ts): filled in when the job ends; `error` = it ended badly */
@@ -662,9 +686,29 @@ export interface CardGen {
   /** width / height of what is coming, so the card keeps its shape */
   aspect?: number;
   error?: string;
+  /** the agent's request this answers (gen/outcome.ts), so an agent can still wait for it after a reload */
+  ticket?: string;
 }
 
-/** an extra idea board of the Plan stage (the default "Ideas" board is `storyboard.board`). `board` mirrors Storyboard so one editor serves both. */
+/** a request an agent prepared, waiting on its card for the person to send it (or discard it) */
+export interface CardProposal {
+  /** the request exactly as it will be sent */
+  spec: import('./gen').GenSpec;
+  /** requests to make (each its own card once sent, each paid for) */
+  count: number;
+  /** the gateway's name, as the waiting cards say it */
+  gateway: string;
+  paid: boolean;
+  /** the price as shown when it was prepared */
+  cost?: string;
+  /** width / height of what it makes, for the card's shape */
+  aspect?: number;
+  /** the agent's request id (gen/outcome.ts) */
+  ticket?: string;
+  at: string;
+}
+
+/** an extra idea board of the Plan stage (the default "Ideas" board is `plan.main`). `board` mirrors `plan.main` so one editor serves both. */
 export interface PlanBoard {
   id: string;
   name: string;
@@ -673,33 +717,29 @@ export interface PlanBoard {
   nested?: boolean;
   /** its cards' `@names` can be used from anywhere in the project (unset: only from this page and the pages under it) */
   global?: boolean;
+  /** how what is on it directly is laid out (unset: a row, `h`); `free`: by their own x / y */
+  layout?: BoardLayout;
 }
+
+/** the auto layout of a board or frame: a row, a column, rows wrapping in its width — or none (`free`) */
+export type BoardLayout = 'h' | 'v' | 'wrap' | 'free';
 
 export interface Plan {
   boards: PlanBoard[];
-  /** display name of the default board (storyboard.board) */
+  /** the default board ("Ideas"): the cards of the Plan's first board. `{ board }` like a PlanBoard, so one editor serves both */
+  main?: { board: BoardItem[] };
+  /** display name of the default board */
   mainName?: string;
   /** `PlanBoard.global`, for the default board */
   mainGlobal?: boolean;
+  /** `PlanBoard.layout`, for the default board */
+  mainLayout?: BoardLayout;
+  /** set once the boards were put in auto layout (core/plan.ts: flowBoards) */
+  flow?: number;
   /** board order incl. 'main'; missing ids are appended */
   order?: string[];
   /** the plan timeline: the song blocked out into sections, each a card (core/plan.ts: sectionsOf). Boards show them through references. */
   timeline?: { board: BoardItem[] };
-}
-
-export interface StoryBrief {
-  prompt: string;
-  /** plain or LRC-timestamped ([mm:ss.xx]) */
-  lyrics: string;
-  style: string;
-}
-
-export interface Storyboard {
-  brief: StoryBrief;
-  shots: Shot[];
-  board: BoardItem[];
-  /** AI runs, newest last (for provenance) */
-  log: { at: string; model: string; kind: string; prompt: string }[];
 }
 
 export interface MediaItem {
@@ -712,10 +752,11 @@ export interface MediaItem {
   width: number;
   height: number;
   fps: number;
-  /** streamed from a stock CDN (not downloaded yet) — preview only, never used by the final render */
-  remote?: boolean;
   /** still used by the project but no longer inside a media folder (kept so clips keep their source) */
   outside?: boolean;
+  /** file size and modification time (ms) when last probed: the media scan skips files that still match */
+  size?: number;
+  mtime?: number;
   /**
    * optical-flow interpolated copy (analyze/flow.py) of source seconds [from, to): `factor`× the frames, same timing;
    * clips with `flow` on play it while what they show lies inside that range

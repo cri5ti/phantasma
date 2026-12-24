@@ -36,7 +36,7 @@ const Preview: React.FC<{ o?: PickOpt }> = ({ o }) => {
       </div>
       <b>{o.label}</b>
       {m ? <span className="dim">{m.width}×{m.height}{m.kind === 'video' ? ` · ${m.duration.toFixed(2)}s · ${m.fps}fps` : ' · image'}</span> : <span className="dim">{meta(o)}</span>}
-      {m && !m.remote ? <span className="dim path">{m.src}</span> : null}
+      {m ? <span className="dim path">{m.src}</span> : null}
     </div>
   );
 };

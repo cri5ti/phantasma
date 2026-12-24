@@ -74,12 +74,12 @@ export const detachCard = (blockId: string, cardId: string) =>
 
 /** mark a card as being about a library version (shown as a badge in the history graph) */
 export function markCardVersion(cardId: string, versionId: string) {
-  store.editSB((d) => { const c = d.board.find((x) => x.id === cardId); if (c) c.versions = c.versions?.includes(versionId) ? c.versions.filter((v) => v !== versionId) : [...(c.versions ?? []), versionId]; });
+  store.editMain((d) => { const c = d.board.find((x) => x.id === cardId); if (c) c.versions = c.versions?.includes(versionId) ? c.versions.filter((v) => v !== versionId) : [...(c.versions ?? []), versionId]; });
 }
 
 /** add cards the AI wrote through its add_card tool (placed under the existing ones) */
 export function addAiCards(cards: { kind: string; title: string; text: string; tags: string[]; links: string[] }[], model: string) {
-  store.editSB((d) => {
+  store.editMain((d) => {
     const at = new Date().toISOString();
     const bottom = d.board.reduce((m, b) => Math.max(m, b.y), 0);
     cards.forEach((c, i) => d.board.push({ id: uid('b'), kind: c.kind as any, title: c.title, text: c.text, tags: c.tags, links: c.links, x: 20 + (i % 4) * 230, y: bottom + 200 + Math.floor(i / 4) * 200, source: { model, at } }));
@@ -92,7 +92,7 @@ export async function importLegacyNotes() {
     const { notes } = await (await fetch('api/sheet/board/legacy')).json() as { notes: any[] };
     if (!notes?.length) return;
     const ids = new Map<string, string>(notes.map((n) => [n.id, uid('b')]));
-    store.editSB((d) => {
+    store.editMain((d) => {
       const bottom = d.board.reduce((m, b) => Math.max(m, b.y), 0);
       notes.forEach((n, i) => d.board.push({
         id: ids.get(n.id)!, kind: n.kind ?? 'note', title: n.title, text: n.body, tags: n.tags ?? [], pinned: n.pinned || undefined,
@@ -387,7 +387,6 @@ export async function alignSheet(opts: { adopt: boolean } = { adopt: true }) {
     placeTimed(p, aligned, tr);
     p.sheet ??= clone(s);
     if (!p.sheet.songTempo) useSongTempo(p.sheet as LyricSheet);
-    if (p.storyboard) p.storyboard.brief.lyrics = sheetToText(p.sheet as LyricSheet);
   }, { merge: key, label: 'Align the lyric sheet to the song' });
   // the timeline lyrics are only final after the edit (a DAW stem's words get projected): adopt from those
   if (opts.adopt) store.edit((p) => { if (p.sheet) adoptTiming(p.sheet as LyricSheet, store.state.project.lyrics); }, key);
@@ -425,7 +424,7 @@ export async function seedFromSong(from: 'transcript' | 'aligned') {
 export async function seedFromTimed() {
   // lyrics on a DAW stem: project them afresh (the stored projection only changes with an edit)
   const daw = store.state.project.daw;
-  const timed = (daw?.lyrics ? projectLyrics(daw).lyrics : store.state.project.lyrics)?.lines.filter((l) => l.words.length) ?? [];
+  const timed = (daw?.lyrics ? projectLyrics(daw, store.state.project.waves).lyrics : store.state.project.lyrics)?.lines.filter((l) => l.words.length) ?? [];
   if (!timed.length) throw new Error('no timed lyrics yet — transcribe the song first');
   await H.keepMain('sheet');
   await snapshot('before seeding from the song');

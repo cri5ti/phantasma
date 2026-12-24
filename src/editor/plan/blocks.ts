@@ -1,6 +1,6 @@
 // Blocks and the editor timeline. A block is a frame standing for a section of the plan timeline (core/plan.ts). The
 // pictures and clips of the cards in it are its candidates for that stretch of the song. Making one the main asset
-// accepts it into the footage and puts it on the main composition for the section's span (or, when the block's own
+// adds it to the footage and puts it on the main composition for the section's span (or, when the block's own
 // clip is already there, gives that clip the new source). After that the timeline is the truth: an asset is marked
 // for as long as some clip of it overlaps the section, however the clip has been edited, and every one that does is
 // marked. A generated clip that lands in a block with nothing marked yet goes on the timeline by itself; pictures only
@@ -12,7 +12,7 @@ import { newMediaLayer } from '../../core/project';
 import { newTrack } from '../../core/timeline';
 import type { BoardItem, Layer, MediaItem, Project } from '../../core/types';
 import { store } from '../store';
-import { accept, type CardAt } from './gen/verdict';
+import { addToFootage, type CardAt } from './gen/verdict';
 import { pl } from './state';
 
 /** a picture or clip of a card in a block; `media`: the footage it is (unset: not footage yet) */
@@ -106,7 +106,7 @@ function trackFor(p: Project, a: number, b: number): string {
  * of its assets (still spanning just the section) takes the new source; otherwise a clip of its own is added.
  */
 export async function makeMain(board: string, block: string, a: Asset, quiet = false): Promise<boolean> {
-  const id = a.media ?? (await accept(a.at, [a.src])).get(a.src);
+  const id = a.media ?? (await addToFootage(a.at, [a.src])).get(a.src);
   const m = id ? store.state.media.find((x) => x.id === id) : undefined;
   const sec = sectionNow(board, block);
   if (!m || !sec) return false;

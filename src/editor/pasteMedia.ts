@@ -5,7 +5,7 @@
 import { newMediaLayer } from '../core/project';
 import type { Layer, MediaItem } from '../core/types';
 import { store } from './store';
-import { scanFootage, task } from './storyActions';
+import { scanFootage, task } from './mediaActions';
 import { placeClips, replaceSource, srcSpan } from './tracks';
 
 /** the folder the full Media view is filtered to (set by MediaPanel) — pasted files land there */
@@ -43,7 +43,7 @@ export async function asStorable(f: File, i: number): Promise<{ blob: Blob; name
 }
 
 /** Write the files into a media folder and rescan; their media items, or null when it failed (shown in the status bar). */
-async function importMediaFiles(files: File[]): Promise<MediaItem[] | null> {
+export async function importMediaFiles(files: File[]): Promise<MediaItem[] | null> {
   const paths: string[] = [];
   const ok = await task(`Adding ${files.length} file(s) to the media…`, async () => {
     for (const [i, f] of files.entries()) {

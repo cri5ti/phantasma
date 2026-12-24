@@ -35,13 +35,22 @@ export function editShape(layerId: string, maskId: string, shapeId: string, fn: 
  * does); so does a still one when auto-key is on, unless `plain` (drawing a new shape). `fn` changes points, not how many.
  */
 export function editPts(layerId: string, maskId: string, shapeId: string, fn: (pts: MaskPoint[], s: MaskShape) => void, merge?: string, plain = false) {
-  editShape(layerId, maskId, shapeId, (s, m) => {
-    const t = store.time, key = pathKey(s.id);
-    const animated = !!pathKeys(s, m.params);
-    const pts = shapePts(s, m.params, t);
-    fn(pts, s);
-    if (animated || (store.state.autoKey && !plain)) m.params[key] = setKey(m.params[key], t, encodePts(pts));
-    else s.pts = pts;
+  editShape(layerId, maskId, shapeId, (s, m) => applyPts(s, m, fn, plain), merge);
+}
+
+function applyPts(s: MaskShape, m: Mask, fn: (pts: MaskPoint[], s: MaskShape) => void, plain = false) {
+  const t = store.time, key = pathKey(s.id);
+  const animated = !!pathKeys(s, m.params);
+  const pts = shapePts(s, m.params, t);
+  fn(pts, s);
+  if (animated || (store.state.autoKey && !plain)) m.params[key] = setKey(m.params[key], t, encodePts(pts));
+  else s.pts = pts;
+}
+
+/** editPts on several shapes of a mask in one step (moving points picked in more than one shape); `fn` gets each shape's id */
+export function editPtsOf(layerId: string, maskId: string, shapeIds: string[], fn: (pts: MaskPoint[], shapeId: string) => void, merge?: string) {
+  editMask(layerId, maskId, (m) => {
+    for (const s of m.shapes ?? []) if (shapeIds.includes(s.id)) applyPts(s, m, (pts) => fn(pts, s.id));
   }, merge);
 }
 
