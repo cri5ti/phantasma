@@ -4,6 +4,8 @@ import * as L from 'lucide-react';
 import React from 'react';
 import type { Draft } from 'immer';
 import { newEffect } from '../core/daw';
+import { LEVEL_DEF } from '../core/clipSound';
+import type { ParamValue } from '../core/types';
 import { containerOf, trimLimits, type Container } from '../core/timeline';
 import { soundLen } from '../core/wave';
 import type { DawEffect, Layer, Track } from '../core/types';
@@ -11,6 +13,7 @@ import { uid } from '../core/project';
 import { setSoundGain, setStrip } from './clipSoundActions';
 import { FxRack, type FxEdit } from './daw/Fx';
 import './daw/daw.css';
+import { ParamField } from './ParamField';
 import { BoolProp, EditName, NumProp, PlainProp, Section } from './Props';
 import { store, useStore } from './store';
 import { openClip } from './wave/state';
@@ -23,6 +26,12 @@ function editClip(id: string, fn: (l: Draft<Layer>) => void, merge?: string) {
     if (l) fn(l);
   }, merge);
 }
+
+/** A clip's level automation: keyframeable dB on top of its level (the diamond keys it at the playhead, the graph shapes it). */
+export const LevelAuto: React.FC<{ layer: Layer }> = ({ layer }) => (
+  <ParamField id="p.level" def={LEVEL_DEF} raw={layer.params.level} mergeKey={`${layer.id}.level`} layerStart={layer.start} layerEnd={layer.end}
+    onChange={(v: ParamValue | undefined, merge?: string) => editClip(layer.id, (l) => { if (v === undefined) delete l.params.level; else l.params.level = v as any; }, merge)} />
+);
 
 /** an audio track's strip: level, pan, effects */
 export const TrackStrip: React.FC<{ track: Track }> = ({ track }) => {
@@ -97,6 +106,7 @@ export const AudioClipInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
       <Section title="Sound">
         <NumProp id="a.gain" label="Level (dB)" hint="this clip's level, on top of its fades and its track's fader" value={s?.gain ?? 0} step={0.1} min={-36} max={12} slider
           onChange={(v) => setSoundGain(layer.id, v)} />
+        <LevelAuto layer={layer} />
         <NumProp id="a.speed" label="Speed" hint="plays faster or slower, the pitch follows (like tape)" value={speed} step={0.01} min={0.1} max={4}
           onChange={(v) => param('speed', v === 1 ? undefined : v)} />
         <NumProp id="a.offset" label="In-point (s)" hint="where in the sound the clip starts (trimming its head moves it)" value={off} step={0.01} min={0} max={Math.max(0, len - 0.05)}

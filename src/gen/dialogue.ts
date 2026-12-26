@@ -129,19 +129,19 @@ export const blockGen: GenDef = {
     { key: 'estimated', type: 'bool', default: false, group: 'Block', static: true, hint: 'the timing is the script\'s estimate: no one has set it yet' },
     { key: 'color', type: 'color', default: '#ffffff', group: 'Label', hint: 'a label: the text\'s colour' },
     { key: 'font', type: 'select', default: 'Inter', options: FONTS, group: 'Label', static: true },
-    { key: 'weight', type: 'select', default: '600', options: ['300', '400', '600', '700', '900'], group: 'Label', static: true },
-    { key: 'size', type: 'number', default: 72, min: 8, max: 400, step: 1, group: 'Label', hint: 'a label: the size of its text' },
+    { key: 'weight', type: 'select', default: '400', options: ['300', '400', '600', '700', '900'], group: 'Label', static: true },
+    { key: 'size', type: 'number', default: 48, min: 8, max: 400, step: 1, group: 'Label', hint: 'a label: the size of its text' },
     { key: 'shadow', type: 'number', default: 14, min: 0, max: 80, step: 1, group: 'Label' },
   ],
   draw(ctx, p, f) {
-    // a scene or an action paragraph is structure only; a label (a centered line of the script, `> he stands up <`) is a
-    // visual cue: plain text in the middle of the picture for as long as it lasts
+    // a scene or an action paragraph is structure only; a label (a centered line of the script, `> he stands up <`) is an
+    // annotation: italic text across the top of the picture for as long as it lasts
     if (p.kind !== 'label') return;
     const text = String(p.text ?? '').trim();
     if (!text) return;
     const size = p.size as number;
     ctx.save();
-    ctx.font = `${p.weight} ${size}px "${p.font}"`;
+    ctx.font = `italic ${p.weight} ${size}px "${p.font}"`;
     const rows = wrapRows(ctx, text, f.W * 0.8);
     const lh = size * 1.2;
     ctx.textAlign = 'center';
@@ -149,7 +149,7 @@ export const blockGen: GenDef = {
     ctx.fillStyle = String(p.color);
     ctx.shadowColor = '#000000d0';
     ctx.shadowBlur = p.shadow as number;
-    const top = f.H / 2 - (rows.length * lh) / 2;
+    const top = f.H * 0.05;
     rows.forEach((r, i) => ctx.fillText(r, f.W / 2, top + lh * i + size * 0.9));
     ctx.restore();
   },

@@ -16,7 +16,8 @@ Most clip, effect and generator settings can be keyframed and modulated by the a
 The ▸ button on a track head expands one row per animated setting of the clips on that track, including masks.
 
 - Clicking a key selects it and moves the playhead to it. Shift-click and Ctrl-click add keys to the selection. Dragging on
-  a track box-selects.
+  a track box-selects. A box dragged over the clip lanes selects the clips it touches and the keys of any open key rows it
+  touches, so keys from several rows can be moved, eased or deleted together.
 - Dragging a key moves the selection (snaps; **Alt** disables snapping). **Delete** removes keys.
 - Clicking a track name selects all its keys.
 - Right-click opens the easing menu. The key shape shows the easing: square for hold, circle for bezier.

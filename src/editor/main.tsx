@@ -3,11 +3,13 @@ import { createRoot } from 'react-dom/client';
 import { loadAnalysis } from '../core/audio';
 import { loadLibrary } from '../gen/userShaders';
 import { loadScriptLibrary } from '../gen/scriptGen';
+import { listHtmlFiles } from '../gen/htmlGen';
 import { batchLoadNotices } from '../gen/assets';
 import { emptyProject, newGenLayer, tempoFromAnalysis } from '../core/project';
 import { newTrack, normalizeProject } from '../core/timeline';
 import { migrateLegacy } from '../core/legacy';
 import { blocksAsFrames, flowBoards } from '../core/plan';
+import { sceneStoryboards } from '../core/storyboardScenes';
 import type { MediaItem, Project } from '../core/types';
 import { App } from './App';
 import { initStore } from './store';
@@ -59,6 +61,7 @@ async function boot() {
 
   await loadLibrary().catch((e) => console.error(e)); // shader generators and transitions, ready for the first frame
   await loadScriptLibrary().catch((e) => console.error(e)); // script generators: their names and params for saved clips and agents
+  await listHtmlFiles().catch(() => undefined); // HTML animations: which there are (a page is read when a clip uses it), for agents
 
   let project: Project;
   let fresh = false;
@@ -90,6 +93,7 @@ async function boot() {
   project = normalizeProject(project);
   project = blocksAsFrames(project); // section references from before blocks were frames
   project = flowBoards(project); // boards from before auto layout: in the order they were seen, once
+  project = sceneStoryboards(project); // a storyboard of one comp (before scenes had their own): a comp per scene (core/storyboardScenes.ts)
   const store = initStore(project);
   startGenWatch(); // cards waiting for a generation get their results, whatever stage is open
   startMcpBridge(); // outside agents (MCP) drive the Plan tools in this tab

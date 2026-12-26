@@ -11,6 +11,9 @@ available in [Edit](edit.md) on the left of the player.
 
 - Files are added by dragging them in from the desktop, with the **+** button ([Import](interface.md#import)) or by pasting
   a picture or video (**Ctrl/⌘+V**). They are copied into a media folder and scanned.
+- Sound files (wav, mp3, flac, m4a, aac, ogg) in the media folders are listed too, with their waveform as the thumbnail;
+  the **audio** filter shows only them. The play button on its icon plays it (it turns into pause); selecting anything else stops it. Dropping one on the timeline, **Enter** or
+  double-click adds it as an audio clip on an audio track (it never goes on a picture track).
 - The badge on a thumbnail is the number of timeline clips that use the file.
 - Views: tiles, list, details (size, duration, fps). A folder tree on the side lists the media folders. A button adds
   further folders; they are saved in the project.

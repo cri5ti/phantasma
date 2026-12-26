@@ -43,6 +43,10 @@
 .ps-board.ps-frame .ps-kind { color: #7a86ad; }
 .ps-board .ps-global { flex: none; display: inline-flex; color: var(--accent-2); }
 .ps-board .ps-global svg { width: 11px; height: 11px; }
+/* a board made by the Script stage: a small script icon, a click leads to the item there */
+.ps-board .ps-script { flex: none; display: inline-flex; align-items: center; padding: 1px; border: 0; background: none; color: var(--fg-dim); opacity: .7; cursor: pointer; border-radius: 3px; }
+.ps-board .ps-script:hover { opacity: 1; color: var(--accent-2); background: rgba(255,255,255,.08); }
+.ps-board .ps-script svg { width: 11px; height: 11px; }
 .ps-board input { flex: 1; min-width: 0; padding: 0 4px; }
 .ps-board button.ps-ask { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 5px; min-width: 0; height: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #111; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 15px; }
 .ps-board button.ps-ask.judge { background: var(--accent-2); color: #fff; }
@@ -237,7 +241,7 @@ input.bg-label { background: var(--bg-0); border: 1px solid var(--line); border-
 
 /* ---- frames: a dotted rectangle; its content is placed as on the board, and scrolled when it reaches outside ---- */
 .bframe { position: absolute; box-sizing: border-box; border-radius: 8px; outline: 1.5px dotted #7a86ad; outline-offset: -1px; background: #ffffff03; cursor: default; }
-.bframe.sel { outline: 2px dotted var(--accent-2); }
+.bframe.sel { outline: 2px solid var(--accent-2); outline-offset: 1px; } /* as a selected card */
 .bframe.sel, .bframe.sel .bframe { cursor: move; }
 /* until a frame is selected, a strip along its edges selects it */
 .bf-edge { position: absolute; z-index: 3; cursor: pointer; --t: calc(10px * var(--inv, 1)); }
@@ -571,7 +575,7 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 /* a block: a frame for a section of the plan timeline; its label is the section's, in its colour */
 .bframe.block { outline: 1.5px solid #4a526e; background: #ffffff03; }
 .bframe.block::before { content: ''; position: absolute; left: 1px; right: 1px; top: 1px; height: calc(7.5px * var(--inv, 1)); border-radius: 7px 7px 0 0; background: var(--blk); pointer-events: none; }
-.bframe.block.sel { outline: 2px solid #fff; }
+.bframe.block.sel { outline: 2px solid #fff; outline-offset: -1px; }
 .bframe.block.gone { outline-style: dashed; outline-color: #ff6b6b88; }
 .bframe.block:has(> .bf-edge:hover, > .bf-label:hover) { outline-color: #9aa5cc; }
 .bf-label.bf-block { display: flex; align-items: center; gap: 6px; max-width: none; min-width: 100%; box-sizing: border-box; padding: 0 2px 3px; color: var(--fg); user-select: none; -webkit-user-select: none; }
@@ -664,3 +668,11 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .psec-pv > button .bc-clip-tag { right: 1px; bottom: 1px; font-size: 6px; padding: 1px 2px; }
 .psec-pv > button svg { width: 15px; height: 15px; }
 .bframe.block.sel:has(> .bf-edge:hover, > .bf-label:hover) { outline-color: #fff; }
+
+/* ---- toolbar over the canvas, and the outline's tiny toolbar ---- */
+.plan-canvas .board-bar { flex-wrap: wrap; padding: 4px 8px; }
+.plan-canvas .board-note { max-width: 320px; }
+.board-bar .tb-seg { display: inline-flex; align-items: center; gap: 3px; }
+.ps-tools { gap: 3px; padding: 6px 6px 4px; }
+.ps-tools button { padding: 2px 5px; }
+.ps-tools svg { width: 14px; height: 14px; }

@@ -11,8 +11,10 @@ import { Inspector } from './Inspector';
 import { tagDigit, tagSelectedClips } from './tagActions';
 import { Splitter, startDrag, usePersistedSize } from './Resizer';
 import { PlanScreen } from './plan/PlanScreen';
+import { swapStage, trackStages } from './stageSwap';
 // the Script stage brings its own editor (CodeMirror): loaded when the stage is first opened
 const ScriptScreen = React.lazy(() => import('./script/ScriptScreen').then((m) => ({ default: m.ScriptScreen })));
+const StoryboardScreen = React.lazy(() => import('./script/StoryboardScreen').then((m) => ({ default: m.StoryboardScreen })));
 import { AiLogHost, BusyToast } from './AiLog';
 import { checkNewFootage } from './mediaActions';
 import { startJobsWatch } from './jobs';
@@ -28,11 +30,13 @@ import { copyFromPanel, deletePickedEffects, pastePanelClip, readPanelClip } fro
 import { Toast, toast } from './toast';
 import { isTyping } from './feViews';
 import { addFilesToTimeline, clipboardMedia, pasteMediaFiles } from './pasteMedia';
+import { clipboardScene, pasteSceneToTimeline } from './pasteScene';
 import { copyKeys, deleteKeys, hasClipKeys, layerTracks, pasteKeys } from './dopesheet';
 import { MeshOverlay } from './MeshOverlay';
 import { MaskOverlay } from './MaskOverlay';
 import { setMaskEdit } from './maskEdit';
 import { KeyOverlay } from './KeyOverlay';
+import { ScreenOverlay } from './ScreenOverlay';
 import { TrackOverlay } from './TrackOverlay';
 import { toggleTransform, TransformOverlay } from './TransformOverlay';
 import { EffectMenuHost } from './EffectMenu';
@@ -40,10 +44,11 @@ import { MasterVolume } from './MasterVolume';
 import { Frozen, fmtTime, store, tempoNow, useStore, useTempo, useTime } from './store';
 import { cur, deleteClips, editCur, exitComp, exitIsolation, findClip, nestSelection, setEditMode, shiftClipKeys } from './tracks';
 import { Timeline, visibleClipIds } from './Timeline';
-import { useZoomPan, ZOOM_MAX } from './useZoomPan';
+import { useZoomPan, ZOOM_MAX, ZOOM_MIN } from './useZoomPan';
 import { LyricsScreen } from './lyrics/LyricsScreen';
 import { DawScreen } from './daw/DawScreen';
 import { WaveScreen } from './wave/WaveScreen';
+import { Scene3DScreen } from './scene3d/Scene3DScreen';
 import { SkillDialogs } from './plan/skills/Dialog';
 import { GenDialogs } from './plan/gen/Dialogs';
 import { GeneratePopup } from './plan/gen/popup';
@@ -67,9 +72,9 @@ const Preview: React.FC = () => {
   const problem = useStore((s) => s.previewProblem);
   const xform = useStore((s) => s.xform && s.mode === 'edit');
   const buffering = useStore((s) => s.buffering);
-  const zp = useZoomPan(xform ? 0.2 : 1);
+  const zp = useZoomPan(mode === 'edit' ? ZOOM_MIN : 1);
   useZoomTarget(mode === 'edit', {
-    label: 'player', value: zp.zoom, min: xform ? 0.2 : 1, max: ZOOM_MAX,
+    label: 'player', value: zp.zoom, min: ZOOM_MIN, max: ZOOM_MAX,
     set: (z) => zp.zoomTo(z, true), fit: zp.reset, actual: () => zp.actualSize(W, H),
   });
   const view = useRef<HTMLCanvasElement>(null);
@@ -92,6 +97,7 @@ const Preview: React.FC = () => {
       {mode === 'edit' ? <MaskOverlay zoom={zp.zoom} /> : null}
       {mode === 'edit' ? <KeyOverlay /> : null}
       <TrackOverlay />
+      <ScreenOverlay />
       </div>
       </div>
       {buffering ? <div className="pv-buffering">caching ahead {Math.min(buffering.done, buffering.total)}/{buffering.total}</div> : null}
@@ -202,14 +208,19 @@ function useShortcuts() {
       if (s.matchPick && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ matchPick: null }); toast('Match shot cancelled'); return; }
       if (s.placing && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.set({ placing: null }); return; } // cancel "place footage"
       if (e.key === '?' && !e.ctrlKey && !e.metaKey && !(e.target as HTMLElement | null)?.isContentEditable) { e.preventDefault(); openShortcuts(); return; }
-      if (s.mode === 'lyrics' || s.mode === 'script' || s.mode === 'daw' || s.mode === 'wave' || s.mode === 'media') return; // the lyrics, Script, DAW and Wave stages own their keys
+      // Tab: to the stage used before this one (Plan ↔ Edit until two others have been), from every stage — the Script text
+      // included; other text being edited, a menu of completions or a dialog keep their Tab
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && s.mode !== 'render') {
+        const t = e.target as HTMLElement;
+        if ((!t.isContentEditable || t.closest('.cm-editor')) && !document.querySelector('.cm-tooltip-autocomplete, [role="dialog"]')) { e.preventDefault(); swapStage(); return; }
+      }
+      if (s.mode === 'lyrics' || s.mode === 'script' || s.mode === 'storyboard' || s.mode === 'daw' || s.mode === 'wave' || s.mode === '3d' || s.mode === 'media') return; // the lyrics, Script, DAW, Wave and 3D stages own their keys
       if (s.mode === 'plan') {
         // the Plan stage: its canvas and timeline handle their own keys; only history is global
         const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
         if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); store.doUndo(); }
         else if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); store.doRedo(); }
         else if (k === 'h' && !ctrl) openStageHistory();
-        else if (k === 'tab' && !ctrl) { e.preventDefault(); store.set({ mode: 'edit' }); }
         return;
       }
       const fps = s.project.fps;
@@ -294,7 +305,7 @@ function useShortcuts() {
         if (tgt !== undefined) store.seek(tgt);
         return;
       }
-      if (k === 'tab' && !ctrl) { e.preventDefault(); if (s.mode === 'render') closeRender(); else store.set({ mode: 'plan' }); return; }
+      if (k === 'tab' && !ctrl) { e.preventDefault(); if (s.mode === 'render') closeRender(); else swapStage(); return; }
       if (k === 'h' && !ctrl && s.mode === 'edit') { openStageHistory(); return; }
       if (s.mode === 'render') return; // that screen owns the remaining keys (Esc closes it)
       const digit = tagDigit(e);
@@ -416,7 +427,7 @@ function useShortcuts() {
     const onPaste = (e: ClipboardEvent) => {
       if ((window as any).__mvModalKeys || e.defaultPrevented || isTyping(e.target) || (e.target as HTMLElement)?.isContentEditable) return;
       const s = store.state;
-      if (s.mode === 'lyrics' || s.mode === 'script' || s.mode === 'daw' || s.mode === 'wave' || s.mode === 'plan' || document.querySelector('.fe-modal, .hist-host')) return;
+      if (s.mode === 'lyrics' || s.mode === 'script' || s.mode === 'storyboard' || s.mode === 'daw' || s.mode === 'wave' || s.mode === '3d' || s.mode === 'plan' || document.querySelector('.fe-modal, .hist-host')) return;
       // a picture / video from outside → new footage in a media folder, and (with the timeline showing) a clip at the
       // playhead; from the other screens, "place it on the timeline"
       const files = clipboardMedia(e.clipboardData);
@@ -426,6 +437,9 @@ function useShortcuts() {
         else void pasteMediaFiles(files);
         return;
       }
+      // a 3D range copied in the 3D stage → a 3D scene clip at the playhead
+      const scene = s.mode === 'edit' ? clipboardScene(e.clipboardData?.getData('text/plain') ?? '') : null;
+      if (scene) { e.preventDefault(); void pasteSceneToTimeline(scene, store.time); return; }
       if (s.mode === 'media') return;
       // effects / properties copied in the panel (or effect JSON from anywhere) → onto the selected clips
       const panel = readPanelClip(e.clipboardData?.getData('text/plain') ?? '');
@@ -460,6 +474,7 @@ const PANE_DEFAULTS = { tl: () => Math.round(window.innerHeight * 0.38), edit: (
 
 export const App: React.FC = () => {
   useShortcuts();
+  useEffect(() => trackStages(), []);
   // clips dropped into the project folder while the editor was in the background
   useEffect(() => {
     startJobsWatch(); // background jobs (flow, analysis, render, scans), also those still running from before a reload
@@ -518,7 +533,7 @@ export const App: React.FC = () => {
   // the Media panel sits left of the player on the edit stage
   /** another stage is open over the editor: its panels stop following the project (store.ts, Frozen) */
   const under = mode !== 'edit';
-  const withMedia = mode !== 'lyrics' && mode !== 'script' && mode !== 'daw' && mode !== 'wave' && mode !== 'media';
+  const withMedia = mode !== 'lyrics' && mode !== 'script' && mode !== 'storyboard' && mode !== 'daw' && mode !== 'wave' && mode !== '3d' && mode !== 'media';
   // Columns in plain pixels (the player takes the rest), so a splitter drag maps 1:1 to the pane. Each pane is
   // clamped so the player keeps STAGE_MIN; the stored sizes stay as dragged and come back when there's room.
   const winW = useWindowWidth();
@@ -564,8 +579,10 @@ export const App: React.FC = () => {
       {mode === 'render' ? <RenderScreen /> : null}
       {mode === 'lyrics' ? <LyricsScreen /> : null}
       {mode === 'script' ? <React.Suspense fallback={null}><ScriptScreen /></React.Suspense> : null}
+      {mode === 'storyboard' ? <React.Suspense fallback={null}><StoryboardScreen /></React.Suspense> : null}
       {mode === 'daw' ? <DawScreen /> : null}
       {mode === 'wave' ? <WaveScreen /> : null}
+      {mode === '3d' ? <Scene3DScreen /> : null}
       {mode === 'plan' ? <PlanScreen /> : null}
       {mode === 'media' ? <MediaScreen setMediaMode={setMediaMode} /> : null}
       <EffectMenuHost />

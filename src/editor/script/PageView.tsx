@@ -1,5 +1,5 @@
 // A dedicated page of the outline: a character's, a place's, or a free note. A label for it, markdown for whatever
-// structured content belongs there (a live markdown editor: MdEditor.tsx; the text is a file of its own, script/characters|locations|pages/), and a
+// structured content belongs there (a live markdown editor: MdEditor.tsx; the text is a file of its own, script/characters|locations|other/), and a
 // Plan board of its own (made when first wanted). It covers the text while open.
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
@@ -7,6 +7,7 @@ import { entityColor } from '../../core/script';
 import { PlanCanvas } from '../plan/Canvas';
 import { pl } from '../plan/state';
 import { Splitter, usePersistedSize } from '../Resizer';
+import { dropIfEmpty, hold, release } from './boards';
 import * as doc from './doc';
 import { MdEditor } from './MdEditor';
 import { ensurePageBoard, pageData, patchPage, type PageRef } from './pages';
@@ -42,15 +43,16 @@ export const PageView: React.FC<{
   // leaving the page (or opening another one): what was typed is handed over
   useEffect(() => () => flush(), [refKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // the board: made the first time the page is shown with it on; the Plan UI's current board follows while it is open
+  // the board: made when the page is shown with it on, and taken away again when the page is left with nothing on it; the Plan UI's current board follows while it is open
   useEffect(() => {
     if (!boardOn) { setBoard(null); return; }
     const b = ensurePageBoard(pageRef);
     setBoard(b);
     if (!b) return;
+    hold(b);
     const prev = pl.get().board;
     pl.open(b);
-    return () => { pl.open(prev); };
+    return () => { pl.open(prev); release(b); dropIfEmpty(b); }; // nothing put on it: no board
   }, [boardOn, refKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!data) {
@@ -90,7 +92,7 @@ export const PageView: React.FC<{
       </div>
       <div className="sc-pg-body">
         <div className="sc-pg-text">
-          <MdEditor key={`${refKey}:${replaced}`} value={md} onChange={typed}
+          <MdEditor key={`${refKey}:${replaced}`} value={md} onChange={typed} spot={() => doc.spotOf(pageRef.id)}
             placeholder={'Write whatever belongs on this page. It is markdown, shown as you write it: # headings, - lists, **bold**, *italic*, > quotes, `code`, [links](https://…).\n\nFor a character: who they are, what they want, what they fear, how they speak. For a place: what it looks like, the light, the sounds, what happens there.'} />
         </div>
         {boardOn && board ? (

@@ -1,4 +1,5 @@
-// /api/plan/* — pictures, video clips and audio attachments are kept in <project>/ideas/. PUT image stores an upload;
+// /api/plan/* — pictures, video clips and audio attachments land in <project>/ideas/ (the inbox); once a board shows one, the next save of
+// the project files it in that board's folder (boards/<board>/…, server/boardFiles.ts). PUT image stores an upload;
 // POST import {url | file, name?} fetches one (an agent's plan_add_images); GET images lists them.
 // (user content: outside _phantasma/, commit-worthy). Named <slug>-<hash>.<ext>, so pasting the same image twice
 // stores it once. The editor serves them as static files (the project folder is the dev server's public dir).
@@ -102,9 +103,21 @@ export function planApi(project: string) {
       return true;
     }
     if (p === '/api/plan/images' && req.method === 'GET') {
-      const files = fs.existsSync(dir)
-        ? fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp|gif|avif|mp4|m4v|mov|webm|mkv)$/i.test(f)).map((f) => ({ path: `${IDEAS_DIR}/${f}`, size: fs.statSync(path.join(dir, f)).size, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
-        : [];
+      // the inbox (ideas/) and what the boards hold (boards/<board>/…, boards/_shared/): every picture and clip of the plan
+      const files: { path: string; size: number; mtime: number }[] = [];
+      const walk = (rel: string, depth: number) => {
+        const d = path.join(project, rel);
+        if (!fs.existsSync(d) || depth > 12) return;
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          if (e.name.startsWith('.')) continue;
+          if (e.isDirectory()) { walk(`${rel}/${e.name}`, depth + 1); continue; }
+          if (!/\.(png|jpe?g|webp|gif|avif|mp4|m4v|mov|webm|mkv)$/i.test(e.name)) continue;
+          const st = fs.statSync(path.join(d, e.name));
+          files.push({ path: `${rel}/${e.name}`, size: st.size, mtime: st.mtimeMs });
+        }
+      };
+      walk(IDEAS_DIR, 0);
+      walk('boards', 0);
       send(res, 200, { files: files.sort((a, b) => b.mtime - a.mtime) });
       return true;
     }

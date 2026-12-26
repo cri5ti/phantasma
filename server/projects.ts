@@ -3,6 +3,7 @@
 // server side of each opened project (server/projectApi.ts), made the first time it is asked for.
 import fs from 'node:fs';
 import path from 'node:path';
+import { readProjectFile } from './boardFiles';
 import { AUDIO_EXT, PROJECT_FILE, WORK_DIR, projectApi, type ProjectApi } from './projectApi';
 
 export interface ProjectInfo {
@@ -51,7 +52,7 @@ export function projectsRoot(root: string, base: string) {
     const hit = scanCache.get(name);
     if (hit && hit.key === key) return hit.info;
 
-    const p = pst ? readJson(pf, {}) : {};
+    const p = pst ? readProjectFile(dir, pf) ?? {} : {};
     const lyricLines = p.lyrics?.lines?.length ?? 0;
     const sheetBlocks = p.sheet?.blocks?.length ?? 0;
     const srt = files.some((f) => /\.(srt|lrc)$/i.test(f)) || files.some((f) => /^lyrics/i.test(f));

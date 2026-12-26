@@ -5,7 +5,7 @@
 ## Top bar
 
 - **Import** (**+**, before the stages): see [Import](#import).
-- **Stages**: Plan, Media, Edit and Render are always there. The small **▾** after them chooses which of Plan (on by default), Lyrics, Script, DAW and Wave also show in the bar (the stage you are in always shows). **Tab** switches between Plan and Edit.
+- **Stages**: Plan, Media, Edit and Render are always there. The small **▾** after them chooses which of Plan (on by default), Lyrics, Script, Storyboard, DAW, Wave and 3D also show in the bar (the stage you are in always shows). The choice is kept per project, in the project file; a project that has not made one yet starts from the last choice made in this browser. **Tab** switches between Plan and Edit.
 - **View** (eye icon): proxies, preview resolution, frame cache, zoom for the player and the timeline.
 - **History** (clock): the action list shown by **H**; ⌘Z and ⇧⌘Z (Ctrl on Windows and Linux) undo and redo from the keyboard. See
   [History](history.md).
@@ -14,9 +14,12 @@
 
 Saving is automatic, so nothing in the bar shows it unless a save fails (**not saved**).
 - **Keyboard shortcuts** for the open page: the keyboard button or **?**. See [Keyboard shortcuts](shortcuts.md).
-- **Settings** (gear): sections on the left. **AI agents · Planner (MCP)** connects outside AI agents to the Plan stage; see
-  [Outside agents](plan.md#outside-agents-mcp).
-- **Properties panel** toggle (**F4**) in Plan, Edit, the DAW and Wave.
+- **Settings** (gear): sections on the left. **Project · Storage** shows what the project folder takes on disk: one bar split by
+  type (footage, audio, 3D scenes, renders, prerenders, the preview cache, source control, …), each type with its folders (a
+  tag marks caches phantasma makes again when needed) and the largest files. Sizes are the space on disk, as Finder shows it;
+  a file with several hard links counts once, and a locked git-annex file counts as the footage it is. **AI agents · Planner
+  (MCP)** connects outside AI agents to the Plan stage; see [Outside agents](plan.md#outside-agents-mcp).
+- **Properties panel** toggle (**F4**) in Plan, Edit, the DAW, Wave and 3D.
 - **Full screen** (far right): puts the whole app in full screen. Click it again or press **Esc** to leave.
 
 Long-running actions report progress in a strip at the bottom of the window.
@@ -51,7 +54,7 @@ Changes are saved automatically. The label beside the project name shows `saved`
   their own quality.
 - **fill cache**: draw upcoming frames into the frame cache while idle, with the number of seconds to fill; **clear frame
   cache** (see [Edit](edit.md#frame-cache)).
-- **Zoom · Player** and **Zoom · Timeline**: Out, In, Fit.
+- **Zoom · Player** and **Zoom · Timeline**: Out, In, Fit. The player zooms out to 20% in the Edit stage, which leaves room around the frame to draw masks outside it. Pinch and ⌘ / Ctrl + wheel stick firmly to Fit, and a zoomed-out picture sticks to the middle and to the edges of the viewport; the zoom field in the View menu does not snap.
 
 ## Location in the URL
 

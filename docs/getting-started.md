@@ -7,6 +7,7 @@
 - [Node.js](https://nodejs.org/) 22 or newer
 - [ffmpeg](https://ffmpeg.org/) on the PATH
 - Python 3, available as `python`, with `librosa` (`pip install librosa`)
+- Optional: [Blender](https://www.blender.org/) 4.1 or newer, for the [3D](3d.md) stage (it reads `.blend` files)
 
 No account or API key is required for editing and rendering. API keys and local AI tools are optional.
 
@@ -45,7 +46,7 @@ A project is a folder. The editor creates and updates the files it needs.
 
 ```
 my-video/
-  song.wav              the track (optional when starting from lyrics)
+  song.wav              the track, from the project folder itself (optional when starting from lyrics)
   stems/                optional, one audio file per instrument
   footage/              pictures and clips, in any sub-folders
     generated/          accepted generation results
@@ -56,6 +57,8 @@ my-video/
   out/                  renders
 ```
 
+- The main song is an audio file in the project's root folder, never one in a sub-folder. With several there, the first
+  is taken until **Settings → Main audio** picks another (it is analysed again and sets the length and tempo).
 - Footage is read from `footage/` and from any other folders added in [Media](media.md). The added folders are saved in
   the project.
 - `_phantasma/` is regenerated when missing and can be left out when sharing a project.
@@ -83,6 +86,7 @@ Each tool uses its own Python environment. The setup commands are at the top of 
 - Matching for morphs between different photos: [analyze/pairflow.py](../analyze/pairflow.py)
 - Matte refinement, filling hidden areas, depth: [analyze/segworker.py](../analyze/segworker.py)
 - Face tracking for morphs: [analyze/faces.py](../analyze/faces.py)
+- Screen tracking for the Screen pin effect: [analyze/track_screen.py](../analyze/track_screen.py) (`.venv-track`; the first track downloads CoTracker3, about 100 MB)
 - Local image generation: [analyze/imgworker.py](../analyze/imgworker.py)
 - SDXL-Turbo (Local) image generation: [analyze/sdxlworker.py](../analyze/sdxlworker.py). Set up and downloaded (≈ 6.9 GB) by the first picture, no commands needed
 

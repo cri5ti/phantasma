@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mediaOf, ratioOf, ROLE_LABEL, shapeOf, type Cost, type GatewayInfo, type GenRef, type GenSpec, type GenWhat, type JobOutput, type ModelInfo, type PreviewRef, type RefRole, type RefSlot } from '../../src/core/gen';
 import type { PriceInfo } from '../../src/core/genPrice';
+import { movedPath } from '../boardFiles';
 
 /** the words for a text model, however the gateway wants them */
 export interface TextRequest {
@@ -66,7 +67,7 @@ export const MIME: Record<string, string> = {
 
 /** a reference's file: inside the project, and there */
 export function refFile(project: string, src: string): string | null {
-  const abs = path.resolve(project, src.replace(/^\/+/, ''));
+  const abs = path.resolve(project, movedPath(project, src));
   return abs.startsWith(project + path.sep) && fs.existsSync(abs) && fs.statSync(abs).isFile() ? abs : null;
 }
 

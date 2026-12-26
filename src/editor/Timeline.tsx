@@ -12,13 +12,15 @@ import { auditionOf, clipLoops, containerOf, fitsTrack, flowCovers, footageLen, 
 import type { Cue, Easing, Group, Layer, LyricLine, MediaItem, ParamMap, Track } from '../core/types';
 import { tagOf } from '../core/tags';
 import { getGen } from '../gen/registry';
+import { layerColor } from './clipColor';
 import { feedsVideo } from '../core/daw';
 import { lyricBlocks, projectLyrics } from '../core/dawLyrics';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { isShaderTrans, prevClip, transWindows } from '../core/transitions';
 import { transName } from '../comp/transDefs';
 import { addTransition, canExplode, editTransition, explodeSequence, removeTransition, rippleCut, rollCut, transRoom } from './transitionActions';
-import { AddMenu, useClickOutside } from './AddMenu';
+import { AddMenu } from './AddMenu';
+import { Floating } from './Floating';
 import { AnalyzersMenu, ClipMark, RulerMark, useIssueMarks } from './Analyzers';
 import { deleteKeys, isNumberRow, keyDrag, layerTracks, paramKeys, sameKey, setEase, setHandles, toggleDope, trackKeyRows, type KeyRow } from './dopesheet';
 import { GRAPH_H, GRAPH_MAX, GRAPH_MIN, graphColor, GraphHead, GraphLane, graphRows, toggleGraph } from './Graph';
@@ -50,7 +52,7 @@ import { pl } from './plan/state';
 import { generateOnTrack } from './generateHere';
 import { CompSwitcher } from './CompSwitcher';
 import {
-  addTrack, canPlace, clipFromSrc, compact, compNav, cur, deleteClips, deleteTrack, dragSrc, DND_SRC, editCur, editTrack, exitComp, findClip, setEditMode, shiftClips,
+  addTrack, canPlace, clipFromSrc, compact, compNav, cur, deleteClips, deleteTrack, dragSrc, DND_SRC, isSound, placeSound, editCur, editTrack, exitComp, findClip, setEditMode, shiftClips,
   exitIsolation, isolateClip, mediaById, moveTrack, nestSelection, openComp, placeClip, replaceSource, shiftClipKeys, srcSpan, unnest, type Src,
 } from './tracks';
 
@@ -73,13 +75,6 @@ const DROP_PAD = 26;
 const NO_CUES: Cue[] = [];
 const NO_GROUPS: Group[] = [];
 
-const KIND_COLORS: Record<string, string> = { audio: '#2f7d62', video: '#3b6ea8', image: '#3b8a8a', comp: '#6b5bd6', visualizer: '#8a4fd0', shader: '#c0508a', shape: '#7a7a3a', text: '#b07a2a', fill: '#555', particles: '#2f8a6a', file: '#b0603a', skeleton: '#5a8f3c', deform: '#3c8f7a', script: '#c08a3a' };
-
-function layerColor(l: Layer) {
-  if (l.color) return l.color;
-  if (l.kind !== 'gen') return KIND_COLORS[l.kind];
-  return KIND_COLORS[getGen(l.gen)?.category ?? 'fill'];
-}
 
 function cssVar(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
@@ -232,7 +227,7 @@ export const Timeline: React.FC = () => {
   });
   const timelineOn = useStore((s) => s.mode === 'edit');
   const [viewOpen, setViewOpen] = useState(false);
-  const viewRef = useClickOutside(viewOpen, () => setViewOpen(false));
+  const viewBtn = useRef<HTMLButtonElement>(null);
   const TEMPO_H = hid.tempo ? 0 : TEMPO_H0;
   const WAVE_H = hid.audio ? 0 : WAVE_H0;
   // the DAW feeding the video: its stems as a line per track under the audio (like the DAW's overview strip)
@@ -1109,7 +1104,7 @@ export const Timeline: React.FC = () => {
     const d = dropAt(e);
     if (!d || !d.zone) return;
     e.preventDefault();
-    const ok = canPlace(d.src) && !(d.zone.kind === 'track' && isAudioTrack(trackById.get(d.zone.id)));
+    const ok = canPlace(d.src) && (isSound(d.src) || !(d.zone.kind === 'track' && isAudioTrack(trackById.get(d.zone.id))));
     e.dataTransfer.dropEffect = ok ? 'copy' : 'none';
     const label = d.src.kind === 'comp' ? `${project.comps?.find((x) => x.id === d.src.id)?.name ?? ''}` : d.src.id;
     setGhost({ zone: d.zone, a: d.a, b: d.b, label, ok, replace: d.under });
@@ -1117,7 +1112,9 @@ export const Timeline: React.FC = () => {
   const onLanesDrop = (e: React.DragEvent) => {
     const d = dropAt(e);
     setGhost(null);
-    if (!d || !d.zone || !canPlace(d.src) || (d.zone.kind === 'track' && isAudioTrack(trackById.get(d.zone.id)))) return;
+    if (!d || !d.zone || !canPlace(d.src)) return;
+    if (isSound(d.src)) { e.preventDefault(); placeSound(d.src, d.a, d.zone.kind === 'track' ? d.zone.id : undefined); return; }
+    if (d.zone.kind === 'track' && isAudioTrack(trackById.get(d.zone.id))) return;
     e.preventDefault();
     if (d.under && replaceSource(d.under, d.src)) { store.set({ sel: { layerId: d.under } }); return; }
     const l = clipFromSrc(d.src, d.a, d.b);
@@ -1257,7 +1254,8 @@ export const Timeline: React.FC = () => {
       setGhost(null);
       placeDrag.current = false;
       if (!store.state.placing) return; // Esc during the drag cancels
-      if (!dragged && under && replaceSource(under, src)) store.set({ sel: { layerId: under } });
+      if (isSound(src)) placeSound(src, d.a, zone.kind === 'track' ? zone.id : undefined);
+      else if (!dragged && under && replaceSource(under, src)) store.set({ sel: { layerId: under } });
       else {
         const l = clipFromSrc(src, d.a, dragged ? b : d.b);
         if (l) { if (zone.kind === 'gap') placeClip(l, { newTrackAt: zone.index }); else placeClip(l, { track: zone.id }); }
@@ -1303,7 +1301,10 @@ export const Timeline: React.FC = () => {
         for (const l of r.clips) if (X(l.end) >= xa && X(l.start) <= xb) hit.push(l.id);
       }
       const next = add ? [...new Set([...selectedLayerIds(), ...hit])] : hit;
-      store.set({ keySel: [], sel: next.length ? { layerId: next[next.length - 1], layerIds: next } : {} });
+      // the keys of the open key rows the box touches come along: they can then be moved / eased / deleted together
+      const keys = keysInBox(xa, xb, ya, yb);
+      const keySel = add ? [...liveSel().filter((k) => !keys.some((h) => sameKey(h, k))), ...keys] : keys;
+      store.set({ keySel, sel: next.length ? { layerId: next[next.length - 1], layerIds: next } : keys[0] ? { layerId: keys[0].layer } : {} });
     };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
@@ -1313,6 +1314,17 @@ export const Timeline: React.FC = () => {
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [keyMenu, setKeyMenu] = useState<{ x: number; y: number } | null>(null);
   const liveSel = () => store.state.keySel.filter((k) => cur().layers.some((x) => x.id === k.layer));
+
+  /** keys whose diamond the box (lane coordinates) touches, over every open key row */
+  const keysInBox = (xa: number, xb: number, ya: number, yb: number): KeyRef[] => {
+    const hits: KeyRef[] = [];
+    for (const r of rowsRef.current) r.keyRows.forEach((kr, i) => {
+      const top = r.top + r.ch + i * SUB_H;
+      if (top + SUB_H < ya || top > yb) return;
+      for (const k of kr.keys) if (X(k.k.t) + 5 >= xa && X(k.k.t) - 5 <= xb) hits.push({ layer: k.layer, path: kr.path, t: k.k.t });
+    });
+    return hits;
+  };
 
   const onDKeyDown = (e: React.MouseEvent, layerId: string, path: string, kt: number) => {
     if (e.button !== 0) return;
@@ -1377,12 +1389,7 @@ export const Timeline: React.FC = () => {
       }
       const [xa, xb] = [Math.min(b.x0, b.x1), Math.max(b.x0, b.x1)];
       const [ya, yb] = [Math.min(b.y0, b.y1), Math.max(b.y0, b.y1)];
-      const hits: KeyRef[] = [];
-      for (const r of rows) r.keyRows.forEach((kr, i) => {
-        const cy = r.top + r.ch + i * SUB_H + SUB_H / 2;
-        if (cy < ya || cy > yb) return;
-        for (const k of kr.keys) if (X(k.k.t) >= xa && X(k.k.t) <= xb) hits.push({ layer: k.layer, path: kr.path, t: k.k.t });
-      });
+      const hits = keysInBox(xa, xb, ya, yb);
       const base = add ? liveSel().filter((k) => !hits.some((h) => sameKey(h, k))) : [];
       store.set({ keySel: [...base, ...hits], ...(hits[0] ? { sel: { layerId: hits[0].layer } } : {}) });
     };
@@ -1437,16 +1444,16 @@ export const Timeline: React.FC = () => {
         </span>
         <AddMenu />
         <span className="sep" />
-        <div className="viewmenu" ref={viewRef}>
-          <button className={viewOpen ? 'on' : ''} onClick={() => setViewOpen(!viewOpen)} title="view: snapping and zoom"><L.ZoomIn /><L.ChevronDown className="caret" /></button>
+        <div className="viewmenu">
+          <button ref={viewBtn} className={viewOpen ? 'on' : ''} onClick={() => setViewOpen(!viewOpen)} title="view: snapping and zoom"><L.ZoomIn /><L.ChevronDown className="caret" /></button>
           {viewOpen ? (
-            <div className="popover ctxmenu viewpop" onContextMenu={(e) => e.preventDefault()}>
+            <Floating opener={viewBtn.current} close={() => setViewOpen(false)} className="popover ctxmenu viewpop">
               <button onClick={() => store.set({ snap: !snapOn })} title="snap clips and the playhead to edges, markers and beats — hold Alt while dragging to turn it off for that drag">{snapOn ? <L.SquareCheck /> : <L.Square />} Snap</button>
               <div className="sep" />
               <button onClick={() => { store.set({ zoom: Math.max(1, (width - 20) / dur), scroll: 0 }); setViewOpen(false); }}><L.Maximize /> Fit to window</button>
               <button onClick={() => zoomBy(1.5)}><L.ZoomIn /> Zoom in <i>ctrl+wheel</i></button>
               <button onClick={() => zoomBy(1 / 1.5)}><L.ZoomOut /> Zoom out</button>
-            </div>
+            </Floating>
           ) : null}
         </div>
         <AnalyzersMenu />

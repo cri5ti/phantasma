@@ -7,6 +7,7 @@
 // Both are faded with the clip's fades. Video clips that don't render (off, hidden or un-soloed track, another clip
 // soloed) are silent, so are time-remapped and frozen ones; an audio track's eye is its mute, and a soloed audio track
 // silences the other audio (video sound too). Compositions placed as clips play their clips' sound. Pure.
+import { baseAt, isAnimated, type ParamDef } from './params';
 import { isRemapped } from './remap';
 import { compOffset, compLoops, isAudioClip, isAudioTrack, renderedClips } from './timeline';
 import { soundLen } from './wave';
@@ -22,6 +23,14 @@ export interface SoundStrip {
   fx: DawEffect[];
 }
 
+/** a clip's level automation: dB added to its level (Layer.sound.gain), keyframeable like any parameter (params.level) */
+export const LEVEL_DEF: ParamDef = {
+  key: 'level', label: 'Level automation (dB)', type: 'number', default: 0, min: -60, max: 12, step: 0.1, noMod: true,
+  hint: 'added to the clip\'s level: keyframe it for swells, ducking and fades of your own shape (a key on the clip\'s time, in dB)',
+};
+/** samples per second of an automation curve handed to the mixer */
+const LEVEL_RATE = 100;
+
 export interface SoundSeg {
   /** the sound file (project-relative, or `wave:<id>`) */
   src: string;
@@ -35,6 +44,8 @@ export interface SoundSeg {
   /** source second at t0, and source seconds per second */
   at: number;
   rate: number;
+  /** the level automation over [t0, t1]: dB (added to `gain`) at `rate` samples per second, the first at t0; absent = steady */
+  auto?: { db: number[]; rate: number };
   /** fade lengths at its start / end (0 where it doesn't touch the clip's own edges) */
   fadeIn: number;
   fadeOut: number;
@@ -134,8 +145,9 @@ function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks'];
       const lo = Math.max(a, base), hi = Math.min(b, base + span);
       if (hi > lo) {
         const t0 = map(lo), t1 = map(hi);
+        const lv = levelOf(l, lo, hi);
         out.push({
-          src: s.src, key, gain, t0, t1, at: off + (lo - base) * rate, rate, clip: l.id, strip,
+          src: s.src, key, gain: gain + lv.steady, auto: lv.auto, t0, t1, at: off + (lo - base) * rate, rate, clip: l.id, strip,
           fadeIn: Math.abs(lo - l.start) < 1e-6 ? Math.min(fi, hi - lo) : 0,
           fadeOut: Math.abs(hi - l.end) < 1e-6 ? Math.min(fo, hi - lo) : 0,
         });
@@ -146,8 +158,19 @@ function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks'];
   }
 }
 
+/** the clip's level automation for [lo, hi] (its container's clock): a steady dB (no keys), or the curve sampled */
+function levelOf(l: Layer, lo: number, hi: number): { steady: number; auto?: SoundSeg['auto'] } {
+  const raw = l.params?.level;
+  const keys = isAnimated(raw) ? raw.$k?.length ?? 0 : 0;
+  const at = (t: number) => { const v = Number(baseAt(raw, t, 0)); return Number.isFinite(v) ? v : 0; };
+  if (keys < 2) return { steady: at(lo) };
+  const n = Math.min(60000, Math.max(2, Math.ceil((hi - lo) * LEVEL_RATE) + 1));
+  const rate = (n - 1) / (hi - lo);
+  return { steady: 0, auto: { db: Array.from({ length: n }, (_, i) => +at(lo + i / rate).toFixed(3)), rate } };
+}
+
 /** a fingerprint of what the segments play (to notice a change while playing) */
-export const segsKey = (segs: SoundSeg[]) => segs.map((s) => `${s.key}|${s.gain}|${s.t0.toFixed(4)}|${s.t1.toFixed(4)}|${s.at.toFixed(4)}|${s.rate}|${s.fadeIn}|${s.fadeOut}${s.strip ? `|${JSON.stringify(s.strip)}` : ''}`).join(';');
+export const segsKey = (segs: SoundSeg[]) => segs.map((s) => `${s.key}|${s.gain}|${s.t0.toFixed(4)}|${s.t1.toFixed(4)}|${s.at.toFixed(4)}|${s.rate}|${s.fadeIn}|${s.fadeOut}${s.auto ? `|a${s.auto.db.length}:${s.auto.db.reduce((h, v, i) => h + v * (1 + (i % 7)), 0).toFixed(2)}` : ''}${s.strip ? `|${JSON.stringify(s.strip)}` : ''}`).join(';');
 
 /** for tests: forget the Wave-edit fingerprints */
 export const _resetVer = () => { ver = new WeakMap(); };

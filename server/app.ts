@@ -159,6 +159,9 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
       const lib = !!libKind;
       const dir = libKind ? path.join(root, libKind) : projects.dir(current);
       const file = inside(dir, libKind ? rel.slice(`/_lib/${libKind}`.length) : rel);
+      // a picture of a board that moved (the board was renamed, the picture filed in its folder): an old address still finds it
+      const gone = !lib && file && !fs.existsSync(file) ? api.moved(rel.replace(/^\/+/, '')) : null;
+      if (gone) return sendFile(req, res, path.join(dir, gone));
       // dotfiles (.env with its keys, …) are never served
       if (!file || /(^|[\\/])\.[^\\/]/.test(path.relative(dir, file)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
         res.statusCode = 404;

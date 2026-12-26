@@ -10,6 +10,7 @@ import {
   canNest, compactTracks, compOffset, compPath, compTree, compUses, containerOf, insertIndex, isAudioClip, isAudioTrack, newComp, newTrack, rippleDeleteShift, rippleSet, trackFree, type Container,
 } from '../core/timeline';
 import type { Comp, Layer, MediaItem, ParamMap, Project, Track } from '../core/types';
+import { addAudioClips } from './clipSoundActions';
 import { store } from './store';
 
 // ---- the open composition ------------------------------------------------------------------------------------
@@ -187,6 +188,7 @@ export function srcSpan(src: Src, t: number, comp: string | null = store.state.c
     return [t, t + Math.max(0.1, c?.duration ?? 4)];
   }
   const m = s.media.find((x) => x.id === src.id);
+  if (m?.kind === 'audio' && m.duration > 0) return [t, t + m.duration]; // a sound: all of it
   // footage: the whole frames it has
   if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * p.fps + 0.01)) / p.fps];
   // images: to the end of the song section under t (main timeline), else 8 s
@@ -202,6 +204,17 @@ export function srcName(src: Src): string {
 /** can this source go into the open composition? (a comp can't contain itself) */
 export const canPlace = (src: Src) => src.kind !== 'comp' || canNest(store.state.project, store.state.comp, src.id);
 
+/** a sound file of the media folders: it becomes an audio clip on an audio track, not a picture clip */
+export const isSound = (src: Src) => src.kind === 'media' && store.state.media.find((x) => x.id === src.id)?.kind === 'audio';
+
+/** put a sound file of the media list on the open timeline as an audio clip at `at` (on `track` when it is an audio track with room) */
+export function placeSound(src: Src, at: number, track?: string) {
+  const m = src.kind === 'media' ? store.state.media.find((x) => x.id === src.id) : undefined;
+  if (m?.kind !== 'audio') return;
+  const c = containerOf(store.state.project, store.state.comp);
+  void addAudioClips([m.src], { at, track: c.tracks.find((x) => x.id === track && x.kind === 'audio') ? track : undefined });
+}
+
 export function clipFromSrc(src: Src, start: number, end?: number): Layer | null {
   const p = store.state.project;
   if (src.kind === 'comp') {
@@ -210,12 +223,13 @@ export function clipFromSrc(src: Src, start: number, end?: number): Layer | null
     return newCompLayer(c, start, end ?? start + c.duration);
   }
   const m = store.state.media.find((x) => x.id === src.id);
-  if (!m) return null;
+  if (!m || m.kind === 'audio') return null;
   return newMediaLayer(m, start, end ?? srcSpan(src, start)[1]);
 }
 
 /** media panel click / Enter: at the playhead, on the selected clip's track when free */
 export function insertSrc(src: Src) {
+  if (isSound(src)) { placeSound(src, store.time, findClip(store.state.sel.layerId)?.track); return; }
   const [a, b] = srcSpan(src, store.time);
   const l = clipFromSrc(src, a, b);
   if (l) placeClip(l);
@@ -226,7 +240,7 @@ export function replaceSource(layerId: string, src: Src) {
   const l = findClip(layerId);
   if (!l || l.kind === 'gen' || !canPlace(src)) return false;
   const m = src.kind === 'media' ? store.state.media.find((x) => x.id === src.id) : undefined;
-  if (src.kind === 'media' && !m) return false;
+  if (src.kind === 'media' && (!m || m.kind === 'audio')) return false;
   editCur((c) => {
     const x = c.layers.find((y) => y.id === layerId);
     if (!x) return;

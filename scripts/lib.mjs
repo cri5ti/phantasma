@@ -38,8 +38,12 @@ export function walk(dir, rel = '') {
   return out;
 }
 
+/** the project's main song: the file the project names, else the first audio file in the project's root folder (never in subfolders) */
 export function findAudio(dir) {
-  return walk(dir).find((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
+  const roots = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXT.includes(path.extname(e.name).toLowerCase())).map((e) => e.name).sort();
+  let named;
+  try { named = JSON.parse(fs.readFileSync(path.join(dir, 'mv.project.json'), 'utf8'))?.audio; } catch { /* none */ }
+  return roots.includes(named) ? named : roots[0];
 }
 
 export function probe(file) {
@@ -110,7 +114,7 @@ export function mediaFolders(dir) {
 
 /** media files (relative paths) in the media folders + a legacy stock folder */
 export function walkMedia(dir) {
-  const exts = new Set([...VIDEO_EXT, ...IMAGE_EXT]);
+  const exts = new Set([...VIDEO_EXT, ...IMAGE_EXT, ...AUDIO_EXT]);
   const out = new Set();
   for (const entry of [...mediaFolders(dir), legacyStockDir(dir)].filter(Boolean)) {
     const abs = path.join(dir, entry);
@@ -121,9 +125,32 @@ export function walkMedia(dir) {
   return [...out].sort();
 }
 
+/** the project file with the Plan's boards put back in (they are files in boards/: server/boardFiles.ts has the writing side) */
+export function readProject(dir) {
+  const p = readJson(path.join(dir, PROJECT_FILE));
+  if (!p?.plan) return p;
+  const files = new Map();
+  const walkBoards = (rel) => {
+    const d = path.join(dir, rel);
+    if (!fs.existsSync(d)) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.name.startsWith('.')) continue;
+      if (e.isDirectory()) walkBoards(`${rel}/${e.name}`);
+      else if (e.name.endsWith('.json')) { const j = readJson(path.join(d, e.name)); if (j && typeof j.id === 'string' && Array.isArray(j.board) && !files.has(j.id)) files.set(j.id, j); }
+    }
+  };
+  walkBoards('boards');
+  const main = files.get('main');
+  const plan = { ...p.plan };
+  if (main && !Array.isArray(plan.main?.board)) plan.main = { board: main.board };
+  const listed = Array.isArray(plan.boards) ? plan.boards : [];
+  plan.boards = [...listed.flatMap((b) => (Array.isArray(b?.board) ? [b] : files.has(b?.id) ? [files.get(b.id)] : [])), ...[...files].filter(([id]) => id !== 'main' && !listed.some((b) => b?.id === id)).map(([, f]) => f)];
+  return { ...p, plan };
+}
+
 /** every media id the project refers to (clips in all compositions, board cards) */
 export function usedMediaIds(dir) {
-  const p = readJson(path.join(dir, PROJECT_FILE));
+  const p = readProject(dir);
   const ids = new Set();
   const visit = (v) => {
     if (Array.isArray(v)) v.forEach(visit);

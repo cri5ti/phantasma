@@ -4,7 +4,7 @@
 import { codeText, maskCode, shieldCode, stripBold, stripHeadings } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
 import { uid } from './project';
-import type { BoardItem, BoardKind, BoardLayout, Plan, PlanBoard, Project } from './types';
+import type { BoardItem, BoardKind, BoardLayout, Plan, PlanBoard, Project, ScriptFrom } from './types';
 
 export const MAIN = 'main';
 export const CARD_W = 210;
@@ -22,6 +22,8 @@ export interface BoardRef {
   depth: number;
   /** the board this page is on */
   parent?: string;
+  /** made by the Script stage for one of its items */
+  from?: ScriptFrom;
   /** its `@names` can be used from anywhere */
   global: boolean;
 }
@@ -52,7 +54,7 @@ export function boardsOf(p: Pick<Project, 'plan'>): BoardRef[] {
     if (seen.has(b.id)) return; // a page that (wrongly) holds its own card: shown once, not forever
     seen.add(b.id);
     const own = owners.get(b.id);
-    out.push({ id: b.id, name: own ? pageLabel(own.card) : b.name, board: b.board, depth, parent, global: !!(b.id === MAIN ? p.plan?.mainGlobal : (b as { global?: boolean }).global) });
+    out.push({ id: b.id, name: own ? pageLabel(own.card) : b.name, board: b.board, depth, parent, from: (b as { from?: ScriptFrom }).from, global: !!(b.id === MAIN ? p.plan?.mainGlobal : (b as { global?: boolean }).global) });
     for (const c of b.board) {
       const kid = c.page ? byId.get(c.page) : undefined;
       if (kid && owners.get(kid.id)?.card === c) visit(kid, depth + 1, b.id);
@@ -96,6 +98,8 @@ export interface TreeNode {
   frame?: string;
   /** boards and pages: their `@names` can be used from anywhere */
   global?: boolean;
+  /** boards made by the Script stage: what they belong to */
+  from?: ScriptFrom;
   name: string;
   /** cards on the board / page, or in the frame */
   count: number;
@@ -142,9 +146,12 @@ export function planTree(p: Pick<Project, 'plan'>): TreeNode[] {
     // in the order the frame lays them out (the board's own: the order of its list)
     const byCard = new Map(cards.map((c) => [c.id, c]));
     for (const [id, n] of frames) { const m = byCard.get(id)?.members ?? []; n.kids = (under.get(id) ?? []).sort((a, b) => m.indexOf(a.card ?? '') - m.indexOf(b.card ?? '')); }
-    return under.get('') ?? [];
+    // a frame has a row only when it asks for one (`outline`); what is in a frame without one goes up to the row above
+    const shown = (list: TreeNode[]): TreeNode[] => list.flatMap((n) => (n.type === 'frame' && !byCard.get(n.frame!)?.outline ? shown(n.kids) : [n]));
+    for (const n of frames.values()) n.kids = shown(n.kids);
+    return shown(under.get('') ?? []);
   };
-  return list.filter((b) => b.depth === 0).map((b) => ({ key: b.id, type: 'board', board: b.id, global: b.global, name: b.name, count: b.board.length, kids: kidsOf(b.id) }));
+  return list.filter((b) => b.depth === 0).map((b) => ({ key: b.id, type: 'board', board: b.id, global: b.global, from: b.from, name: b.name, count: b.board.length, kids: kidsOf(b.id) }));
 }
 
 /** drop nested pages that nothing opens any more (their card was deleted, with its page inside it), and `page` links to pages that are gone. Works on a draft. */

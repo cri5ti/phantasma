@@ -16,6 +16,7 @@ import { ParamField } from './ParamField';
 import { PlainProp, Section } from './Props';
 import { store, useStore } from './store';
 import { toast } from './toast';
+import { ScreenControls } from './ScreenControls';
 import { TrackControls } from './TrackControls';
 
 export const EffectsPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
@@ -81,6 +82,7 @@ const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boo
           {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
           {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
           {def?.kind === 'track' ? <TrackControls layer={layer} fx={fx} /> : null}
+          {def?.kind === 'screen' ? <ScreenControls layer={layer} fx={fx} /> : null}
           {def?.kind === 'motion' && worksOn(layer, def) ? <div className="hint">Blurs the clip's movement — keyframes, its track and the project camera. A clip that holds still shows no blur.</div> : null}
           {def?.kind === 'cadence' && worksOn(layer, def) ? <div className="hint">Samples the source pictures before the other effects. Use a shorter shutter if moving edges show double images.</div> : null}
           {def?.kind === 'sharpen' ? <div className="hint">Enlarges the clip to the size it is shown at and sharpens it there, at its place in the stack: effects above it work on the footage's own pixels, effects below it (film grain, glow) on the sharpened frame-size picture. Raise Radius for footage that is enlarged a lot.</div> : null}

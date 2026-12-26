@@ -21,13 +21,13 @@ import { compShift, store, useStore, useTempo, useTime } from './store';
 export function toggleTransform() {
   const on = !store.state.xform;
   // one tool at a time on the player
-  store.set(on ? { xform: true, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null, trackEdit: null } : { xform: false });
+  store.set(on ? { xform: true, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null, trackEdit: null, screenEdit: null } : { xform: false });
   try { localStorage.setItem('mv.xform', on ? '1' : '0'); } catch { /* ignore */ }
 }
 
 export const TransformOverlay: React.FC<{ zoom: number }> = () => {
   // (`zoom` only re-renders us when the view zooms, so the handles keep their size on screen)
-  const on = useStore((s) => s.xform && !s.keyView && !s.trackEdit);
+  const on = useStore((s) => s.xform && !s.keyView && !s.trackEdit && !s.screenEdit);
   return on ? <Hud /> : null;
 };
 

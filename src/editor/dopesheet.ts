@@ -14,6 +14,7 @@ import { isRemapped, timeDef } from '../core/remap';
 import { containerOf } from '../core/timeline';
 import type { Easing, Keyframe, Layer, ParamMap, Project } from '../core/types';
 import { getGen } from '../gen/registry';
+import { LEVEL_DEF } from '../core/clipSound';
 import { store, type KeyRef } from './store';
 
 export type { KeyRef };
@@ -34,7 +35,9 @@ const EPS = 1e-4;
 export function layerDefs(l: Layer): ParamDef[] {
   const typed = l.kind === 'gen' ? [...(getGen(l.gen)?.params ?? []), ...TRAIL_PARAMS] : l.kind === 'video' ? VIDEO_PARAMS : l.kind === 'comp' ? COMP_PARAMS : MEDIA_PARAMS;
   const time = isRemapped(l) ? [timeDef(l, null)] : [];
-  return [...time, ...typed, ...COMMON_PARAMS];
+  // (a clip's sound level is automated too: the Sound group)
+  const sound = l.kind === 'video' || l.kind === 'audio' ? [{ ...LEVEL_DEF, group: 'Sound' }] : [];
+  return [...time, ...typed, ...sound, ...COMMON_PARAMS];
 }
 
 /** keyframed params of a layer (and its masks), in inspector order */

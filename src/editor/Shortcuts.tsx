@@ -21,7 +21,7 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
         ['drag cards onto a board', 'move them there (Alt: copy)'], ['hold dragged cards over a page card or a board', 'it opens, still dragging (Esc: put back)'],
       ]],
       ['Blocking timeline', [['Delete', 'take the blocks off the timeline'], ['Alt + drag', 'place freely (no snapping)'], ['Ctrl + wheel', 'zoom'], ['double-click', 'a new card at that time']]],
-      ['Stages', [['Tab', 'to Edit']]],
+      ['Stages', [['Tab', 'to the stage used before this one (Plan ↔ Edit to begin with)']]],
     ],
   },
   lyrics: {
@@ -44,6 +44,15 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['⌥↵', 'a new note card for the selected words (or the word at the caret), tied to them'], ['⌥L', 'tie the card chosen on the notes board to the selected words'], ['click tied words', 'show their card on the notes board'],
     ]]],
   },
+  storyboard: {
+    name: 'Storyboard',
+    groups: [['Timeline', [
+      ['Space', 'play / pause the preview (from anywhere but a text box)'], ['↑ / ↓', 'the playhead to the previous / next item (line, paragraph, label), which gets selected'], ['Home', 'to the start'], ['click · drag the time bar', 'put the playhead there (scrub)'], ['click an empty place (nothing selected)', 'put the playhead there (the pointer is a cross); with a selection the click only deselects'], ['hold Shift over the timeline', 'the playhead follows the pointer: scrub without pressing'], ['⌘ / Ctrl + wheel, + / −', 'zoom the time axis'],
+      ['click · Shift-click · drag over empty space', 'select clips · add to the selection · marquee'], ['⌘A', 'select every line'], ['drag a clip · its edges', 'move · trim (Alt: flip ripple for that drag)'],
+      ['S', 'split the clip under the pointer, at the pointer'], ['L', 'lock / unlock the selected clips'], ['Alt+↑ / Alt+↓', 'nudge the selection (Shift: a second)'], ['Delete', 'delete the selected clips'], ['⌘Z / ⇧⌘Z', 'undo / redo'],
+      ['⌘V', 'paste a picture (or a 3D range copied in the 3D stage) at the playhead'],
+    ]]],
+  },
   daw: {
     name: 'DAW',
     groups: [
@@ -58,6 +67,16 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
         ['⌘D', 'duplicate after itself'], ['⌘A', 'select all'], ['sweep: drag → / ←', 'insert time / remove the time before the point, every track (Shift: one track)'],
         ['ruler top strip', 'drag: set the loop · drag it or its ends · double-click: on / off'],
       ]],
+    ],
+  },
+  '3d': {
+    name: '3D',
+    groups: [
+      ['Playing', [['Space', 'play / pause at the scene’s frame rate'], ['← / →', 'one frame back / forward (Shift: 10)'], ['↑ / ↓', 'previous / next shot (timeline marker)'], ['Home / End', 'first / last frame'], ['L', 'loop on / off']]],
+      ['Looking', [['C', 'next camera (the scene’s own after the last)'], ['S', 'shadows and sky light on / off'], ['Z / X', 'shaded / scene light on / off'], ['B / W / R', 'outline / wireframe / random colours on / off']]],
+      ['Free camera', [['V · Shift+V', 'free camera on / off · fly it to the camera that is looking'], ['drag', 'look (pan and tilt)'], ['Shift + drag · middle button', 'slide: truck and pedestal'], ['⌘ / Ctrl + drag', 'arc around the pivot (double-click a surface sets it)'], ['wheel', 'dolly toward the pointer'], ['⌘ / Ctrl + wheel · [ / ]', 'lens: continuous · stock lenses'], ['right button + W A S D Q E', 'fly (wheel: speed, Shift: faster, Alt: slower)'], ['Alt + arrows · Page Up / Down', 'nudge a centimetre (Shift: ten)'], ['Alt while dragging / scrolling', 'fine: a tenth'], ['H', 'level the horizon'], ['⌘ ⇧ C', 'copy Python that puts a Blender camera here']]],
+      ['Range (for the storyboard)', [['I / O', 'the range starts / ends at the playhead (Shift: clear it)'], ['drag in the strip under the ruler', 'mark a range; its edges stick to the shots (Alt: any frame)'], ['double-click the strip', 'the shot under the pointer'], ['⌘ / Ctrl + C', 'copy the range: paste it in the Script stage’s storyboard']]],
+      ['Timeline', [['click · drag', 'move the playhead (scrub)'], ['⌘ / Ctrl + wheel', 'zoom at the pointer'], ['wheel', 'scroll'], ['+ / −', 'zoom in / out'], ['F', 'fit the whole scene']]],
     ],
   },
   wave: {
@@ -103,12 +122,12 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['Properties', [
         ['click a row', 'make it the current property'], ['⌘ / Ctrl-click, Shift-click its name', 'select several / a range'], ['click an effect’s header', 'select the effect (⌘ / Ctrl, Shift: more)'],
         ['Ctrl+C / V', 'copy the selected properties or effects as JSON / paste them onto the selected clips'], ['Delete', 'remove the selected effects'], ['↑ ↓', 'previous / next property'], ['← →', 'change its value (Shift: ×10)'],
-        ['⌘ / Ctrl + ← →', 'its previous / next keyframe'], ['Enter / Esc', 'into its field / let it go'], ['drag a slider or number', '← → change · ↑ ↓ 5× finer'],
+        ['⌘ / Ctrl + ← →', 'its previous / next keyframe'], ['Enter / Esc', 'into its field / let it go'], ['drag a slider or number', '← → change · ↑ ↓ 5× finer'], ['  … + Shift / Alt+Shift / Cmd', '10× slower / 100× slower / 10× faster'],
       ]],
       ['Path mask on the player', [
         ['click (drag)', 'a corner point (a curve) while drawing · select a shape · add a point on an edge'], ['Enter / double-click / first point', 'close the polygon'], ['drag a point, handle / inside a shape', 'move it / the whole shape'], ['double-click a point', 'corner ↔ smooth'], ['Alt+click, right-click a point', 'delete the point'], ['Alt+drag a handle', 'move it alone'], ['Delete', 'delete the selected shape'], ['Esc', 'stop drawing · deselect · leave'],
       ]],
-      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Tab', 'to Plan']]],
+      ['View', [['Ctrl + wheel', 'zoom (timeline, or the player)'], ['Shift + wheel', 'scroll the timeline'], ['Alt + wheel', 'track height'], ['F2', 'show / hide the Media panel'], ['Tab', 'to the stage used before this one (Plan ↔ Edit to begin with)']]],
     ],
   },
   render: { name: 'Render', groups: [['Render', [['Esc / Tab', 'back to the previous page']]]] },

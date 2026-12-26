@@ -53,3 +53,23 @@ Script editor:
  - add a new column "action" in storyboard
  - allow double clicking or click and drag to create an action label; this is just a plain text that will render in the preview window center screen .. and can be used to add visual cues, like "hallway scene" / "he stands up" .. etc. 
  - these show in the editor / editable as well, just like the dialogs
+
+
+ ---
+
+
+
+Storyboard:
+ - rename "Picture" column => "Preview"
+
+ - on click, we now have a "Generate"
+
+ - add an Insert > menu with options: 
+   - "Generate"
+   - "3D Scene" 
+   - "Composition" 
+   (last 2 have a dialog to select from available items)
+
+Compositions and 3d scenes have fixed duration / cannot be resized. 
+If scene doesn't have a duration, the scene will get the duration from the 3d scene or composition - and adjust itself if in the future that changes
+

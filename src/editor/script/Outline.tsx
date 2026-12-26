@@ -45,13 +45,19 @@ export interface OutlineProps {
   colorOfPlace: (name: string) => string;
   editing: string | null; setEditing: (id: string | null) => void; done: () => void;
   renameNode: (id: string, text: string) => void;
-  go: (from: number) => void; startOf: (id: string) => number; move: (id: string, dir: -1 | 1) => void;
+  go: (from: number) => void; startOf: (id: string) => number;
   removeEntity: (id: string) => void;
   /** a run of nodes (in text order) dropped before the node `before` (null: at the end) */
   reorderNodes: (ids: string[], before: string | null) => void;
   reorderEntity: (id: string, before: string | null) => void;
   reorderPage: (id: string, before: string | null) => void;
   linksCount: number; onLinks: () => void;
+  /** the index of the story (IndexView.tsx) is open; clicking "Story" opens it */
+  indexOn: boolean; openIndex: () => void;
+  /** the rows of the chapter shown in the text (one chapter at a time): they are marked here */
+  shown: string[];
+  /** the sidebar's own scope: the script, or one chapter (its id); `ids` are the rows of the chapter, `use` the entities written in it */
+  scope: { value: string; options: { id: string; title: string; level: number }[]; set: (id: string) => void; ids: string[] | null; use: Map<string, number> | null };
 }
 
 export const Outline: React.FC<OutlineProps> = (p) => {
@@ -118,12 +124,19 @@ export const Outline: React.FC<OutlineProps> = (p) => {
     const b = at === 'before' ? list[i].id : list[i + 1]?.id ?? null;
     return b === (list[d + 1]?.id ?? null) ? undefined : b;
   };
-  const cast = p.registry.filter((e) => e.kind === 'character');
-  const places = p.registry.filter((e) => e.kind === 'place');
+  // a chapter in the scope: the story shows only its rows, the cast and the locations only what is written in it
+  const sc = p.scope;
+  const inScope = sc.ids ? new Set(sc.ids) : null;
+  const scoped = (n: TNode): TNode[] => (!inScope ? [n] : inScope.has(n.row.id) ? [n] : n.kids.flatMap(scoped));
+  const shownTree = inScope ? tree.flatMap(scoped) : tree;
+  const used = (e: Entity) => (sc.use ? sc.use.get(e.id) ?? 0 : p.use.get(e.id) ?? 0);
+  const cast = p.registry.filter((e) => e.kind === 'character' && (!sc.use || used(e) > 0));
+  const places = p.registry.filter((e) => e.kind === 'place' && (!sc.use || used(e) > 0));
 
-  const sec = (id: string, title: string, n: number, extra?: React.ReactNode, tip?: string) => (
-    <div className="sc-sec sc-sec-t" onClick={() => toggle(`sec:${id}`)} title={tip}>
-      {shut.includes(`sec:${id}`) ? <L.ChevronRight /> : <L.ChevronDown />}
+  /** a group's head: click folds it; with `open` the arrow folds and the name opens the group's page */
+  const sec = (id: string, title: string, n: number, extra?: React.ReactNode, tip?: string, open?: { on: boolean; go: () => void }) => (
+    <div className={`sc-sec sc-sec-t ${open?.on ? 'on' : ''}`} onClick={() => (open ? open.go() : toggle(`sec:${id}`))} title={tip}>
+      <button className="sc-sec-tw" onClick={(e) => { e.stopPropagation(); toggle(`sec:${id}`); }} title={shut.includes(`sec:${id}`) ? 'unfold' : 'fold'} tabIndex={-1}>{shut.includes(`sec:${id}`) ? <L.ChevronRight /> : <L.ChevronDown />}</button>
       <span>{title}</span><small>{n || ''}</small>
       <span className="sc-grow" />
       {extra}
@@ -139,7 +152,7 @@ export const Outline: React.FC<OutlineProps> = (p) => {
     const inside = !isOpen && has(n, p.active) && r.id !== p.active;
     return (
       <React.Fragment key={r.id}>
-        <div className={`sc-o-row k-${r.kind} ${r.id === p.active ? 'on' : ''} ${inside ? 'inside' : ''}${dropClass(r.id)}`}
+        <div className={`sc-o-row k-${r.kind} ${r.id === p.active ? 'on' : ''} ${inside ? 'inside' : ''} ${p.shown.includes(r.id) ? 'shown' : ''}${dropClass(r.id)}`}
           draggable={r.kind !== 'preface' && p.editing !== `n:${r.id}`}
           onDragStart={(e) => begin({ kind: 'node', ids: flat(n).map((x) => x.row.id) }, flat(n).map((x) => x.row.id), e, r.title)} onDragEnd={end}
           {...target(r.id, (at) => nodeBefore(n, isOpen, at), (d) => d.kind === 'node', (d, b) => d.kind === 'node' && p.reorderNodes(d.ids, b))}
@@ -151,8 +164,7 @@ export const Outline: React.FC<OutlineProps> = (p) => {
           <i className="sc-o-tick" style={{ height: Math.max(8, Math.min(40, 8 + (r.len / p.total) * 160)) }} />
           {p.editing === `n:${r.id}` ? <InlineEdit value={r.heading} onCommit={(t) => { p.renameNode(r.id, t); p.done(); }} onCancel={p.done} /> : <span className="sc-o-t">{r.title}</span>}
           {!isOpen && n.kids.length ? <small className="sc-o-n" title="scenes inside">{count(n)}</small> : null}
-          {lay ? <small className="sc-o-time" title={span ? `starts at ${clock(span.start)}, lasts about ${clock(span.end - span.start)}` : `starts at ${clock(lay.start)}, lasts about ${clock(lay.dur)}`}>{clock(lay.start)}{span ? <> · {clock(span.end - span.start)}</> : lay.dur ? <> · {clock(lay.dur)}</> : null}</small> : null}
-          {r.id === p.active ? <span className="sc-o-mv"><button onClick={(e) => { e.stopPropagation(); p.move(r.id, -1); }} title="move up (⌥⇧↑)"><L.ChevronUp /></button><button onClick={(e) => { e.stopPropagation(); p.move(r.id, 1); }} title="move down (⌥⇧↓)"><L.ChevronDown /></button></span> : null}
+          {lay && (span ? span.end - span.start : lay.dur) ? <small className="sc-o-time" title={span ? `starts at ${clock(span.start)}, lasts about ${clock(span.end - span.start)}` : `starts at ${clock(lay.start)}, lasts about ${clock(lay.dur)}`}>{clock(span ? span.end - span.start : lay.dur)}</small> : null}
         </div>
         {isOpen ? n.kids.map((k) => rowView(k, depth + 1)) : null}
       </React.Fragment>
@@ -160,7 +172,7 @@ export const Outline: React.FC<OutlineProps> = (p) => {
   };
 
   const entityRow = (list: Entity[]) => (e: Entity) => {
-    const n = p.use.get(e.id) ?? 0;
+    const n = used(e);
     const on = p.open?.t === 'entity' && p.open.id === e.id;
     return (
       <div key={e.id} className={`sc-o-ent ${n ? '' : 'unused'} ${on ? 'on' : ''}${dropClass(e.id)}`} draggable
@@ -180,8 +192,15 @@ export const Outline: React.FC<OutlineProps> = (p) => {
 
   return (
     <>
-      {sec('story', 'Story', p.rows.filter((r) => r.kind === 'scene').length, null, 'chapters and their scenes')}
-      {shut.includes('sec:story') ? null : tree.map((n) => rowView(n, 0))}
+      <div className="sc-o-scope">
+        <L.Crosshair />
+        <select value={sc.value} onChange={(e) => sc.set(e.target.value)} title="what the outline lists: the whole script, or one chapter with its scenes, the characters speaking in it and the places it happens in">
+          <option value="">Script</option>
+          {sc.options.map((o) => <option key={o.id} value={o.id}>{`${'\u00a0\u00a0'.repeat(o.level)}${o.title}`}</option>)}
+        </select>
+      </div>
+      {sec('story', 'Story', (inScope ? p.rows.filter((r) => inScope.has(r.id)) : p.rows).filter((r) => r.kind === 'scene').length, null, 'chapters and their scenes — click for the index: every chapter and scene with its start and length', { on: p.indexOn, go: p.openIndex })}
+      {shut.includes('sec:story') ? null : shownTree.map((n) => rowView(n, 0))}
       {sec('cast', 'Cast', cast.length, null, 'characters, registered as you leave the line — click one to open its page')}
       {shut.includes('sec:cast') ? null : cast.map(entityRow(cast))}
       {sec('places', 'Locations', places.length, null, 'places, from the scene headings — click one to open its page')}

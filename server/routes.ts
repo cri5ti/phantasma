@@ -1,11 +1,13 @@
 // The project API router: every /api/* endpoint of a project server, mounted by server/projectApi.ts.
 import { flowApi } from './flowApi';
+import { screenTrackApi } from './screenTrackApi';
 import { trackApi } from './trackApi';
 import { jobs } from './jobs';
 import { frameCacheApi } from './frameCacheApi';
 import { acceptIntoFootage, DEFAULT_MEDIA_FOLDERS, legacyStockDir, mediaFolders, mediaOnDisk, projectFolders } from './mediaFolders';
 import fs from 'node:fs';
 import path from 'node:path';
+import { movedPath } from './boardFiles';
 import { spawn } from 'node:child_process';
 import { llmStatus, transformCards, type LLMProvider } from './ai';
 import { AiLog } from './aiLog';
@@ -20,6 +22,8 @@ import { generateApi } from './generateApi';
 import { planApi } from './planApi';
 import { skillsApi } from './skillsApi';
 import { timelineApi } from './timelineApi';
+import { blenderApi } from './blenderApi';
+import { htmlApi } from './htmlApi';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -68,7 +72,10 @@ export function projectRoutes(root: string, project: string) {
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
   const track = trackApi(root, project);
+  const screenTrack = screenTrackApi(root, project);
   const fcache = frameCacheApi(project, '_phantasma');
+  const blender = blenderApi(root, project);
+  const html = htmlApi(root, project);
 
   return async (req: any, res: any, url: URL, body: () => Promise<any>, send: Send): Promise<boolean> => {
     const p = url.pathname;
@@ -76,7 +83,10 @@ export function projectRoutes(root: string, project: string) {
     if (p === '/api/timelines' || p.startsWith('/api/timelines/')) return timelines(req, res, url, body, send);
     if (p === '/api/flow' || p.startsWith('/api/flow/')) return flow(req, res, url, body, send);
     if (p === '/api/track') return track(req, res, url, body, send);
+    if (p === '/api/screentrack') return screenTrack(req, res, url, body, send);
     if (p.startsWith('/api/fcache/')) return fcache(req, res, url, send);
+    if (p.startsWith('/api/blender/')) return blender(req, res, url, body, send);
+    if (p.startsWith('/api/html/')) return html(req, res, url, body, send);
     if (p.startsWith('/api/generate/')) return generate(req, res, url, body, send);
     if (p === '/api/skills' || p.startsWith('/api/skills/')) return skills(req, res, url, body, send);
     if (p.startsWith('/api/plan/ai/')) return ideasChat(req, res, url, body, send);
@@ -109,7 +119,7 @@ export function projectRoutes(root: string, project: string) {
       // `move`: pictures the person put on a board go to the footage themselves (the client points the cards at the new path)
       const { paths, move } = await body();
       try {
-        send(res, 200, { files: (Array.isArray(paths) ? paths : []).map((src: unknown) => ({ src: String(src), path: acceptIntoFootage(project, String(src), move ? 'move' : 'link') })) });
+        send(res, 200, { files: (Array.isArray(paths) ? paths : []).map((src: unknown) => ({ src: String(src), path: acceptIntoFootage(project, movedPath(project, String(src)), move ? 'move' : 'link') })) });
       } catch (e: any) { send(res, 400, { error: e?.message ?? String(e) }); }
       return true;
     }

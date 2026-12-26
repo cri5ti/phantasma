@@ -14,7 +14,7 @@ export const newEffect = (type: string, params: Record<string, Prim> = {}): Effe
 
 /** a composition has no pixels of its own to key or blur until it is precomposed: before that only colour effects and tracks work on it */
 export const worksOn = (l: Pick<Layer, 'kind' | 'params'>, def: Pick<EffectDef, 'kind'>) =>
-  def.kind === 'cadence' ? acceptsCadence(l) : l.kind !== 'comp' || isPrecomposed(l) || def.kind === 'color' || def.kind === 'track';
+  def.kind === 'cadence' ? acceptsCadence(l) : l.kind !== 'comp' || isPrecomposed(l) || def.kind === 'color' || def.kind === 'track' || def.kind === 'screen';
 const kindOf = (type: string) => EFFECTS.find((d) => d.type === type) ?? ({ kind: 'shader' } as const);
 
 /** run `fn` on each of these clips of the open composition, with their effect list ready to change */

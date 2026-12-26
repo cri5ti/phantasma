@@ -11,6 +11,7 @@ import { feedsVideo, songFile } from '../core/daw';
 import { auditionOf, containerOf } from '../core/timeline';
 import { assetsVersion } from '../gen/assets';
 import { scriptStamp } from '../gen/scriptGen';
+import { htmlStamp } from '../gen/htmlGen';
 import { shaderStamp } from '../gen/userShaders';
 import { FrameCache } from '../render/frameCache';
 import { FrameHasher } from '../render/frameHash';
@@ -64,7 +65,7 @@ function keyInputs(s: UIState) {
     project: sceneProject(s.project), comp: s.comp, media: previewMedia(s),
     settings: `${st.scale}/${st.genScale}/${st.maskScale}/${st.useProxies ? 'p' : 'o'}`,
     song: `${songFile(s.project)}|${mixVersionOf(s) ?? ''}|${a ? `${a.duration}/${a.meta.beats?.length ?? 0}` : ''}`,
-    shaders: shaderStamp() + scriptStamp(),
+    shaders: shaderStamp() + scriptStamp() + htmlStamp(),
     session: String(assetsVersion()),
   };
 }
@@ -294,9 +295,9 @@ export function startPreviewCache() {
   store.seekHandler = (t) => p.seekTo(Math.round(t * store.state.project.fps));
   p.seekTo(frameAt(store.time, store.state.project.fps));
   // a shader file edited on disk: the frames that use it are drawn again
-  let stamp = shaderStamp() + scriptStamp();
+  let stamp = shaderStamp() + scriptStamp() + htmlStamp();
   setInterval(() => {
-    const now = shaderStamp() + scriptStamp();
+    const now = shaderStamp() + scriptStamp() + htmlStamp();
     if (now === stamp) return;
     stamp = now;
     bump();

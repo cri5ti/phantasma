@@ -159,6 +159,7 @@ export const COMP_PARAMS: ParamDef[] = [
   { key: 'offset', label: 'Comp in (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.01, group: 'Composition', static: true },
   { key: 'loop', type: 'bool', default: false, group: 'Time remap', static: true },
   { key: 'precompose', label: 'Precompose', type: 'bool', default: false, group: 'Composition', static: true, hint: 'draw the composition\'s clips to one picture (the size of this composition\'s frame), then run this clip\'s effects on it — green screen, edge blur, shaders, motion blur — as on footage. Slower; 3D turns of the clips inside are drawn flat' },
+  { key: 'prerender', label: 'Prerender', type: 'bool', default: false, group: 'Composition', static: true, hint: 'play the composition\'s prerendered video (footage/precomps/) instead of drawing its clips: fast. Off, or no prerender yet = the live composition. Sound, in and out points, loop and time remap work as before' },
 ];
 
 export function cssFilter(c: Values, tintId?: string | null): string {

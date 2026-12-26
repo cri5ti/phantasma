@@ -109,7 +109,7 @@ export interface Mask {
 /** an effect on a clip: applied to its picture in list order (comp/effects) */
 export interface Effect {
   id: string;
-  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'track' | 'shader:<project-relative path>' */
+  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'bands' | 'track' | 'shader:<project-relative path>' */
   type: string;
   enabled: boolean;
   params: ParamMap;
@@ -154,6 +154,8 @@ export interface Comp {
   id: string;
   name: string;
   duration: number;
+  /** true: the duration follows the end of the last clip (core/timeline.ts syncAutoDuration) */
+  autoDuration?: boolean;
   /** bottom → top */
   tracks: Track[];
   layers: Layer[];
@@ -165,9 +167,17 @@ export interface Comp {
   /** song time the comp's 0 lines up with while it's edited on its own (audio, beat grid); default: its first use */
   audition?: number;
   color?: string;
-  /** a storyboard: the script's timing, kept in step with the script (core/storyboardComp.ts). Silent: no song, tempo grid or lyrics. */
+  /** a storyboard: the script's timing, kept in step with the script (core/storyboardComp.ts). Silent: no song, tempo grid or lyrics.
+   *  One comp per scene of the script (`storyboard.scene`) and one master that places them in order and holds the settings
+   *  (core/storyboardScenes.ts). */
   kind?: 'storyboard';
-  storyboard?: { /** seconds per word and per reading, see core/storyboard.ts Pace */ pace?: { speech: number; reading: number }; /** false = the ripple edit mode is off (on by default) */ ripple?: boolean };
+  storyboard?: {
+    /** master: seconds per word and per reading, see core/storyboard.ts Pace */ pace?: { speech: number; reading: number };
+    /** master: false = the ripple edit mode is off (on by default) */ ripple?: boolean;
+    /** a scene's comp: the script node (the scene) it times */ scene?: string;
+    /** a scene's comp: its length is still the script's estimate */ estimated?: boolean;
+    /** a scene's comp: its length cannot be changed from the storyboard */ locked?: boolean;
+  };
 }
 
 export interface Layer {
@@ -205,7 +215,7 @@ export interface Layer {
   trans?: Transition;
   /** a storyboard's clip: the script line it follows (`line`: its place among its node's dialogue lines and action paragraphs; -1 = the scene itself) */
   script?: { node: string; line: number };
-  /** a storyboard picture: the id of the script clip (a line, an action block or a scene) it follows: it moves by what that clip moves. Free when absent or when that clip is gone */
+  /** a storyboard picture: the id of the script clip (a line, an action block or a scene) it follows: it keeps its in and out *relative to* that clip (the same share of its length), so it moves and stretches with it. Free when absent or when that clip is gone */
   anchor?: string;
   /** a storyboard picture: the Plan card it was made from (to show it, or swap in what is generated for it) */
   card?: { board: string; id: string };
@@ -314,6 +324,8 @@ export interface Project {
   waves?: WaveEdit[];
   /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
   bases?: Record<string, { id: string; name: string }>;
+  /** the optional stages shown in the top bar (unset: the default set). A view choice, not an edit: kept in the project, never in the history */
+  stages?: string[];
   /** analyzer warnings the user dismissed (core/analyzers: the key of each finding) */
   dismissed?: string[];
 }
@@ -631,6 +643,8 @@ export interface BoardItem {
    *  frame kind: its auto layout (unset: across the one it sits in — a column on a row, a row in a column); `free`: none,
    *  what is in it keeps its own x / y */
   layout?: 'v' | 'h' | 'wrap' | 'free';
+  /** frame kind: has its own row in the Plan stage's outline (unset: not shown; the pages in it show under its board) */
+  outline?: boolean;
   /** absolutely positioned: out of the auto layout of the board or frame it is in, placed by its own x / y */
   abs?: boolean;
   /** a generation an agent proposed (plan_prepare_generation): nothing is sent until the person accepts it here */
@@ -719,7 +733,12 @@ export interface PlanBoard {
   global?: boolean;
   /** how what is on it directly is laid out (unset: a row, `h`); `free`: by their own x / y */
   layout?: BoardLayout;
+  /** a board the Script stage made for one of its items (a character, a place, a note page, or the script's notes): the Plan marks it and the mark leads back there */
+  from?: ScriptFrom;
 }
+
+/** the item of the Script stage a board belongs to: an entity (character or place) or a note page by id, or the notes board */
+export type ScriptFrom = { t: 'entity' | 'page'; id: string } | { t: 'notes' };
 
 /** the auto layout of a board or frame: a row, a column, rows wrapping in its width — or none (`free`) */
 export type BoardLayout = 'h' | 'v' | 'wrap' | 'free';
@@ -744,7 +763,8 @@ export interface Plan {
 
 export interface MediaItem {
   id: string;
-  kind: 'video' | 'image';
+  /** 'audio': a sound file in a media folder (no picture: width / height / fps are 0; its thumbnail is the waveform) */
+  kind: 'video' | 'image' | 'audio';
   src: string;
   proxy?: string;
   thumb?: string;

@@ -363,17 +363,19 @@ function grow(l: Layout, si: number, by: number) {
   l.total = r3(l.total + by);
 }
 
-/** action paragraphs and labels are a sequence of their own in a scene: one after another, never overlapping. Whatever starts
- *  first stays; one that starts before the one ahead of it ends is pushed to its end (durations are kept). The scene grows when the
- *  last one sticks out. Dialogue is not touched. */
+/** action paragraphs are a sequence of their own in a scene, and so are labels: one after another, never overlapping their own kind.
+ *  A label may lie over a paragraph (it is an annotation inside it). Whatever starts first stays; one that starts before the one
+ *  ahead of it ends is pushed to its end (durations are kept). The scene grows when the last one sticks out. Dialogue is not touched. */
 export function settleActions(layout: Layout): Layout {
   const l = copy(layout);
   l.scenes.forEach((s, si) => {
-    const acts = s.items.filter((p) => isOverlay(p.item.kind)).sort((a, b) => a.start - b.start || a.item.index - b.item.index);
-    let at = -Infinity;
-    for (const p of acts) {
-      if (p.start < at - 1e-6) p.start = r3(at);
-      at = p.start + p.dur;
+    for (const kind of ['action', 'label'] as const) {
+      const acts = s.items.filter((p) => p.item.kind === kind).sort((a, b) => a.start - b.start || a.item.index - b.item.index);
+      let at = -Infinity;
+      for (const p of acts) {
+        if (p.start < at - 1e-6) p.start = r3(at);
+        at = p.start + p.dur;
+      }
     }
     const over = r3(endOf(s) - (s.start + s.dur));
     if (over > 0) grow(l, si, over);
@@ -439,19 +441,26 @@ export function setItem(layout: Layout, si: number, ii: number, start: number, d
 /** the end of what is in a scene: the least it can be cut to */
 export const contentEnd = (s: SceneLayout) => endOf(s);
 
-/** give a scene another length: what follows moves with its end (scenes are one after another). The scene cannot get
- *  shorter than what is in it, unless `scale`: then every item is scaled with it (start and duration, from the scene's start). */
-export function resizeScene(layout: Layout, si: number, dur: number, scale = false): Layout {
+/** give a scene another length: what follows moves with its end (scenes are one after another). `scale`:
+ *  - false: what is in it stays; the scene cannot get shorter than that;
+ *  - 'overlays': its action paragraphs and labels are scaled with it (start and duration, from the scene's start), its spoken lines
+ *    stay; it cannot get shorter than they reach;
+ *  - true: every item is scaled with it. */
+export function resizeScene(layout: Layout, si: number, dur: number, scale: boolean | 'overlays' = false): Layout {
   const l = copy(layout);
   const s = l.scenes[si];
   if (!s) return layout;
-  const least = s.items.length && !scale ? r3(endOf(s) - s.start) : 0;
+  const fixed = scale === true ? [] : scale === 'overlays' ? s.items.filter((p) => !isOverlay(p.item.kind)) : s.items;
+  const least = fixed.length ? r3(fixed.reduce((m, p) => Math.max(m, p.start + p.dur), s.start) - s.start) : 0;
   const to = r3(Math.max(least, MIN_BLOCK, dur));
   const by = r3(to - s.dur);
   if (!by) return layout;
   if (scale && s.dur > 0) {
     const f = to / s.dur;
-    for (const p of s.items) { p.start = r3(s.start + (p.start - s.start) * f); p.dur = r3(p.dur * f); p.estimated = false; }
+    for (const p of s.items) {
+      if (scale === 'overlays' && !isOverlay(p.item.kind)) continue;
+      p.start = r3(s.start + (p.start - s.start) * f); p.dur = r3(p.dur * f); p.estimated = false;
+    }
   }
   s.dur = to;
   s.estimated = false;

@@ -139,6 +139,20 @@
 - **Sweep tool**: drag → / ←: insert time / remove the time before the point on every track (**Shift**: one track)
 
 
+## Storyboard
+
+- Space: play / pause the preview (from anywhere but a text box) · ↑ / ↓: the playhead to the previous / next item, which gets selected · Home: to the start · click or drag the time bar: put the playhead there · hold **Shift** over the timeline: the playhead follows the pointer · click an empty place (nothing selected): put the playhead there · ⌘ / Ctrl + wheel, + / −: zoom the time axis
+- Click, Shift-click, drag over an empty place: select clips · ⌘A: every line · drag a clip or its edges: move / trim (**Alt**: on a spoken line, flip ripple for that drag; a paragraph, label, picture or word may leave what holds it) · drag a picture sideways: onto another track, or between two for a new one · right-click a scene, paragraph, label or line: **Reset** ▸ Duration / Time in / All
+- S: split the clip under the pointer · L: lock / unlock · **Alt** + ↑ / ↓: nudge (**Shift**: a second) · Delete: delete · ⌘Z / ⇧⌘Z: undo / redo · ⌘V: paste a picture or a copied 3D range
+
+## 3D
+
+- Space: play / pause · ← / →: one frame back / forward (**Shift**: 10) · ↑ / ↓: previous / next shot · Home / End: first / last frame
+- L: loop · C: next camera · S: shadows and sky light · Z / X: shaded / scene light · B / W / R: outline / wireframe / random colours
+- **Free camera**: V: on / off · **Shift** + V: fly to the camera that is looking · drag: look · **Shift** + drag or middle button: slide · ⌘ / Ctrl + drag: arc around the pivot (double-click sets it) · wheel: dolly toward the pointer · ⌘ / Ctrl + wheel, [ / ]: lens · right button + W A S D Q E: fly · **Alt** + arrows / Page Up / Page Down: nudge a centimetre (**Shift**: ten) · **Alt** while dragging or scrolling: fine · H: level the horizon · ⌘ ⇧ C: copy Python for a Blender camera
+- I / O: the range starts / ends at the playhead (**Shift**: clear it) · ⌘ / Ctrl + C: copy the range for the storyboard
+- Timeline: click or drag to scrub; the strip under the ruler: drag to mark a range (edges stick to the shots), double-click or click a shot: the shot as the range · ⌘ / Ctrl + wheel: zoom · wheel: scroll · + / −: zoom · F: fit
+
 ## Wave
 
 - **Transport**
@@ -192,7 +206,7 @@
   - N: nest the selection into a composition
   - Ctrl+G / Ctrl+Shift+G: group / ungroup
   - Ctrl+A: select all visible clips
-  - Ctrl+C / V: copy / paste clips or keyframes (an image or video pastes as footage)
+  - Ctrl+C / V: copy / paste clips or keyframes (an image or video pastes as footage; a range copied in the 3D stage pastes as a 3D scene clip)
   - Ctrl+D: duplicate
   - Delete: delete clips, keyframes or the selected transition
   - 1 … 9 / 0: tag the selected clips (again: off) / clear their tag

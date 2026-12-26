@@ -1,11 +1,16 @@
 // The panel's number controls. Both the slider and the number box are changed by dragging, always relative to the value
-// at the press (a press alone never moves it): left / right at full speed, up / down 5× finer. A click on the box
-// without a drag edits it as usual.
+// at the press (a press alone never moves it): left / right at full speed, up / down 5× finer. Held keys change the
+// speed while dragging: Shift 10× slower, Alt+Shift 100× slower, Cmd 10× faster. A click on the box without a drag edits
+// it as usual.
 import React, { useRef } from 'react';
 
 const FINE = 1 / 5;
 /** px of movement before a press counts as a drag */
 const SLOP = 3;
+
+/** drag speed from the held keys: Shift 10× slower, Alt+Shift 100× slower, Cmd 10× faster */
+const speed = (e: { shiftKey: boolean; altKey: boolean; metaKey: boolean }) =>
+  (e.shiftKey ? (e.altKey ? 0.01 : 0.1) : 1) * (e.metaKey ? 10 : 1);
 
 const decimals = (step: number) => Math.min(8, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)) + 1);
 export const quantize = (v: number, step: number) => (step > 0 ? +(Math.round(v / step) * step).toFixed(decimals(step)) : v);
@@ -55,8 +60,10 @@ function scrub(e: React.MouseEvent, s: Scrub) {
     ax = ax * 0.7 + Math.abs(dx); ay = ay * 0.7 + Math.abs(dy);
     if (ay > ax * 1.5) vertical = true;
     else if (ax > ay * 1.5) vertical = false;
-    raw = clampFrom(raw + (vertical ? -dy * FINE : dx) * s.perPx, s.value, s.min, s.max);
-    const v = clampFrom(quantize(raw, s.step), s.value, s.min, s.max);
+    const k = speed(ev);
+    raw = clampFrom(raw + (vertical ? -dy * FINE : dx) * s.perPx * k, s.value, s.min, s.max);
+    // slowed down, the value may land between steps (that is the point of going slower)
+    const v = clampFrom(quantize(raw, k < 1 ? s.step * k : s.step), s.value, s.min, s.max);
     if (v !== last) { last = v; s.set(v); }
   };
   const end = (ev?: Event) => {
@@ -71,7 +78,7 @@ function scrub(e: React.MouseEvent, s: Scrub) {
   window.addEventListener('blur', end);
 }
 
-const DRAG_HINT = 'drag: ←→ change · ↑↓ 5× finer';
+const DRAG_HINT = 'drag: ←→ change · ↑↓ 5× finer · Shift 10× slower · Alt+Shift 100× slower · Cmd 10× faster';
 
 export const Slider: React.FC<{ value: number; min: number; max: number; step: number; onChange: (v: number) => void; title?: string }> = ({ value, min, max, step, onChange, title }) => {
   const set = useRef(onChange);

@@ -108,7 +108,26 @@ export function scheduleSegs(ctx: BaseAudioContext, dest: AudioNode, segs: Sound
     const pts = [a, a + D, s.t0 + s.fadeIn, s.t1 - s.fadeOut, s.t1 - D, s.t1].filter((t) => t >= a && t <= s.t1).sort((x, y) => x - y);
     g.gain.setValueAtTime(env(pts[0]), when(pts[0]));
     for (const t of pts.slice(1)) g.gain.linearRampToValueAtTime(env(t), when(t));
-    n.connect(g).connect(into(s));
+    // level automation: a curve over the segment, on a gain of its own after the fades
+    let tail: AudioNode = g;
+    if (s.auto && s.auto.db.length > 1) {
+      const lv = ctx.createGain();
+      const k = Math.max(0, Math.floor((a - s.t0) * s.auto.rate));
+      let when0 = when(s.t0 + k / s.auto.rate);
+      let from = k;
+      // a live context can't be told about the past: skip the part of the curve that has gone by
+      if (when0 < ctx.currentTime) { from += Math.ceil((ctx.currentTime - when0) * s.auto.rate); when0 = when(s.t0 + from / s.auto.rate); }
+      const vals = s.auto.db.slice(from).map(dbGain);
+      if (vals.length > 1) {
+        lv.gain.setValueAtTime(vals[0], Math.max(0, when0 - 0.001));
+        lv.gain.setValueCurveAtTime(Float32Array.from(vals), Math.max(0, when0), (vals.length - 1) / s.auto.rate);
+      } else lv.gain.value = vals[0] ?? 1;
+      g.connect(lv);
+      tail = lv;
+      made.push(lv);
+    }
+    n.connect(g);
+    tail.connect(into(s));
     n.start(Math.max(when(a), ctx.currentTime), off, Math.min((s.t1 - a) * s.rate, buf.duration - off));
     srcs.push(n);
     made.push(g);

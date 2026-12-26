@@ -4,7 +4,7 @@
 // when the script was replaced from outside it (`replaced`: a version loaded, a file imported, the files changed on disk).
 // Spec: design/script.md
 import { useSyncExternalStore } from 'react';
-import { assemble, assignFiles, blankIndex, cleanIndex, dataFromText, dirOf, matchFiles, placeLinks, STARTER, storeLinks, type DocFile, type Placed, type ScriptData, type ScriptIndex } from '../../core/script';
+import { assemble, assignFiles, assignNodeFiles, type DocDir, blankIndex, cleanIndex, dataFromText, dirOf, matchFiles, placeLinks, STARTER, storeLinks, type DocFile, type Placed, type ScriptData, type ScriptIndex } from '../../core/script';
 import type { NodeMark } from './nodes';
 
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
@@ -34,8 +34,8 @@ export const onChange = (fn: () => void) => { subs.add(fn); return () => void su
 let cur: { text: string; marks: NodeMark[]; placed: Placed[]; merged: Record<string, string> } = { text: '', marks: [], placed: [], merged: {} };
 let index: ScriptIndex = blankIndex();
 /** what the files hold, as far as this page knows: text and revision per node */
-let saved = { nodes: new Map<string, { text: string; rev: string }>(), indexRev: '', indexJson: '', md: new Map<string, SavedDoc>() };
-/** the markdown of the pages (characters, places, notes), by entity / page id: files of their own (script/characters|locations|pages/<stem>.md) */
+let saved = { nodes: new Map<string, { text: string; rev: string; stem: string }>(), indexRev: '', indexJson: '', md: new Map<string, SavedDoc>() };
+/** the markdown of the pages (characters, places, notes), by entity / page id: files of their own (script/characters|locations|other/<stem>.md) */
 let mdText = new Map<string, string>();
 interface SavedDoc { dir: string; stem: string; text: string; rev: string }
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,17 +48,18 @@ const jsonOf = (i: ScriptIndex) => JSON.stringify(i, null, 1);
 async function api(path: string, init?: RequestInit & { rev?: string }) {
   const headers: Record<string, string> = {};
   if (init?.rev) headers['x-rev'] = init.rev;
+  if (init?.method === 'POST') headers['content-type'] = 'application/json';
   const r = await fetch(`api/script${path}`, { ...init, headers });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(body.error ?? r.statusText), { status: r.status });
   return body;
 }
 
-function adopt(data: ScriptData, files?: { rev: string }[]) {
+function adopt(data: ScriptData, files?: { rev: string; stem: string }[]) {
   index = data.index;
   const a = assemble(data.nodes);
   cur = { text: a.text, marks: a.starts, placed: placeLinks(index.links, data.nodes, index.merged), merged: index.merged };
-  saved.nodes = new Map(data.nodes.map((n, i) => [n.id, { text: n.text, rev: files?.[i]?.rev ?? '' }]));
+  saved.nodes = new Map(data.nodes.map((n, i) => [n.id, { text: n.text, rev: files?.[i]?.rev ?? '', stem: files?.[i]?.stem ?? data.index.files?.[n.id] ?? n.id }]));
 }
 
 async function load() {
@@ -73,15 +74,18 @@ async function load() {
       saved = { nodes: new Map(), indexRev: '', indexJson: '', md: new Map() };
       await putAll(d);
     } else {
-      const nodes: { id: string; text: string }[] = r.nodes;
+      const nodes: { id: string; stem: string; text: string }[] = r.nodes;
       const idx0 = cleanIndex(r.index, nodes.map((n) => n.id));
       const files: (DocFile & { rev: string })[] = Array.isArray(r.docs) ? r.docs : [];
       const m = matchFiles(idx0, files);
       const idx = m.index;
       migrate = m.dirty;
       const byId = new Map(nodes.map((n) => [n.id, n]));
-      const ordered = idx.order.map((id) => byId.get(id)!);
-      adopt({ index: idx, nodes: ordered.map((n) => ({ id: n.id, text: n.text })) }, ordered.map((n) => ({ rev: (r.nodes as any[]).find((x) => x.id === n.id).rev })));
+      const ordered = idx.order.map((id) => byId.get(id)!) as (typeof nodes[number] & { rev: string })[];
+      adopt({ index: idx, nodes: ordered.map((n) => ({ id: n.id, text: n.text })) }, ordered.map((n) => ({ rev: n.rev, stem: n.stem })));
+      // files that are not named after their place and title yet (written before nodes had names, or moved by hand): renamed with the next save
+      const named = assignNodeFiles(idx, ordered).files;
+      if (ordered.some((n) => n.stem !== named?.[n.id])) migrate = true;
       saved.indexRev = r.indexRev;
       saved.indexJson = jsonOf(idx0); // what the file holds: the index without its `md`s differs, so the next save writes it
       mdText = new Map(Object.entries(m.texts));
@@ -108,9 +112,10 @@ export const current = (): Current => ({ text: cur.text, marks: cur.marks, place
 /** write everything at once: a version loaded, a file imported */
 async function putAll(d: ScriptData) {
   const docs = docFilesOf(d);
-  const r = await api('', { method: 'PUT', body: JSON.stringify({ index: d.index, nodes: d.nodes, docs }) });
+  const nodes = d.nodes.map((n) => ({ ...n, stem: d.index.files?.[n.id] ?? n.id }));
+  const r = await api('', { method: 'PUT', body: JSON.stringify({ index: d.index, nodes, docs }) });
   saved = {
-    nodes: new Map(d.nodes.map((n) => [n.id, { text: n.text, rev: r.nodes[n.id] ?? '' }])), indexRev: r.indexRev, indexJson: JSON.stringify(d.index, null, 1),
+    nodes: new Map(d.nodes.map((n) => [n.id, { text: n.text, rev: r.nodes[n.id] ?? '', stem: d.index.files?.[n.id] ?? n.id }])), indexRev: r.indexRev, indexJson: JSON.stringify(d.index, null, 1),
     md: new Map(docs.flatMap((f) => (f.id ? [[f.id, { dir: f.dir, stem: f.stem, text: f.text, rev: r.docs?.[`${f.dir}/${f.stem}`] ?? '' }] as const] : []))),
   };
 }
@@ -126,10 +131,18 @@ function docFilesOf(d: ScriptData): (DocFile & { id: string })[] {
 export function toData(): ScriptData {
   const spans = cur.marks.map((m, i) => ({ id: m.id, from: m.from, to: i + 1 < cur.marks.length ? cur.marks[i + 1].from : cur.text.length }));
   const nodes = spans.map((s) => ({ id: s.id, text: cur.text.slice(s.from, s.to) }));
-  const idx = assignFiles({ ...index, order: nodes.map((n) => n.id), merged: cur.merged, links: storeLinks(index.links, cur.placed, cur.text, spans) }, (id) => !!mdText.get(id));
+  const idx = assignNodeFiles(assignFiles({ ...index, order: nodes.map((n) => n.id), merged: cur.merged, links: storeLinks(index.links, cur.placed, cur.text, spans) }, (id) => !!mdText.get(id)), nodes);
   const docs: Record<string, string> = {};
   for (const x of [...idx.registry, ...(idx.pages ?? [])]) { const t = mdText.get(x.id); if (t) docs[x.id] = t; }
   return { index: idx, nodes, docs };
+}
+
+/** where the page's files are (its folder is named after its file: script/characters/john/ beside john.md): the file name is given now when it has none yet */
+export function spotOf(id: string): { dir: DocDir; stem: string } | null {
+  const idx = assignFiles(index, (x) => x === id || !!mdText.get(x));
+  if (idx !== index) { index = idx; set({ index }); dirty(); }
+  const x = [...index.registry, ...(index.pages ?? [])].find((y) => y.id === id);
+  return x?.file ? { dir: dirOf(x), stem: x.file } : null;
 }
 
 /** the markdown of a character, place or note */
@@ -148,7 +161,7 @@ export async function replace(d: ScriptData, keep: { registry?: boolean } = {}) 
   // the pages' texts: the ones kept, or the version's (an older version still holds them inside its index)
   const m = matchFiles(idx0, []);
   const texts = keep.registry ? new Map(mdText) : new Map(Object.entries({ ...m.texts, ...(d.docs ?? {}) }));
-  const idx = assignFiles(keep.registry ? idx0 : m.index, (id) => !!texts.get(id));
+  const idx = assignNodeFiles(assignFiles(keep.registry ? idx0 : m.index, (id) => !!texts.get(id)), d.nodes);
   const data: ScriptData = { index: idx, nodes: d.nodes, docs: Object.fromEntries(texts) };
   try { await putAll(data); } catch (e: any) { set({ save: 'error', error: String(e?.message ?? e) }); throw e; }
   const files = saved.nodes, mdSaved = saved.md; // what putAll learned about the files: adopt() would reset it
@@ -218,24 +231,33 @@ export async function flush(): Promise<void> {
     do {
       again = false;
       const d = toData();
-      for (const n of d.nodes) {
-        const sv = saved.nodes.get(n.id);
-        if (sv && sv.text === n.text) continue;
-        const r = await api(`/n/${n.id}`, { method: 'PUT', body: n.text, rev: sv?.rev });
-        saved.nodes.set(n.id, { text: n.text, rev: r.rev });
-      }
-      for (const id of [...saved.nodes.keys()]) {
+      for (const id of [...saved.nodes.keys()]) { // nodes that are gone
         if (d.nodes.some((n) => n.id === id)) continue;
-        await api(`/n/${id}`, { method: 'DELETE' });
+        await api(`/fountain/${encodeURIComponent(saved.nodes.get(id)!.stem)}`, { method: 'DELETE' });
         saved.nodes.delete(id);
+      }
+      // a node moved or got a new title: its file is renamed (all at once: a swap works), and the index that says whose file it is follows at once
+      const moves = d.nodes.flatMap((n) => { const sv = saved.nodes.get(n.id), to = d.index.files?.[n.id] ?? n.id; return sv && sv.stem !== to ? [{ id: n.id, from: sv.stem, to }] : []; });
+      if (moves.length) {
+        await api('/fountain-move', { method: 'POST', body: JSON.stringify({ moves: moves.map((m) => ({ from: m.from, to: m.to })) }) });
+        for (const m of moves) saved.nodes.get(m.id)!.stem = m.to;
       }
       await saveDocs(d);
       const json = jsonOf(d.index);
-      if (json !== saved.indexJson) {
+      const writeIndex = async () => {
         const r = await api('/index', { method: 'PUT', body: json, rev: saved.indexRev });
         saved.indexRev = r.rev;
         saved.indexJson = json;
+      };
+      if (moves.length && json !== saved.indexJson) await writeIndex();
+      for (const n of d.nodes) {
+        const sv = saved.nodes.get(n.id);
+        if (sv && sv.text === n.text) continue;
+        const stem = d.index.files?.[n.id] ?? n.id;
+        const r = await api(`/fountain/${encodeURIComponent(stem)}`, { method: 'PUT', body: n.text, rev: sv?.rev });
+        saved.nodes.set(n.id, { text: n.text, rev: r.rev, stem });
       }
+      if (json !== saved.indexJson) await writeIndex();
       index = d.index;
     } while (again);
     set({ save: 'saved', error: undefined });
@@ -256,7 +278,7 @@ export async function check() {
     const docs = (r.docs ?? {}) as Record<string, string>;
     const mine = new Set<string>();
     for (const [id, f] of saved.md) { const k = `${f.dir}/${f.stem}`; mine.add(k); if (docs[k] !== f.rev && !(f.rev === '' && k in docs)) differs = true; void id; }
-    for (const k of Object.keys(docs)) if (k.startsWith('pages/') && !mine.has(k)) differs = true; // a note added as a file
+    for (const k of Object.keys(docs)) if (k.startsWith('other/') && !mine.has(k)) differs = true; // a note added as a file
     if (differs !== ui.disk) set({ disk: differs });
   } catch { /* the server is gone: nothing to compare */ }
 }
@@ -264,7 +286,7 @@ export async function check() {
 /** the files differ and the person keeps the page's text: take the files' revisions as the base, so the next save overwrites them */
 export async function keepMine() {
   const r = await api('/revs');
-  for (const [id, rev] of Object.entries(r.nodes as Record<string, string>)) { const s = saved.nodes.get(id); if (s) s.rev = rev; else saved.nodes.set(id, { text: '\u0000', rev }); }
+  for (const [id, rev] of Object.entries(r.nodes as Record<string, string>)) { const s = saved.nodes.get(id); if (s) { s.rev = rev; s.stem = r.stems?.[id] ?? s.stem; } else saved.nodes.set(id, { text: '\u0000', rev, stem: r.stems?.[id] ?? id }); }
   for (const f of saved.md.values()) { const v = (r.docs ?? {})[`${f.dir}/${f.stem}`]; if (v) f.rev = v; }
   saved.indexRev = r.indexRev;
   saved.indexJson = '';

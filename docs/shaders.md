@@ -28,8 +28,8 @@ The editor recompiles a shader on save.
 ## Library contents
 
 - **Generators**: Nebula, Tunnel, Synth Grid, Spectrum Rings.
-- **Effects**: Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate,
-  VHS / CRT, VHS rewind, Vignette, Wave, Zoom blur.
+- **Effects**: Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Lens blur,
+  Material (PBR), Pixelate, Screen glare, VHS / CRT, VHS rewind, Vignette, Wave, Zoom blur.
 - **Transitions**: Blur dissolve, Burn, Flash, Glitch cut, Iris, Pixelate, Push, Wipe, Zoom through.
 
 The files in [shaders/](../shaders/) are examples. The templates used by the menus are `src/gen/*-template.frag`.
@@ -46,6 +46,7 @@ Header lines create inspector controls and injected uniforms. They are not decla
 // @travel                                        adds speed / drive / driveAmount params; uTravel runs on them
 // @mipmaps                                       mipmaps on the input pictures, for textureLod blurs
 // @tex   plate  dif1                wrap=clamp|repeat|mirror   → sampler2D t_plate, vec2 t_plate_size (media picker)
+// @tex   env    optional=yes       wrap=repeat                → no picture needed: t_env_size is then (0, 0)
 // @param speed  int    6  -24 24    group=Streaks hint="…"     → float u_speed   (keyframes + audio modulation work)
 // @param tint   color  #ffd9b0                                 → vec4 u_tint
 // @param on     bool   true                                    → float u_on (0/1)

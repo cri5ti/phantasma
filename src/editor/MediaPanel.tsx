@@ -26,7 +26,7 @@ const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // re
 const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
-type Kind = 'all' | 'video' | 'image';
+type Kind = 'all' | 'video' | 'image' | 'audio';
 type View = 'grid' | 'list' | 'detail';
 type SortKey = 'name' | 'folder' | 'kind' | 'size' | 'duration' | 'fps' | 'use' | 'used';
 
@@ -131,6 +131,8 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return () => { live = false; window.removeEventListener('focus', load); window.removeEventListener(TIMELINES_CHANGED, load); };
   }, [media]);
   useEffect(() => { if (mediaSel) setTlSel(null); }, [mediaSel]);
+  useEffect(() => { if (soundId && soundId !== mediaSel) stopSound(); }, [mediaSel]); // selecting anything else stops the sound
+  useEffect(() => stopSound, []);
 
   // uses per footage id / comp id, across every composition
   const uses = useMemo(() => {
@@ -169,7 +171,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
         case 'folder': return m.src.slice(0, m.src.lastIndexOf('/'));
         case 'kind': return m.kind;
         case 'size': return m.width * m.height;
-        case 'duration': return m.kind === 'video' ? m.duration : 0;
+        case 'duration': return m.kind === 'image' ? 0 : m.duration;
         case 'fps': return m.kind === 'video' ? m.fps : 0;
         case 'use': return m.kind === 'video' ? useBars.get(m.id)?.used ?? 0 : 2; // least used first (pictures last)
         case 'used': return uses.get(m.id) ?? 0;
@@ -422,13 +424,13 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
         <div className="mp-sec">
           <span>Footage <span className="dim">{foot.length}{foot.length !== onDisk.length ? ` / ${onDisk.length}` : ''}</span></span>
           <span className="mp-kinds">
-            {(['all', 'video', 'image'] as Kind[]).map((k) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => { setKind(k); lsSet('mv.media.kind', k); }}>{k}</button>)}
+            {(['all', 'video', 'image', 'audio'] as Kind[]).map((k) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => { setKind(k); lsSet('mv.media.kind', k); }}>{k}</button>)}
           </span>
           <button className={hideUsed ? 'on' : ''} onClick={() => { setHideUsed(!hideUsed); lsSet('mv.media.hideUsed', hideUsed ? '0' : '1'); }} title={`${hideUsed ? 'show' : 'hide'} footage already used in the project (${usedCount} used)`}>{hideUsed ? `unused only` : 'hide used'}</button>
           <button className={scan ? 'spinning' : ''} disabled={!!busy} onClick={() => scanFootage()} title="rescan the media folders (probe + thumbnails + proxies)"><L.RefreshCw /></button>
         </div>
         {!foot.length && hideUsed && onDisk.length ? <div className="hint pad">All {onDisk.length} clips are used — <button onClick={() => { setHideUsed(false); lsSet('mv.media.hideUsed', '0'); }}>show used</button></div> : null}
-        {!onDisk.length && !needle ? <div className="hint pad">No footage yet. Put files in <code>footage/</code> inside the project folder (or add folders with the folder button), then rescan.</div> : null}
+        {!onDisk.length && !needle ? <div className="hint pad">No footage yet. Put videos, pictures or sounds in <code>footage/</code> inside the project folder (or add folders with the folder button), then rescan.</div> : null}
         <div className={view === 'grid' ? 'mp-grid' : 'mp-rows'}>
           {view === 'detail' ? (
             <div className="mp-dhead">
@@ -447,7 +449,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
         {selItem ? <>
           <b>{selItem.id}</b>
           <span className="mp-path" title="path relative to the project folder — click to copy" onClick={() => navigator.clipboard?.writeText(selItem.src).catch(() => null)}>{selItem.src}</span>
-          <span className="dim">{selItem.kind} · {selItem.width}×{selItem.height}{selItem.kind === 'video' ? ` · ${selItem.duration.toFixed(2)}s · ${selItem.fps}fps` : ''} · used {uses.get(selItem.id) ?? 0}×{selItem.outside ? ' · outside the media folders (kept: it is used)' : ''}</span>
+          <span className="dim">{selItem.kind}{selItem.kind === 'audio' ? ` · ${selItem.duration.toFixed(2)}s` : ` · ${selItem.width}×${selItem.height}`}{selItem.kind === 'video' ? ` · ${selItem.duration.toFixed(2)}s · ${selItem.fps}fps` : ''} · used {uses.get(selItem.id) ?? 0}×{selItem.outside ? ' · outside the media folders (kept: it is used)' : ''}</span>
         </>
           : selComp ? <><b><L.SquareStack /> {selComp.name}</b><span className="dim">{fmtTime(selComp.duration)} · {selComp.tracks.length} tracks · {selComp.layers.length} clips · used {compUses(project, selComp.id).length}×</span></>
             : <span className="dim">drag onto a track · between tracks = new track · Alt+drop on a clip = replace its source · files from outside: drop on the timeline, or Ctrl+V = clip at the playhead</span>}
@@ -540,12 +542,14 @@ const PreviewPane: React.FC<{ width: number; m?: MediaItem; comp?: Comp; count: 
         <div className="mp-pv-media">
           {m.kind === 'video'
             ? <video key={m.id} src={enc(m.proxy ?? m.src)} poster={m.thumb ? enc(m.thumb) : undefined} controls muted loop playsInline />
-            : <img key={m.id} src={enc(m.src)} />}
+            : m.kind === 'audio'
+              ? <div className="mp-pv-sound">{m.thumb ? <img key={m.id} src={enc(m.thumb)} /> : null}<PlayBtn m={m} big /></div>
+              : <img key={m.id} src={enc(m.src)} />}
         </div>
         <div className="mp-pv-meta">
           <b>{m.id}</b>
           <span className="dim">{m.src}</span>
-          <span>{m.width}×{m.height}{m.kind === 'video' ? ` · ${m.duration.toFixed(2)}s · ${m.fps}fps` : ' · image'}</span>
+          <span>{m.kind === 'audio' ? `sound · ${m.duration.toFixed(2)}s` : <>{m.width}×{m.height}{m.kind === 'video' ? ` · ${m.duration.toFixed(2)}s · ${m.fps}fps` : ' · image'}</>}</span>
           {count > 1 ? <span className="dim">{count} selected</span> : null}
         </div>
       </>
@@ -554,6 +558,45 @@ const PreviewPane: React.FC<{ width: number; m?: MediaItem; comp?: Comp; count: 
     ) : <div className="mp-pv-empty dim">select an item to preview it</div>}
   </div>
 );
+
+// ---- playing a sound: one at a time, from the play button on its icon; selecting anything else stops it ----
+
+let sound: HTMLAudioElement | null = null;
+let soundId: string | null = null;
+let soundOn = false;
+const soundListeners = new Set<() => void>();
+const soundEmit = () => soundListeners.forEach((l) => l());
+const subscribeSound = (l: () => void) => { soundListeners.add(l); return () => void soundListeners.delete(l); };
+const getSoundOn = () => (soundOn ? soundId : null);
+function stopSound() {
+  if (!sound && !soundId) return;
+  sound?.pause();
+  sound = null; soundId = null; soundOn = false;
+  soundEmit();
+}
+function toggleSound(m: MediaItem) {
+  if (sound && soundId === m.id) { if (sound.paused) void sound.play().catch(stopSound); else sound.pause(); return; }
+  stopSound();
+  const a = new Audio(enc(m.src));
+  sound = a; soundId = m.id;
+  a.onplay = () => { soundOn = true; soundEmit(); };
+  a.onpause = () => { soundOn = false; soundEmit(); };
+  a.onended = () => { a.currentTime = 0; soundOn = false; soundEmit(); };
+  a.onerror = stopSound;
+  void a.play().catch(stopSound);
+}
+
+/** play / pause on a sound's icon (a play icon that turns into pause while it sounds) */
+const PlayBtn: React.FC<{ m: MediaItem; big?: boolean; onSelect?: () => void }> = ({ m, big, onSelect }) => {
+  const on = useSyncExternalStore(subscribeSound, getSoundOn) === m.id;
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <button className={`mp-play ${big ? 'big' : ''} ${on ? 'on' : ''}`} draggable={false} title={on ? 'pause' : 'play'} onMouseDown={stop} onDoubleClick={stop} onMouseMove={stop}
+      onClick={(e) => { e.stopPropagation(); onSelect?.(); toggleSound(m); }}>
+      {on ? <L.Pause /> : <L.Play />}
+    </button>
+  );
+};
 
 // ---- hover preview: a big popup next to the hovered footage; moving across the thumb scrubs, holding still plays ----
 
@@ -567,7 +610,7 @@ const getPeek = () => peek;
 
 let peekOn = true; // off while the preview panel is showing
 function hoverMove(e: React.MouseEvent<HTMLElement>, m: MediaItem) {
-  if (!peekOn) return;
+  if (!peekOn || m.kind === 'audio') return; // a sound has nothing to scrub: the preview panel plays it
   const el = e.currentTarget;
   const rect = el.getBoundingClientRect();
   const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
@@ -630,7 +673,7 @@ export const MediaPeek: React.FC = () => {
   );
 };
 
-const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boolean; uses: number; bar?: { bg: string; tip: string }; onCtx: (e: React.MouseEvent, s: Src) => void; onPick: (s: Src, e: React.MouseEvent) => void; onDragIds: (id: string) => void }> = ({ m, view, sel, linked, uses, bar, onCtx, onPick, onDragIds }) => {
+const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boolean; uses: number; bar?: { bg: string; tip: string }; onCtx: (e: React.MouseEvent, s: Src) => void; onPick: (s: Src, e?: React.MouseEvent) => void; onDragIds: (id: string) => void }> = ({ m, view, sel, linked, uses, bar, onCtx, onPick, onDragIds }) => {
   const src: Src = { kind: 'media', id: m.id };
   const common = {
     'data-src': m.id,
@@ -647,7 +690,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
   };
   // which parts of the file the project shows: blue once, hotter the more often; dark = never (core/footageUse.ts)
   const useBar = m.kind === 'video' ? <span className="mp-use" title={bar?.tip ?? 'footage use: working it out…'}><i style={bar ? { background: bar.bg } : undefined} /></span> : <span className="dim mp-c">—</span>;
-  const thumb = m.thumb ? <img src={enc(m.thumb)} draggable={false} /> : <div className="noimg" />;
+  const thumb = <>{m.thumb ? <img src={enc(m.thumb)} draggable={false} /> : <div className="noimg" />}{m.kind === 'audio' ? <PlayBtn m={m} onSelect={() => onPick(src)} /> : null}</>;
   if (view === 'detail') {
     const dir = m.src.includes('/') ? m.src.slice(0, m.src.lastIndexOf('/')) : '';
     return (
@@ -656,8 +699,8 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
         <span className="mp-name" title={m.src}>{m.id}{m.outside ? <> <L.TriangleAlert /></> : null}</span>
         <span className="dim mp-c" title={dir}>{dir || '—'}</span>
         <span className="dim mp-c">{m.kind}</span>
-        <span className="dim mp-c">{m.width}×{m.height}</span>
-        <span className="dim mp-c">{m.kind === 'video' ? `${m.duration.toFixed(2)}s` : '—'}</span>
+        <span className="dim mp-c">{m.kind === 'audio' ? '—' : `${m.width}×${m.height}`}</span>
+        <span className="dim mp-c">{m.kind === 'image' ? '—' : `${m.duration.toFixed(2)}s`}</span>
         <span className="dim mp-c">{m.kind === 'video' ? m.fps : '—'}</span>
         {useBar}
         <span className="dim mp-c">{uses ? `${uses}×` : '—'}</span>
@@ -670,7 +713,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
         <span className="mp-mini">{thumb}{m.kind === 'video' ? <i className="mp-scrubline" /> : null}</span>
         <span className="mp-name">{m.id}</span>
         {m.kind === 'video' ? useBar : null}
-        <span className="dim">{m.kind === 'video' ? `${m.duration.toFixed(1)}s` : 'img'}</span>
+        <span className="dim">{m.kind === 'image' ? 'img' : `${m.duration.toFixed(1)}s`}</span>
           {m.outside ? <span className="mp-out" title="outside the media folders — kept because the project uses it"><L.TriangleAlert /></span> : null}
         {uses ? <b className="used">{uses}</b> : null}
       </div>
@@ -680,7 +723,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     <div {...common} className={`thumb mp-thumb ${sel ? 'sel' : ''} ${linked ? 'linked' : ''}`}>
       {thumb}
       {m.kind === 'video' ? <i className="mp-scrubline" /> : null}
-      <span>{m.outside ? <><L.TriangleAlert /> </> : null}{m.kind === 'video' ? `${m.duration.toFixed(1)}s` : 'image'}</span>
+      <span>{m.outside ? <><L.TriangleAlert /> </> : null}{m.kind === 'image' ? 'image' : `${m.duration.toFixed(1)}s`}</span>
       {uses ? <b className="used">{uses}</b> : null}
     </div>
   );

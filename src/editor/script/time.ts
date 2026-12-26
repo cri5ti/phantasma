@@ -3,18 +3,12 @@
 // only until a storyboard exists: it shows what `core/storyboard.ts` estimates (the first timing a storyboard would be
 // seeded with), and once the storyboard comp exists, the comp's own times (`layoutFromComp`). Click a time to type another
 // (`onPick`; the stage makes the storyboard if there is none). An action paragraph nobody timed shows "-", dimmed.
+// The column shows durations only (where something starts follows from what is before it).
 // Spec: .ideas/storyboards1-spec.md §4.1 (SB0)
 import { RangeSet, RangeSetBuilder, StateEffect, StateField, type Extension } from '@codemirror/state';
 import { EditorView, gutter, GutterMarker } from '@codemirror/view';
 import { shortClock as clock, extract, marks, seed, type Layout, type Mark, type Pace } from '../../core/storyboard';
 import type { ScriptNode } from '../../core/script';
-
-/** where it starts, always as mm:ss (h:mm:ss from an hour) */
-const stamp = (t: number) => {
-  const x = Math.max(0, Math.round(t)), h = Math.floor(x / 3600), m = Math.floor((x % 3600) / 60), s = x % 60;
-  const p = (n: number) => String(n).padStart(2, '0');
-  return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
-};
 
 class TimeMarker extends GutterMarker {
   constructor(readonly m: Mark) { super(); }
@@ -24,14 +18,12 @@ class TimeMarker extends GutterMarker {
     const e = document.createElement('div');
     e.className = `sc-tm sc-tm-${kind}${this.m.set ? '' : ' sc-tm-unset'}`;
     const b = document.createElement('b');
-    const two = kind === 'scene' || kind === 'chapter';
-    // a scene or chapter shows two lines: "@ 6 s" where it starts, and below it how long it lasts
-    b.textContent = this.m.set ? (two ? `@ ${stamp(t)}` : clock(t)) : '-';
+    // how long it lasts: a chapter, a scene, a line of dialogue, an action paragraph (the start is not shown: it follows from what is before)
+    b.textContent = this.m.set ? clock(dur) : '-';
     e.append(b);
-    if (two) { const i = document.createElement('i'); i.textContent = clock(dur); e.append(i); }
-    e.title = two ? `${kind === 'chapter' ? label || 'chapter' : label || 'scene'}: starts at ${clock(t)} (calculated), lasts ${clock(dur)}: click the second line to change how long`
-      : !this.m.set ? 'an action paragraph has no time until you give it one: click to type a time, and it becomes a block in the storyboard\'s Action column'
-      : `${kind === 'action' ? 'action' : kind === 'label' ? 'label' : label || kind}: ${clock(t)} – ${clock(t + dur)} (${dur.toFixed(1)} s) · click to type a time`;
+    const name = kind === 'chapter' ? label || 'chapter' : kind === 'scene' ? label || 'scene' : kind === 'action' ? 'action' : kind === 'label' ? 'label' : label || kind;
+    e.title = !this.m.set ? 'an action paragraph has no time until you give it one: click to type how long it lasts, and it becomes a block in the storyboard\'s Action column'
+      : `${name}: lasts ${clock(dur)} (starts at ${clock(t)}${kind === 'scene' || kind === 'chapter' ? ', calculated' : ''}) · click to type how long`;
     return e;
   }
 }
@@ -60,8 +52,8 @@ const field = StateField.define<RangeSet<TimeMarker>>({
   },
 });
 
-/** the time column; `onPick` hears a click on a time (the mark, and the box of the time to put an input over). On a scene or
- *  chapter only the duration (the second line) can be clicked: where it starts is calculated. */
+/** the time column: how long each chapter, scene, line and paragraph lasts. `onPick` hears a click on one (the mark, and the box
+ *  to put an input over). */
 export const timeColumn = (onPick: (m: Mark, box: DOMRect) => void): Extension => [field, gutter({
   class: 'sc-timecol',
   markers: (v) => v.state.field(field),
@@ -73,8 +65,7 @@ export const timeColumn = (onPick: (m: Mark, box: DOMRect) => void): Extension =
       view.state.field(field).between(line.from, line.from, (_a, _b, v) => { hit = v.m; return false; });
       if (!hit) return false;
       const tg = ev.target as HTMLElement | null;
-      const two = (hit as Mark).kind === 'scene' || (hit as Mark).kind === 'chapter';
-      const el = (two ? tg?.closest('i') : tg?.closest('.sc-tm b, .sc-tm')) as HTMLElement | null;
+      const el = tg?.closest('.sc-tm b, .sc-tm') as HTMLElement | null;
       if (!el) return false;
       onPick(hit, el.getBoundingClientRect());
       ev.preventDefault();

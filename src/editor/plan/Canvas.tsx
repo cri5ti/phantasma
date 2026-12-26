@@ -175,6 +175,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const prevEdit = useRef<string | null>(null);
   const [showMedia, setShowMedia] = useState(false);
   const [menu, setMenu] = useState<null | 'clean'>(null);
+  const [viewMenu, setViewMenu] = useState<{ x: number; y: number } | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; bg: boolean; at: { x: number; y: number }; frame?: string; img?: { id: string; src: string; el?: HTMLVideoElement } } | null>(null);
   const [ask, setAsk] = useState(false);
   /** the little question after pasting cards: as a copy, a reference or a link */
@@ -2001,7 +2002,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       };
       picture.push(
         ...(isLooseFile(src) ? [
-          { label: 'Add to footage', icon: <L.FilePlus2 />, title: 'moves the file itself into footage/generated/ (no copy is left in ideas/); every card showing it follows. Cannot be undone', run: () => movePicturesToFootage([src]) },
+          { label: 'Add to footage', icon: <L.FilePlus2 />, title: 'moves the file itself into footage/generated/ (no copy is left in its board folder); every card showing it follows. Cannot be undone', run: () => movePicturesToFootage([src]) },
           { sep: true } as MenuItem,
         ] : []),
         ...(!isVideoSrc(src) ? [
@@ -2027,7 +2028,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           { label: 'Move left', icon: <L.ArrowLeft />, disabled: i <= 0, run: () => move(i - 1) },
           { label: 'Move right', icon: <L.ArrowRight />, disabled: i < 0 || i >= list.length - 1, run: () => move(i + 1) },
         ] : []),
-        { label: 'Delete image', icon: <L.Trash2 />, danger: true, title: 'takes it off the card (the file stays in ideas/)', run: () => setImages(id, (l) => l.filter((q) => q !== src)) },
+        { label: 'Delete image', icon: <L.Trash2 />, danger: true, title: 'takes it off the card (the file stays in its board folder)', run: () => setImages(id, (l) => l.filter((q) => q !== src)) },
         { sep: true },
       );
     }
@@ -2093,6 +2094,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         out.push({ label: 'Rename the section…', icon: <L.Pencil />, hint: 'F2', disabled: !sec, run: () => setEditing(one.id) });
         out.push({ label: 'Show on the plan timeline', icon: <L.LocateFixed />, disabled: !sec, run: () => pl.set({ timeline: true, tlFocus: { id: one.ref!.id, n: Date.now() } }) });
       } else out.push({ label: 'Label…', icon: <L.Pencil />, hint: 'F2', run: () => setEditing(one.id) });
+      out.push({ label: 'Show in outline', icon: <L.ListTree />, on: !!one.outline, title: 'give the frame a row in the outline (side panel) — click it there to jump to the frame', run: () => editItem(one.id, (f) => { if (f.outline) delete f.outline; else f.outline = true; }) });
       out.push({ label: 'New card here', icon: <L.Plus />, run: () => add({ kind: 'note', text: '' }, true, ctx.at, one.id) });
       out.push({ label: 'Select what is in it', icon: <L.BoxSelect />, disabled: !mine.length, run: () => setSelIds(mine) });
       const auto = across(flows.layout.get(flows.in.get(one.id) ?? ROOT) ?? 'h');
@@ -2212,7 +2214,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const lay = layTarget();
   const layBar = (
     <span className="lay-seg" title={`how the ${lay.what.toLowerCase()} "${lay.name}" lays out what is in it`}>
-      <span className="dim">{lay.what}</span>
+      <span className="dim">Layout</span>
       {lay.opts.map((o) => (
         <button key={o.key} className={`icon ${o.on ? 'on' : ''}`} title={`${o.label}: ${o.hint} (Ctrl / ⌘ + ${o.key})`}
           onClick={() => { if (!o.on) o.run(); ref.current?.focus({ preventScroll: true }); }}>{o.icon}</button>
@@ -2222,20 +2224,20 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const bar = (
     <div className="board-bar">
       {owner ? <button onClick={() => pl.open(owner.board)} title="back to the board this page is on"><L.CornerUpLeft /> {boardList.find((q) => q.id === owner.board)?.name ?? 'back'}</button> : null}
-      <button onClick={() => add({ kind: 'note', text: '' }, true)} title="a new card (or double-click the canvas where you want it)"><L.Plus /> Card</button>
-      <button onClick={() => files.current?.click()} title="add images — or just paste or drop them on the canvas"><L.ImagePlus /> Images</button>
-      <button className={`icon ${framing ? 'on' : ''}`} onClick={() => { setFraming(!framing); ref.current?.focus({ preventScroll: true }); }} title="draw a frame: drag a rectangle on the canvas (Ctrl+F: around the selection, or a new one under the pointer)"><L.Frame /></button>
+      <span className="tb-seg">
+        <button className="icon" onClick={() => add({ kind: 'note', text: '' }, true)} title="a new card (or double-click the canvas where you want it)"><L.Plus /></button>
+        <button className="icon" onClick={() => files.current?.click()} title="add images — or just paste or drop them on the canvas"><L.ImagePlus /></button>
+        <button className={`icon ${framing ? 'on' : ''}`} onClick={() => { setFraming(!framing); ref.current?.focus({ preventScroll: true }); }} title="draw a frame: drag a rectangle on the canvas (Ctrl+F: around the selection, or a new one under the pointer)"><L.Frame /></button>
+        <button className={gen ? 'on' : ''} onClick={() => setGen(!gen)} title="generate text, pictures or video — from a prompt and the selected cards"><L.Sparkles /> Generate…</button>
+        <button onClick={() => setShowMedia(!showMedia)} className={showMedia ? 'on' : ''}>Footage…</button>
+      </span>
       {layBar}
       <input ref={files} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) void pasteImages(fs, centre()); }} />
-      <button className={gen ? 'on' : ''} onClick={() => setGen(!gen)} title="generate text, pictures or video — from a prompt and the selected cards"><L.Sparkles /> Generate…</button>
       {embedded ? <button onClick={lyricCards} disabled={!lyrics.trim()} title="one card per line of the lyric sheet"><L.Plus /> Lyric lines</button> : null}
-      <button onClick={() => setShowMedia(!showMedia)} className={showMedia ? 'on' : ''}>Footage…</button>
       <input placeholder="filter…" value={fText} onChange={(e) => pl.set({ text: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: 90 }} />
       <span className="grow" />
       {note ? <span className="dim board-note">{note}</span> : null}
-      <label className="chk" title="snap cards to the 20px grid while dragging (hold Alt for free placement)"><input type="checkbox" checked={snapOn} onChange={toggleSnap} /> snap</label>
-      <span className="zoom dim" title="ctrl+wheel to zoom, wheel / middle-drag / space+drag to pan">{Math.round(view.z * 100)}%</span>
-      <button onClick={() => fit(selected.length ? selected : undefined)} title={selected.length ? 'zoom to the selection' : 'fit all cards in view'}><L.Maximize2 /></button>
+      <button className={`icon ${viewMenu ? 'on' : ''}`} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setViewMenu(viewMenu ? null : { x: r.left, y: r.bottom + 2 }); }} title={`view: zoom (${Math.round(view.z * 100)}%), fit, snap to the grid`}><L.Eye /> <L.ChevronDown /></button>
       {embedded ? <button onClick={() => { pl.open(MAIN); store.set({ mode: 'plan' }); }} title="open this board in the Plan stage — more room, more boards, the blocking timeline"><L.PanelsTopLeft /> Plan</button> : null}
       <div className="menu-wrap">
         <button className={menu === 'clean' ? 'on' : ''} onClick={() => setMenu(menu === 'clean' ? null : 'clean')} title={picked.length ? 'tidy / clean up the selected cards' : 'tidy and clean up the board'}><L.LayoutGrid /> Tidy{picked.length ? ` (${picked.length})` : ''} <L.ChevronDown /></button>
@@ -2338,6 +2340,15 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         </div>
       ) : null}
       {ctx ? <ContextMenu x={ctx.x} y={ctx.y} items={menuItems()} close={() => setCtx(null)} /> : null}
+      {viewMenu ? <ContextMenu x={viewMenu.x} y={viewMenu.y} close={() => setViewMenu(null)} items={[
+        { slider: 'Zoom %', icon: <L.ZoomIn />, value: Math.round(view.z * 100), min: 10, max: 400, step: 5, onChange: (v) => zoomWith(() => v / 100), onReset: () => zoomWith(() => 1) },
+        { label: 'Fit all in view', icon: <L.Maximize2 />, run: () => fit() },
+        { label: 'Zoom to selection', icon: <L.ScanSearch />, disabled: !selected.length, run: () => fit(selected) },
+        { sep: true },
+        { label: 'Snap to grid', icon: <L.Magnet />, on: snapOn, title: 'snap cards to the 20px grid while dragging (hold Alt for free placement)', run: toggleSnap },
+        { sep: true },
+        { label: 'ctrl+wheel to zoom, wheel / middle-drag / space+drag to pan', icon: <L.Info />, disabled: true },
+      ]} /> : null}
       {zoomImg ? <Lightbox src={zoomImg} onClose={() => setZoomImg(null)} onGrab={(p) => {
         const c = board.find((x) => cardImages(x).includes(zoomImg));
         if (c) { setImages(c.id, (l) => { const n = l.slice(); n.splice(Math.max(0, n.indexOf(zoomImg)) + 1, 0, p); return n; }); flash('Frame added after the clip - Ctrl+Z to undo'); }

@@ -37,7 +37,7 @@ A card holds text and, optionally, pictures. Cards have no type. Meaning comes f
   - Names that match no card are listed in red. Clicking one offers an existing `@name` to replace it, or a new name
     under **Rename**, applied to every occurrence on that card.
   - Names are shown with a thumbnail of the card they refer to.
-- Pictures are added by pasting or dropping onto the canvas or into a card's text. They are stored in `ideas/`. A card with
+- Pictures are added by pasting or dropping onto the canvas or into a card's text. They are stored in the board's own folder (`boards/<board>/`; a picture that cards on several boards show is in `boards/_shared/`). A card with
   only pictures displays as the picture. With one card selected, pasted or dropped pictures are added to that card.
 - Copy a block in the DAW with **Ctrl+C** or **Cmd+C**, then paste on the Plan board or into a card. Plan saves a
   playable WAV of the trimmed block with its gain and fades. The card shows the waveform and duration. Name it
@@ -114,8 +114,12 @@ Boards and frames place what is in them by themselves, so cards never need to be
 
 ## Boards and pages
 
-- The side panel is a tree of boards, frames and pages, in layout order. Rows are reordered by dragging (a frame moves in
-  its board's or frame's layout). Dropping cards on a row moves them there (**Alt** copies). Double-click renames.
+- The side panel is a tree of boards and pages, in layout order. A frame has a row only if you right-click it →
+  **Show in outline** (off by default; the row's menu has **Hide from outline**); what is in a hidden frame shows under the
+  row above. Rows are reordered by dragging (a frame moves in its board's or frame's layout). Drag a board or page onto the
+  middle of another board to **nest** it there (it becomes a page, opened by a new card), or onto the top / bottom edge of
+  a row to put it next to that row; dropping a page at the top level takes it out of its card. Dropping cards on a row
+  moves them there (**Alt** copies). Double-click renames.
 - A board or page with the globe icon has **global references**: its `@names` are visible from other boards. The setting is
   off by default.
 - Below the tree is the tag filter, with an all/any switch.

@@ -25,6 +25,7 @@ are in [design/](../design/).
 - [Script](script.md): a story or screenplay in Fountain, scenes with their own ids, characters and places, versions, a notes board
 - [DAW](daw.md): stems, blocks, mixing, effects, mix to video
 - [Wave](wave.md): one block or the song edited down to the sample, volume curve, bake
+- [3D](3d.md): a Blender scene seen through its cameras, with a timeline to scrub through it
 - [Media](media.md): library, tile splitting
 - [Edit](edit.md): player, timeline, tracks, clips, inspector, tempo map, masks, analyzers
   - [Animation](animation.md): keyframes, dopesheet, graph, easings, audio modulation
@@ -32,6 +33,7 @@ are in [design/](../design/).
   - [Effects](effects.md): colour, match shot, edge blur, sharpen, motion blur, handheld camera, motion track, shader effects
   - [Green screen](green-screen.md)
   - [Generators](generators.md): visualizers, particles, text, lyrics, trails, fills
+  - [HTML animations](html.md): web pages as clips, with a player, exact framing and pixel density
   - [Morphing](morphing.md): point meshes, layers, mattes, flow
   - [Time remapping](time-remap.md): speed, holds, reverse, optical flow
   - [Compositions](compositions.md): nesting, FCPXML import / export

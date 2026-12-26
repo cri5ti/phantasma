@@ -3,11 +3,16 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useBridge } from './mcpBridge';
+import { analyseFile, attachSong } from './importer';
+import { StoragePage } from './SettingsStorage';
+import { useStore } from './store';
 import { useDismiss } from './useDismiss';
 
 interface Section { id: string; group: string; label: string; icon: React.ReactNode; body: React.FC }
 
 const SECTIONS: Section[] = [
+  { id: 'project-audio', group: 'Project', label: 'Main audio', icon: <L.Music />, body: () => <MainAudio /> },
+  { id: 'project-storage', group: 'Project', label: 'Storage', icon: <L.HardDrive />, body: () => <StoragePage /> },
   { id: 'mcp-plan', group: 'AI agents', label: 'Planner (MCP)', icon: <L.Cable />, body: () => <McpPlanner /> },
 ];
 
@@ -159,6 +164,37 @@ const McpPlanner: React.FC = () => {
           </details>
         ))}
       </div>
+    </div>
+  );
+};
+
+/** the project's song: one of the audio files in the project's root folder (sounds in other folders are never the song) */
+const MainAudio: React.FC = () => {
+  const cur = useStore((s) => s.project.audio);
+  const [files, setFiles] = useState<string[] | null>(null);
+  const [state, setState] = useState<{ busy?: string; err?: string }>({});
+  useEffect(() => { fetch('api/info').then((r) => r.json()).then((j) => setFiles(j.audio ?? [])).catch(() => setFiles([])); }, []);
+  const pick = async (f: string) => {
+    if (f === cur) return;
+    setState({ busy: 'analysing…' });
+    try {
+      await analyseFile(f, (pct, detail) => setState({ busy: `${detail}${pct !== null ? ` ${pct}%` : ''}` }));
+      await attachSong(f, { label: 'Change the main audio' });
+      setState({});
+    } catch (e: any) { setState({ err: String(e?.message ?? e) }); }
+  };
+  return (
+    <div>
+      <p className="dim">The song of the video: its length, beats and sections. It is picked from the audio files in the project folder itself (not from sub-folders: those are sounds for the timeline, in the Media).</p>
+      {files === null ? <span className="dim">…</span> : !files.length ? <span className="dim">No audio file in the project folder yet.</span> : (
+        <select value={files.includes(cur) ? cur : ''} disabled={!!state.busy} onChange={(e) => void pick(e.target.value)}>
+          {files.includes(cur) ? null : <option value="" disabled>{cur ? `${cur} (not in the folder)` : 'none'}</option>}
+          {files.map((f) => <option key={f} value={f}>{f}</option>)}
+        </select>
+      )}
+      {files && files.length > 1 ? <p className="dim">{files.length} audio files here. Changing the song re-analyses it and takes its length and tempo (clips stay where they are).</p> : null}
+      {state.busy ? <p>{state.busy}</p> : null}
+      {state.err ? <p className="warn">{state.err}</p> : null}
     </div>
   );
 };

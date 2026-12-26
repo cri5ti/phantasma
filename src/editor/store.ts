@@ -3,9 +3,11 @@ import type { KeyView } from '../comp/chromaKey';
 import { produce, type Draft } from 'immer';
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
+import { rewriteAssetsIn } from '../core/assets';
 import { Tempo } from '../core/tempo';
 import { alignProject, frameCount } from '../core/frames';
-import { auditionOf, containerOf } from '../core/timeline';
+import { auditionOf, containerOf, syncAutoDuration } from '../core/timeline';
+import { syncMaster } from '../core/storyboardScenes';
 import type { BoardItem, MediaItem, Project } from '../core/types';
 import type { ActionEntry } from '../core/history';
 import type { Src } from './tracks';
@@ -17,7 +19,7 @@ import { syncMainSheet, syncSheetFromTimed } from '../core/lyricSync';
  * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
  * project before and after the edit and returns the project to keep. Pure functions (src/core).
  */
-const RULES: ((before: Project, after: Project) => Project)[] = [(before, after) => alignProject(after, before), syncMainSheet, syncDawLyrics, syncSheetFromTimed];
+const RULES: ((before: Project, after: Project) => Project)[] = [(before, after) => alignProject(after, before), syncMainSheet, syncDawLyrics, syncSheetFromTimed, syncAutoDuration, syncMaster];
 
 export interface Selection {
   layerId?: string;
@@ -44,7 +46,7 @@ export interface KeyRef {
 }
 
 /** the stages, in top-bar order */
-export const MODES = ['plan', 'lyrics', 'script', 'daw', 'wave', 'media', 'edit', 'render'] as const;
+export const MODES = ['plan', 'lyrics', 'script', 'storyboard', 'daw', 'wave', '3d', 'media', 'edit', 'render'] as const;
 export type Mode = (typeof MODES)[number];
 
 export interface UIState {
@@ -138,6 +140,8 @@ export interface UIState {
   trackEdit: { layer: string; fx: string; mode: 'draw' | 'fix' } | null;
   /** show the motion track's outline on the player while no track editing is open (remembered between sessions) */
   trackShow: boolean;
+  /** Screen pin on the player (editor/ScreenOverlay.tsx): dragging the screen's four corners */
+  screenEdit: { layer: string; fx: string } | null;
   /** the "add effect" dropdown: where it hangs and the clips it adds to */
   fxMenu: { anchor: { left: number; right: number; top: number; bottom: number }; ids: string[]; opener?: Element } | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
@@ -211,6 +215,7 @@ class Store {
       maskDraw: null,
       keyView: null,
       trackEdit: null,
+      screenEdit: null,
       trackShow: (() => { try { return localStorage.getItem('mv.track.show') !== '0'; } catch { return true; } })(),
       fxMenu: null,
       meshRadius: 120,
@@ -390,6 +395,18 @@ class Store {
     this.jump(this.ptr + 1);
   }
 
+  /** pictures of the Plan moved on disk (a board's pictures are filed in its folder, a renamed board's folder follows: server/boardFiles.ts): the
+   *  paths in the cards — and in the undo steps, so undoing does not bring back a path that has no file — follow, quietly: not an edit */
+  follow(remap: [string, string][]) {
+    const m = new Map(remap);
+    const to = (p: string) => m.get(p);
+    const memo = new WeakMap<object, unknown>();
+    const fix = (p: Project): Project => { if (!p.plan) return p; const plan = rewriteAssetsIn(p.plan, to, memo); return plan === p.plan ? p : { ...p, plan }; };
+    this.steps = this.steps.map((s) => { const state = fix(s.state); return state === s.state ? s : { ...s, state }; });
+    this.state = { ...this.state, project: this.steps[this.ptr]?.state ?? fix(this.state.project) };
+    this.set({});
+  }
+
   scheduleSave() {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.save(), 700);
@@ -401,6 +418,8 @@ class Store {
     try {
       const r = await fetch('api/project', { method: 'PUT', body: JSON.stringify(this.state.project, null, 1) });
       if (!r.ok) throw new Error(await r.text());
+      const done = await r.json().catch(() => null);
+      if (Array.isArray(done?.remap) && done.remap.length) this.follow(done.remap);
       if (this.state.saveState === 'saving') this.set({ saveState: 'saved' });
     } catch (e) {
       console.error(e);

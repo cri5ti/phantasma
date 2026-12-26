@@ -11,17 +11,19 @@ import { applyShader, isShaderId, shaderFile, shaderInfo, shaderLast } from '../
 import { drawKeyed, KEY_PARAMS, keySpec, type KeyView } from '../chromaKey';
 import { GRADE_PARAMS, gradeSpec, tintMatrix, type GradeSpec } from '../common';
 import { scratch } from '../draw';
+import { applyBands, BANDS_PARAMS, bandsSpec } from './bands';
 import { CADENCE_PARAMS } from './cadence';
 import { applyEdgeBlur, EDGE_PARAMS, edgePad, type Sides } from './edgeBlur';
 import { applyGrade } from './grade';
 import { MOTION_PARAMS } from './motion';
 import { applySharpen, SHARPEN_PARAMS, sharpenSpec } from './sharpen';
+import { SCREEN_PARAMS } from './screen';
 import { TRACK_PARAMS } from './track';
 
 export { NO_SIDES, type Sides } from './edgeBlur';
 
-/** track: moves the clip (its transform), no pixels of its own to run · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
-export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'motion' | 'sharpen' | 'cadence';
+/** track: moves the clip (its transform), no pixels of its own to run · screen: places the finished clip on a tracked screen (the renderer's placement matrix) · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
+export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'screen' | 'motion' | 'sharpen' | 'cadence' | 'bands';
 
 export interface EffectDef {
   type: string;
@@ -39,9 +41,11 @@ export const EFFECTS: EffectDef[] = [
   { type: 'channels', name: 'Channels', kind: 'color', params: grade('Color · Channels'), hint: 'gain, lift and gamma per channel' },
   { type: 'key', name: 'Green screen', kind: 'key', params: KEY_PARAMS, hint: 'key out a screen colour' },
   { type: 'track', name: 'Motion track', kind: 'track', params: TRACK_PARAMS, hint: 'follow a shape tracked on another clip: position, scale, rotation' },
+  { type: 'screen', name: 'Screen pin', kind: 'screen', params: SCREEN_PARAMS, hint: 'pin the clip onto a screen followed through other footage, perspective and all' },
   { type: 'motionblur', name: 'Motion blur', kind: 'motion', params: MOTION_PARAMS, hint: 'a camera shutter: blurs what the clip\'s keyframes, track and the project camera move' },
   { type: 'cadence', name: 'Frame cadence', kind: 'cadence', params: CADENCE_PARAMS, hint: 'hold frames at a lower rate and blend source motion across a virtual shutter' },
   { type: 'sharpen', name: 'Sharpen', kind: 'sharpen', params: SHARPEN_PARAMS, hint: 'unsharp mask at the size the clip is shown at (enlarges it first), in its place in the stack: for footage enlarged to a bigger canvas' },
+  { type: 'bands', name: 'Cinematic bands', kind: 'bands', params: BANDS_PARAMS, hint: 'letterbox bars: crop the picture to a wide ratio such as 2.39:1 (or a narrow one, with bars at the sides)' },
   { type: 'edgeblur', name: 'Edge blur', kind: 'edge', params: EDGE_PARAMS, hint: 'the edges of the picture bleed out into a large blur' },
 ];
 
@@ -69,7 +73,7 @@ export function effectSteps(layer: Layer, ec: EvalCtx, list = effectsOf(layer)):
   for (const e of list) {
     if (!e.enabled) continue;
     const def = effectDef(e.type);
-    if (!def || def.kind === 'track' || def.kind === 'motion' || def.kind === 'cadence') continue;
+    if (!def || def.kind === 'track' || def.kind === 'screen' || def.kind === 'motion' || def.kind === 'cadence') continue;
     const v = evalParams(e.params, def.params, ec);
     if (def.kind !== 'color') out.push({ id: e.id, def, v });
     else {
@@ -203,7 +207,15 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       applySharpen(sp, p.img as TexImageSource, p.w, p.h, outW, outH, sp.radius * (sx + sy) / 2, p.resample ?? 'bicubic', out);
       return { ...p, img: out.canvas, w: outW, h: outH, sx, sy, unit: p.unit * (kx + ky) / 2 };
     }
+    case 'bands': {
+      const sp = bandsSpec(s.v, p.w, p.h, (p.sx + p.sy) / 2);
+      if (!sp) return p;
+      const out = scratch(key, p.w, p.h);
+      applyBands(sp, p.img, p.w, p.h, out);
+      return { ...p, img: out.canvas };
+    }
     case 'track':
+    case 'screen':
     case 'motion':
     case 'cadence':
       return p;

@@ -453,3 +453,20 @@ export function rippleDeleteShift(c: { layers: Layer[] }, l: Layer, after: Set<s
   const want = Math.min(l.end - l.start, next - l.start);
   return rippleClamp(c, after, -want, new Set(), l.track);
 }
+
+/**
+ * Compositions with `autoDuration` last until their last clip ends. Run after every edit (store RULES), so adding,
+ * moving, trimming or deleting a clip carries the length along. A comp with no clips keeps the length it has.
+ */
+export function syncAutoDuration(before: Project, after: Project): Project {
+  const want = (c: Comp) => c.layers.reduce((m, l) => Math.max(m, l.end), 0);
+  if (!after.comps?.some((c) => c.autoDuration && c.layers.length && Math.abs(want(c) - c.duration) > 1e-6)) return after;
+  return {
+    ...after,
+    comps: after.comps.map((c) => {
+      if (!c.autoDuration || !c.layers.length) return c;
+      const d = Math.max(0.1, want(c));
+      return Math.abs(d - c.duration) > 1e-6 ? { ...c, duration: d } : c;
+    }),
+  };
+}

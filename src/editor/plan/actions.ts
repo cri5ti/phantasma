@@ -4,7 +4,7 @@ import type { Draft } from 'immer';
 import { uid } from '../../core/project';
 import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode, TIMELINE, songEnd, sectionsOf, splitSections, mergeSections, tileSections, boundaryRange, BLOCK_W, BLOCK_H, isBlock } from '../../core/plan';
 import type { BoardItem, BoardLayout, PlanBoard, Project } from '../../core/types';
-import { boardLayout, CARD_W, flowsOf, FRAME_W, insertCards, nextInFlow, siblingW } from '../../core/plan';
+import { boardLayout, CARD_W, flowsOf, FRAME_W, insertCards, release, ROOT, nextInFlow, siblingW } from '../../core/plan';
 import { store, type EditOpts } from '../store';
 import { intoFrame, spotIn, takeOff } from './frames';
 import { pl } from './state';
@@ -167,6 +167,20 @@ export function deleteBoard(id: string) {
   if (pl.get().board === id) pl.open(up);
 }
 
+/** delete every board and page with no cards on it (the default board stays); returns how many went. Ctrl+Z brings them back. */
+export function deleteEmptyBoards(): number {
+  const empty = (store.state.project.plan?.boards ?? []).filter((b) => b.id !== MAIN && !b.board.length).map((b) => b.id);
+  if (!empty.length) return 0;
+  const gone = new Set(empty);
+  const up = pl.get().board;
+  store.edit((p) => {
+    if (p.plan) { p.plan.boards = p.plan.boards.filter((b) => !gone.has(b.id)); if (p.plan.order) p.plan.order = p.plan.order.filter((x) => !gone.has(x)); }
+    prunePlan(p);
+  }, { scope: 'plan', label: 'Delete empty boards' });
+  if (gone.has(up)) pl.open(MAIN);
+  return empty.length;
+}
+
 export function duplicateBoard(id: string): string {
   const pages = store.state.project.plan?.boards ?? [];
   const into: PlanBoard[] = [];
@@ -203,6 +217,82 @@ export function placeNode(node: TreeNode, to: TreeNode, after: boolean) {
     if (j < 0) return;
     insertCards(list, [node.card!], home, after ? rest[j + 1] : to.card);
   }, { scope: 'plan', label: node.type === 'frame' ? 'Reorder frames' : 'Reorder pages' });
+}
+
+/** drag a board or page row of the side panel onto another row: `into` nests it in that board (a page: a card there that
+ *  opens it) or frame; `before` / `after` put it next to the row, at the row's level: top level (a board row: out of its
+ *  page card, which goes) or among a host's cards (a page row or frame row). Returns false when it can't go there. */
+export function moveBoard(node: TreeNode, to: TreeNode, where: 'before' | 'after' | 'into'): boolean {
+  if (node.type === 'frame' || node.key === to.key) return false;
+  const proj = store.state.project;
+  const id = node.board;
+  const owner = pageOwners(proj).get(id);
+  // the destination: top level, or a board's card list (in a frame, before a card)
+  const top = where !== 'into' && to.type === 'board';
+  const host = top ? undefined : where === 'into' ? to.board : to.host!;
+  if (id === MAIN && !top) return false;
+  if (host && (host === id || pageChain(proj, host).includes(id))) { pl.toast(`A board can't go inside itself`); return false; }
+  if (top) {
+    if (!owner) { placeNode(node, to, where === 'after'); return true; }
+    // out of its page card: a board of its own, where the row was dropped
+    const ids = boardsOf(proj).filter((b) => b.depth === 0).map((b) => b.id);
+    const i = ids.indexOf(to.board);
+    if (i < 0) return false;
+    ids.splice(i + (where === 'after' ? 1 : 0), 0, id);
+    store.edit((p) => {
+      const b = p.plan?.boards.find((x) => x.id === id);
+      const src = cardsDraft(p, owner.board);
+      if (!b || !src) return;
+      b.name = pageLabel(owner.card);
+      delete (b as { nested?: boolean }).nested;
+      release(src.board, [owner.card.id]);
+      src.board = src.board.filter((c) => c.id !== owner.card.id);
+      (p.plan ??= { boards: [] }).order = ids;
+      prunePlan(p);
+    }, { scope: 'plan', label: 'Move board to the top level' });
+    return true;
+  }
+  const home = host!;
+  // inside the host: the container (a frame, or the board itself) and the card to go before
+  const list0 = cardsNow(home);
+  const anchor = where === 'into' ? undefined : to.card!;
+  const holders = holderMap(list0);
+  const container = where === 'into' ? to.frame ?? ROOT : holders.get(anchor!) ?? ROOT;
+  store.edit((p) => {
+    const dst = cardsDraft(p, home);
+    if (!dst) return;
+    let cardId: string;
+    if (owner) {
+      cardId = owner.card.id;
+      if (owner.board !== home) {
+        const src = cardsDraft(p, owner.board);
+        const card = src?.board.find((c) => c.id === cardId);
+        if (!src || !card) return;
+        const copy: BoardItem = JSON.parse(JSON.stringify(card));
+        release(src.board, [cardId]);
+        src.board = src.board.filter((c) => c.id !== cardId);
+        const at = nextFree(dst.board);
+        copy.x = at.x; copy.y = at.y;
+        dst.board.push(copy);
+      }
+    } else {
+      const b = p.plan?.boards.find((x) => x.id === id);
+      if (!b) return;
+      cardId = uid('b');
+      const at = nextFree(dst.board);
+      dst.board.push({ id: cardId, kind: 'note', title: b.name, text: '', tags: [], x: at.x, y: at.y, page: id });
+      b.nested = true;
+      if (p.plan?.order) p.plan.order = p.plan.order.filter((x) => x !== id);
+    }
+    let before = anchor;
+    if (where === 'after') {
+      const order = container === ROOT ? dst.board.filter((c) => !holderMap(dst.board).has(c.id)).map((c) => c.id) : dst.board.find((c) => c.id === container)?.members ?? [];
+      const rest = order.filter((x) => x !== cardId);
+      before = rest[rest.indexOf(anchor!) + 1];
+    }
+    insertCards(dst.board, [cardId], container, before);
+  }, { scope: 'plan', label: owner ? 'Move page' : 'Nest board' });
+  return true;
 }
 
 export function renameFrame(boardId: string, id: string, name: string) {

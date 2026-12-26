@@ -4,17 +4,22 @@
 
 ## Project folder
 
-- `mv.project.json`: the project: lyrics sheet, word timing, Plan boards, DAW session, tempo map, timeline tracks and clips.
-- `script/`: the Script stage: `script.json` (order, characters and places, links to notes) and `n/<id>.fountain`, one text file per chapter or scene ([Script](script.md#files)).
+- `mv.project.json`: the project: lyrics sheet, word timing, DAW session, tempo map, timeline tracks and clips, and the Plan's order and timeline.
+- `boards/`: the Plan's boards, a folder each (`ideas/board.json`, `script-john/board.json`) with the board's own pictures, clips and sounds beside
+  it. A page sits in a folder inside the board it is on (`ideas/shot-list/`). Pictures several boards show are in `boards/_shared/`. Renaming a
+  board renames its folder; a removed board's `board.json` moves to `boards/.trash/`.
+- `script/`: the Script stage: `script.json` (order, characters and places, links to notes) and `fountain/`, one text file per chapter or scene (a folder per chapter); a character's, place's or note's page keeps its pictures in a folder beside it (`characters/john.md`, `characters/john/`) ([Script](script.md#files)).
 - `stems/*.wav`: DAW tracks, one file each.
 - `footage/**` and added media folders: pictures and clips.
-- `ideas/`: pictures on Plan boards and raw generation results.
+- `ideas/`: the inbox for pictures pasted, dropped or generated for cards; the project files each one in its board's folder (`boards/`) as soon as a card shows it.
 - `morph/<id>.json`, `morph/<id>/`: a morph's mesh and layers, and each layer's picture files.
 - `skills/<name>/SKILL.md`: project skills ([design/skills.md](../design/skills.md)).
 - `shaders/`, `generators/`, `rigs/`: GLSL files ([Shaders](shaders.md)), JavaScript generators ([Script generators](script-generators.md)) and character rigs ([Camera, 3D and character layers](camera-and-3d.md#skeleton-layers)).
+- `html/`: HTML animations and their runtime `mv.js` ([HTML animations](html.md)).
 - `history/`, `lyrics/versions/`, `history/script/`: named snapshots ([History](history.md)).
-- `_phantasma/`: generated data: analysis, proxies, thumbnails, the DAW mix, optical flow, the frame cache, job history,
-  backups.
+- `*.blend`: Blender scenes anywhere in the project, shown by the [3D](3d.md) stage (read in place, never changed).
+- `_phantasma/`: generated data: analysis, proxies, thumbnails, the DAW mix, optical flow, the frame cache, the Blender scenes
+  as read (`blender/`), job history, backups.
 - `out/`: renders ([Render](render.md)).
 - `.env`: API keys for this project. Keys are also read from the phantasma folder ([Getting started](getting-started.md#api-keys)).
 

@@ -13,10 +13,12 @@ import { allGenerators, getGen } from '../gen/registry';
 import { isShaderId } from '../gen/userShaders';
 import { EffectsPanel, ShaderStatus } from './EffectsPanel';
 import { isRigId, loadRig, rigError, rigFile, rigInfo } from '../gen/rig';
+import { htmlError, htmlFileOf, htmlInfo, HTML_LIB, isHtmlId, loadHtml } from '../gen/htmlGen';
 import { isScriptId, loadScript, scriptDataError, scriptError, scriptFile, scriptInfo, SCRIPT_LIB } from '../gen/scriptGen';
 import { isLayerSrc, LAYER_SRC } from '../gen/mesh';
 import { addRect, addShape, editMask, editShape, removeShape, setMaskEdit, setMaskSpace, setPathEase, togglePathKey } from './maskEdit';
 import { autoMesh, clearMesh, keyRest, meshCtx, precompose } from './meshEdit';
+import { openRender, usePrerender } from './RenderScreen';
 import { isAnimated, keyAt, sortedKeys } from '../core/params';
 import { pathKey } from '../core/maskPath';
 import { easeLabel, EasePicker } from './Easing';
@@ -32,7 +34,7 @@ import { editGroup, groupSpan, setMembersEnabled, ungroup } from './groups';
 import { MediaPick, footageOpts } from './MediaPick';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
 import { mergeAudio, setSound, setSoundGain, splitAudio, splitOf } from './clipSoundActions';
-import { AudioClipInspector, AudioTrackInspector } from './AudioInspector';
+import { AudioClipInspector, AudioTrackInspector, LevelAuto } from './AudioInspector';
 import { openClip } from './wave/state';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, showComp, srcKey, type Src } from './tracks';
 
@@ -118,6 +120,13 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
     return <NumProp id={`l.${key}`} label={label} value={layer[key]} step={frame} min={lo} max={hi}
       onChange={(v) => editLayer(layer.id, (l) => { l[key] = Math.max(0, key === 'start' || key === 'end' ? Math.min(hi ?? Infinity, Math.max(lo, v)) : v); }, `${layer.id}.${key}`)} />;
   };
+  const row = (d: ParamDef) => (
+    <React.Fragment key={rowIds.get(d)}>
+      <ParamField id={rowIds.get(d)!} def={d} raw={layer.params[d.key]} onChange={setParam(d.key)} mergeKey={`${layer.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
+      {d.key === 'flow' && layer.kind === 'video' && layer.params.flow === true ? <FlowBox layer={layer} /> : null}
+      {d.key === 'prerender' && layer.kind === 'comp' && layer.comp ? <PrerenderRow compId={layer.comp} on={layer.params.prerender === true} /> : null}
+    </React.Fragment>
+  );
   const rename = (v: string) => editLayer(layer.id, (l) => { l.name = v; }, `${layer.id}.name`);
 
   return (
@@ -142,6 +151,17 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           </div>
           {scriptError(layer.gen) ?? scriptDataError(layer.gen, layer.params) ? <pre className="scene-error">{scriptError(layer.gen) ?? scriptDataError(layer.gen, layer.params)}</pre> : null}
           <div className="hint">Edit the .js file, save, and the clip redraws. Header lines <code>// @param</code>, <code>// @data</code> and <code>// @image</code> define the controls below; the file's <code>draw(g)</code> draws each frame.{scriptInfo(layer.gen)?.desc ? ` ${scriptInfo(layer.gen)!.desc}` : ''}</div>
+        </Section>
+      ) : null}
+      {isHtmlId(layer.gen) ? (
+        <Section title="HTML animation" key={`html${assetVer}`}>
+          <div className="shader-row">
+            <span className="scene-file" title={`edit ${htmlFileOf(layer.gen).startsWith(HTML_LIB) ? 'the file in mvgen/html (every project uses it)' : 'the file in your code editor'} — the clip redraws on save`}>{htmlFileOf(layer.gen).replace(HTML_LIB, 'mvgen/html/')}</span>
+            <a className="button" href={`api/html/site/${htmlFileOf(layer.gen).startsWith(HTML_LIB) ? `lib/${htmlFileOf(layer.gen).slice(HTML_LIB.length)}` : `p/${htmlFileOf(layer.gen)}`}`} target="_blank" rel="noreferrer" title="open the animation in its own player: timeline, frame step, and a frame tool that reads the rectangle to crop"><L.ExternalLink /></a>
+            <button onClick={() => void loadHtml(htmlFileOf(layer.gen!), true)} title="read the page again"><L.RefreshCw /></button>
+          </div>
+          {htmlError(layer.gen) ? <pre className="scene-error">{htmlError(layer.gen)}</pre> : htmlInfo(layer.gen)?.errors.length ? <pre className="scene-error">{htmlInfo(layer.gen)!.errors.join('\n')}</pre> : null}
+          {htmlInfo(layer.gen) ? <div className="hint">The page is {htmlInfo(layer.gen)!.width}×{htmlInfo(layer.gen)!.height} px, {htmlInfo(layer.gen)!.duration.toFixed(2)} s{htmlInfo(layer.gen)!.inferred ? ' (the longest animation in it)' : ''}. Framing is in its pixels: x y w h pick the rectangle, a smaller one is a close-up drawn at a higher density.</div> : null}
         </Section>
       ) : null}
       {isRigId(layer.gen) ? (
@@ -182,27 +202,21 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         </Section>
       ) : null}
       <Section title="Timing">
+        <BoolProp id="l.enabled" label="Enabled" hint="clip on / off (the track's eye hides the whole track)" value={layer.enabled}
+          onChange={(v) => editLayer(layer.id, (l) => { l.enabled = v; })} />
         {num('start', 'Start')}
         {num('end', 'End')}
         {num('fadeIn', 'Fade in')}
         {num('fadeOut', 'Fade out')}
-        <BoolProp id="l.clipBelow" label="Clip to below" hint="only show where the layer directly below has pixels (Photoshop clipping mask)" value={!!layer.clipBelow}
-          onChange={(v) => editLayer(layer.id, (l) => { l.clipBelow = v; })} />
-        <BoolProp id="l.enabled" label="Enabled" hint="clip on / off (the track's eye hides the whole track)" value={layer.enabled}
-          onChange={(v) => editLayer(layer.id, (l) => { l.enabled = v; })} />
-        <TrackPick layer={layer} />
+        {groups.filter(([g]) => g === TIME_GROUP).flatMap(([, defs]) => defs).map(row)}
+        {groups.flatMap(([, defs]) => defs).filter((d) => d.key === 'flow').map(row)}
         <TransSummary layer={layer} />
       </Section>
       {layer.kind === 'video' ? <SoundPanel layer={layer} /> : null}
       <EffectsPanel layer={layer} />
-      {groups.map(([g, defs]) => (
+      {groups.filter(([g]) => g !== TIME_GROUP).map(([g, defs]) => (
         <Section key={g} title={g} defaultOpen={g !== 'Look' && g !== 'Tint' && g !== '3D' && !g.startsWith('Bone')}>
-          {defs.map((d) => (
-            <React.Fragment key={rowIds.get(d)}>
-              <ParamField id={rowIds.get(d)!} def={d} raw={layer.params[d.key]} onChange={setParam(d.key)} mergeKey={`${layer.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
-              {d.key === 'flow' && layer.kind === 'video' ? <FlowBox layer={layer} /> : null}
-            </React.Fragment>
-          ))}
+          {defs.filter((d) => d.key !== 'flow').map(row)}
           {g === 'Layer' ? (
             <SelectProp id="l.blend" label="Blend" value={layer.blend} options={BLEND_MODES.map((b) => [b, b])}
               onChange={(v) => editLayer(layer.id, (l) => { l.blend = v as any; })} />
@@ -251,6 +265,7 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
         <>
           <NumProp id="l.soundGain" label="Level (dB)" hint="on top of the clip's fades" value={s.gain ?? 0} step={0.1} min={-36} max={12} slider
             onChange={(v) => setSoundGain(layer.id, v)} />
+          <LevelAuto layer={layer} />
           <div className="row">
             <button onClick={() => void openClip(layer.id)} title="cuts, copy / paste, levels on a curve, down to the sample — the clip plays the edit until you bake it"><L.AudioLines /> Edit in Wave{edited ? ' (edited)' : ''}</button>
           </div>
@@ -351,6 +366,8 @@ const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
         </span>
       }
     >
+      <BoolProp id="l.clipBelow" label="Clip to below" hint="only show where the layer directly below has pixels (Photoshop clipping mask)" value={!!layer.clipBelow}
+        onChange={(v) => editLayer(layer.id, (l) => { l.clipBelow = v; })} />
       {layer.masks.length === 0 ? <div className="hint">A <b>path</b> mask is shapes you draw on the player; a <b>layer</b> mask uses any generator (shape, text, gradient, even a visualizer) as alpha or luminance. Masks combine top to bottom: include / exclude / intersect.</div> : null}
       {layer.masks.map((m, i) => (isPathMask(m) ? <PathMaskEditor key={m.id} layer={layer} mask={m} index={i} /> : <MaskEditor key={m.id} layer={layer} mask={m} index={i} />))}
     </Section>
@@ -658,11 +675,22 @@ const SourcePanel: React.FC<{ layer: Layer; name: React.ReactNode }> = ({ layer,
   );
 };
 
-/** move a clip to another track of its composition */
-const TrackPick: React.FC<{ layer: Layer }> = ({ layer }) => {
-  const tracks = useStore((s) => containerOf(s.project, s.comp).tracks);
-  return <SelectProp id="l.track" label="Track" value={layer.track ?? ''} options={[...tracks].reverse().map((t) => [t.id, `${t.name}${t.hidden ? ' (hidden)' : ''}`])}
-    onChange={(v) => editLayer(layer.id, (l) => { l.track = v; })} />;
+/** Under the Prerender tickbox: the button (opens Render on that composition), and the file it made with when. */
+const PrerenderRow: React.FC<{ compId: string; on: boolean }> = ({ compId, on }) => {
+  const { file, rendering } = usePrerender(compId);
+  return (
+    <>
+    <div className="prerender">
+      <button disabled={!!rendering} onClick={() => openRender({ prerender: compId })} title="render this composition on its own, whole, into footage/precomps/ (the next prerender replaces the file). Tick Prerender to play it in this clip instead of the live composition"><L.Layers /> Prerender</button>
+      {rendering ? <span className="dim">rendering {Math.round((rendering.progress ?? 0) * 100)}%</span>
+        : file ? <>
+          <a href={file.rel.split('/').map(encodeURIComponent).join('/')} target="_blank" rel="noreferrer" title={`${file.rel} · ${(file.size / 1048576).toFixed(1)} MB — open in a new tab`}>{file.name}</a>
+          <span className="dim" title={new Date(file.mtime).toLocaleString()}>{new Date(file.mtime).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+        </> : <span className="dim">not prerendered yet</span>}
+    </div>
+    {on && !file && !rendering ? <div className="hint">Prerender is on, but there is no file yet: the clip draws the live composition.</div> : null}
+    </>
+  );
 };
 
 /** settings of the open composition (nothing selected while a comp is open) */
@@ -681,7 +709,10 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
         <span className="tag">composition</span>
       </div>
       <Section title="Composition">
-        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / store.state.project.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); }, `${id}.dur`)} />
+        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / store.state.project.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); delete d.autoDuration; }, `${id}.dur`)}
+          more={<label className="dim" title="the duration follows the end of the last clip in this composition" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <input type="checkbox" checked={!!c.autoDuration} onChange={(e) => ec((d) => { if (e.target.checked) { d.autoDuration = true; if (d.layers.length) d.duration = Math.max(0.1, d.layers.reduce((m, l) => Math.max(m, l.end), 0)); } else delete d.autoDuration; })} /> auto
+          </label>} />
         <Prop id="c.background" label="Background" hint="fill behind the comp's clips; off = transparent (what's below shows through)" wide
           nudge={(dir) => { if (!!c.background !== dir > 0) ec((d) => { if (dir > 0) d.background = '#000000'; else delete d.background; }); }}>
           <span className="btns">
@@ -711,6 +742,9 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
     </div>
   );
 };
+
+/** the param group whose rows (time remap, Time curve, loop, hold) are shown inside the Timing section, with Optical flow */
+const TIME_GROUP = 'Time remap';
 
 /** Optical flow for a video clip: status of its interpolated copy, compute / recompute (under the Optical flow tickbox).
  *  Only the source seconds the timeline uses are computed (every flow-enabled clip of this footage, + handles). */
@@ -829,7 +863,6 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
             {[2, 4, 8].filter((f) => f !== want).map((f) => <button key={f} onClick={() => go(f)} title={`compute ×${f} instead (same range)`}>×{f}</button>)}
           </div>
           <FlowSettings opts={opts} set={setOpts} test={test} setTest={setTest} />
-          {!on && have ? <div className="hint">Tick <b>Optical flow</b> to play the interpolated copy.</div> : null}
           {on && !covered ? <div className="hint">Plays the original frames until the flow covers what this clip shows.</div> : null}
         </>
       )}

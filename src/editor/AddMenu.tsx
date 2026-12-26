@@ -9,6 +9,7 @@ import { loadRig, RIG_PREFIX } from '../gen/rig';
 import { anchorOf, PickMenu, Popover, type PickGroup, type PickItem } from './PickMenu';
 import { useShaderGroups } from './shaderFiles';
 import { useScriptGroups } from './scriptFiles';
+import { useHtmlGroups } from './htmlFiles';
 import { fmtTime, store, tempoNow } from './store';
 import { placeClip } from './tracks';
 
@@ -66,6 +67,7 @@ const GeneratorMenu: React.FC<{ span: [number, number]; done: () => void }> = ({
   const [library, own] = useShaderGroups('generator', 'Shaders', (id) => add(id));
   const rigs = useRigs((id) => add(id));
   const [scripts, ownScripts] = useScriptGroups((id) => add(id));
+  const [pages, ownPages] = useHtmlGroups((id) => add(id));
   return (
     <PickMenu search={`Add a generator at ${fmtTime(a)}–${fmtTime(b)}…`} columns={[
       [cat('Visualizers', 'visualizer')],
@@ -74,6 +76,7 @@ const GeneratorMenu: React.FC<{ span: [number, number]; done: () => void }> = ({
       [library, own],
       [cat('Deform', 'deform'), rigs],
       [scripts, ownScripts],
+      [pages, ownPages],
     ]} />
   );
 };

@@ -233,7 +233,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
   // ---- effects and transitions ------------------------------------------------------------------------------------
   {
     name: 'edit_add_effect',
-    description: 'Add an effect to clips (at the end of their effect stack, or at position). type from edit_list_edit_options what=effects (colour, tones, channels, key, edgeblur, motionblur, sharpen, a shader:<file>). params sets its parameters at once. A composition clip takes colour effects only until it is precomposed. Returns the new effect ids.',
+    description: 'Add an effect to clips (at the end of their effect stack, or at position). type from edit_list_edit_options what=effects (colour, tones, channels, key, edgeblur, motionblur, sharpen, bands (cinematic letterbox bars), a shader:<file>). params sets its parameters at once. A composition clip takes colour effects only until it is precomposed. Returns the new effect ids.',
     params: {
       ids: CLIP_IDS,
       type: { type: 'string' },
@@ -253,6 +253,21 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       remove: { type: 'boolean' },
     },
     required: ['id', 'effect'],
+  },
+  {
+    name: 'edit_pin_screen',
+    description: 'Pin a clip onto a flat screen (a monitor, laptop, phone, TV) that other footage shows while its camera moves: the clip is laid onto the screen\'s four corners with the footage\'s perspective and follows it through every camera move, also when the screen\'s edges leave the frame or are hidden. It adds a Screen pin effect to the clip (or uses the one it has), points it at the footage clip and follows the screen: a background job of a few seconds per second of footage, after which the pin works (edit_get_clip shows the state). corners: the screen\'s lit area, TL TR BR BL as x, y in the footage\'s own pixels (edit_list_media gives its size), on a frame where the whole screen shows (at). Edges you cannot judge are better placed by the person: Place corners in the clip\'s Screen pin settings, then call this with track: true and no corners. The pinned clip is drawn as it always is (its own scale, fit, effects), and the whole stage rectangle is laid onto the screen: a 16:9 clip fills a 16:9 screen.',
+    params: {
+      id: { type: 'string', description: 'the clip to pin onto the screen' },
+      footage: { type: 'string', description: 'the footage clip (same composition) that shows the screen' },
+      corners: { type: 'array', items: { type: 'number' }, description: 'eight numbers: x, y of the top left, top right, bottom right, bottom left corner of the screen on the footage picture (px)' },
+      at: { ...TIME, description: 'the moment (the composition\'s clock, on the footage clip) of the frame the corners are given on; default the playhead' },
+      margin: { type: 'number', description: 'how much frame / bezel around the screen is followed with it, as a fraction of the screen\'s height (default 0.06)' },
+      below: { type: 'number', description: 'more of the same flat surface under the screen to follow, as a fraction of its height: a monitor\'s chin keeps the track alive when the screen\'s edges are out of frame (default 0)' },
+      grow: { type: 'number', description: 'grow (+) or shrink (−) the pinned picture about the middle of the screen, e.g. 0.01 (default 0)' },
+      track: { type: 'boolean', description: 'false: only set the pin up (default true: follow the screen too)' },
+    },
+    required: ['id', 'footage'],
   },
   {
     name: 'edit_set_transition',

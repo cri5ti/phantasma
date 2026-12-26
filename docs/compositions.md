@@ -14,6 +14,9 @@ All of them are listed in the [Media](media.md) panel.
   the compositions placed nowhere, and under each one the compositions it places (a composition placed in two timelines
   appears under both). Click one to open it; the pencil renames it. **New timeline** creates an empty one as long as the
   song (or the A → B range) and opens it.
+- The menu works from the keyboard: type to search (the matches show inside their parents), **↑ ↓** move, **→** unfolds a
+  timeline's compositions (or steps into them), **←** folds them (or steps out to the parent), **Shift ← / →** fold / unfold
+  them all, **Enter** opens the one marked, **Esc** clears the search and then closes the menu. What is folded is remembered.
 - The copy icon on a row of the menu (or **Duplicate** in the Media panel) **duplicates a timeline**, **Main** included, into a
   new composition called "… copy" and opens it, so you can try an alternate cut. Every clip, track, group and mask is copied
   (compositions the clips place stay shared, not copied); a storyboard's copy is an ordinary timeline. Agents:
@@ -27,7 +30,8 @@ All of them are listed in the [Media](media.md) panel.
 
 ## Behaviour
 
-- Time inside a composition is local, from 0 to its duration.
+- Time inside a composition is local, from 0 to its duration. The **auto** tickbox after **Duration** (Inspector, nothing selected
+  while the composition is open) keeps the duration at the end of the last clip; typing a duration turns it off.
 - A composition clip has an in-point, an optional **Loop**, and can use [time remap](time-remap.md).
 - Audio-reactive settings follow the song at the position where each copy plays. A composition edited on its own plays the
   song from its **Audition at** point.

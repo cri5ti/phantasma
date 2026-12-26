@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { projectDir, flag, probe, slug, mediaFolders, legacyStockDir, usedMediaIds, walkMedia, VIDEO_EXT, WORK } from './lib.mjs';
+import { projectDir, flag, probe, slug, mediaFolders, legacyStockDir, usedMediaIds, walkMedia, VIDEO_EXT, AUDIO_EXT, WORK } from './lib.mjs';
 
 const dir = projectDir();
 const work = path.join(dir, WORK);
@@ -27,7 +27,8 @@ for (const f of files) { const m = prevBySrc.get(f); if (m) used.add(m.id); }
 let probed = 0;
 for (const [fi, f] of files.entries()) {
   progress('probe', fi, files.length, f);
-  const kind = VIDEO_EXT.includes(path.extname(f).toLowerCase()) ? 'video' : 'image';
+  const ext = path.extname(f).toLowerCase();
+  const kind = VIDEO_EXT.includes(ext) ? 'video' : AUDIO_EXT.includes(ext) ? 'audio' : 'image';
   const st = fs.statSync(path.join(dir, f));
   const stamp = { size: st.size, mtime: Math.round(st.mtimeMs) };
   const was = prevBySrc.get(f);
@@ -74,8 +75,11 @@ for (const [mi, m] of media.entries()) {
   const out = path.join(work, 'thumbs', `${m.id}.jpg`);
   m.thumb = `${WORK}/thumbs/${m.id}.jpg`;
   if (fs.existsSync(out) && !flag('force')) continue;
-  const at = m.kind === 'video' ? ['-ss', String(Math.min(1, m.duration / 2))] : [];
-  await new Promise((res) => spawn('ffmpeg', ['-y', '-v', 'error', ...at, '-i', path.join(dir, m.src), '-frames:v', '1', '-vf', 'scale=320:-2', out]).on('exit', res));
+  // a sound's thumbnail is its waveform
+  const args = m.kind === 'audio'
+    ? ['-i', path.join(dir, m.src), '-filter_complex', 'aformat=channel_layouts=mono,showwavespic=s=320x180:colors=#6aa9ff', '-frames:v', '1', out]
+    : [...(m.kind === 'video' ? ['-ss', String(Math.min(1, m.duration / 2))] : []), '-i', path.join(dir, m.src), '-frames:v', '1', '-vf', 'scale=320:-2', out];
+  await new Promise((res) => spawn('ffmpeg', ['-y', '-v', 'error', ...args]).on('exit', res));
 }
 fs.writeFileSync(path.join(work, 'media.json'), JSON.stringify({ media }, null, 2));
 

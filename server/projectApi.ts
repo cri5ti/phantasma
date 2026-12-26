@@ -8,11 +8,16 @@ import { listGenerators, listShaders } from './shaderLib';
 import { projectRoutes } from './routes';
 import { morphApi } from './morphApi';
 import { scriptApi } from './scriptApi';
+import { boardFiles, inline } from './boardFiles';
+import { storyboardFiles } from './storyboardFiles';
 import { importApi } from './importApi';
 import { exportApi } from './exportApi';
+import { mediaFolders } from './mediaFolders';
+import { PRECOMP_SUBDIR } from '../src/core/precomp';
 import { generating } from './generateApi';
 import { jobs, jobsApi } from './jobs';
 import { chromaApi } from './chromaApi';
+import { storageApi } from './storageApi';
 
 export const AUDIO_EXT = ['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg'];
 export const WORK_DIR = '_phantasma';
@@ -43,17 +48,14 @@ export const send: Send = (res, code, body) => {
   res.end(JSON.stringify(body));
 };
 
-const findAudioDeep = (dir: string): string | undefined => {
-  const walk = (rel: string): string | undefined => {
-    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-      if (e.name.startsWith('.') || e.name === WORK_DIR || e.name === 'node_modules' || e.name === 'out') continue;
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) { const f = walk(r); if (f) return f; }
-      else if (AUDIO_EXT.includes(path.extname(e.name).toLowerCase())) return r;
-    }
-    return undefined;
-  };
-  return walk('');
+/** the project's main song: the one the project file names (Settings → Main audio), else the first audio file in the project's root folder.
+ *  Only the root counts: sounds in footage/, audio/, stems/ are never taken for the song. */
+const mainAudio = (dir: string): string | undefined => {
+  try {
+    const roots = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXT.includes(path.extname(e.name).toLowerCase())).map((e) => e.name).sort();
+    const named = JSON.parse(fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8'))?.audio;
+    return roots.includes(named) ? named : roots[0];
+  } catch { return undefined; }
 };
 
 export function projectApi(root: string, project: string) {
@@ -62,9 +64,14 @@ export function projectApi(root: string, project: string) {
   const story = projectRoutes(root, project);
   const morph = morphApi(root, project);
   const script = scriptApi(project);
+  const boards = boardFiles(project);
+  const storyboards = storyboardFiles(project);
+  /** mv.project.json is written without the storyboard's clips: they go to script/fountain/<chapter>/storyboard.json (storyboardFiles.ts) */
+  const writeProject = (j: any) => { const rest = storyboards.save(j); fs.writeFileSync(FILE + '.tmp', JSON.stringify(rest, null, 1)); fs.renameSync(FILE + '.tmp', FILE); };
   const importer = importApi(root, project);
   const exporter = exportApi(project);
   const chroma = chromaApi(root, project);
+  const storage = storageApi(project);
 
   // ---- render: exports run in the page (src/render/export.ts) and stream into out/ (exportApi.ts) ----
 
@@ -78,7 +85,7 @@ export function projectApi(root: string, project: string) {
     if (prep?.state === 'running' || (prep?.state === 'error' && !retry)) return prep;
     const steps: { cmd: string; args: string[]; cwd: string; label: string }[] = [];
     if (!fs.existsSync(path.join(WORK, 'analysis.json'))) {
-      const audio = findAudioDeep(project);
+      const audio = mainAudio(project);
       // lyrics-first: no song yet — the editor opens on the Lyrics stage
       if (audio) steps.push({ cmd: 'python', args: [path.join(root, 'analyze', 'analyze.py'), path.join(project, audio), WORK], cwd: root, label: `Analysing ${audio}` });
     }
@@ -111,15 +118,36 @@ export function projectApi(root: string, project: string) {
     if (await importer(req, res, u, json, send)) return true;
     if (await exporter(req, res, u, json, send)) return true;
     if (await chroma(req, res, u, send)) return true;
+    if (await storage(req, res, u, send)) return true;
     if (url === '/api/info') {
-      const audio = fs.readdirSync(project).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
+      // the song files of the project's root folder; the main one (the one the project names, else the first) leads
+      const main = mainAudio(project);
+      const audio = fs.readdirSync(project, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXT.includes(path.extname(e.name).toLowerCase())).map((e) => e.name).sort().sort((a, b) => +(b === main) - +(a === main));
       send(res, 200, { dir: project, name: path.basename(project), audio, hasProject: fs.existsSync(FILE) });
       return true;
     }
     if (url === '/api/project' && req.method === 'GET') {
       if (!fs.existsSync(FILE)) { send(res, 404, { error: 'no project' }); return true; }
+      // the boards of the Plan are folders of their own (boards/, server/boardFiles.ts): put back in the project the editor gets. Reading
+      // files what the boards show (pictures from the inbox ideas/ go to their board's folder) and cuts a project that still holds its boards inside
+      const raw = storyboards.join(JSON.parse(fs.readFileSync(FILE, 'utf8'))); // the chapters' storyboard clips back in
+      let whole = raw;
+      if (raw?.plan) {
+        const was = fs.readFileSync(FILE, 'utf8');
+        const r = boards.save(boards.join(raw));
+        const text = JSON.stringify(storyboards.cut(r.rest).rest, null, 1);
+        if (text !== was) {
+          if (inline(raw)) { // the old file is kept whole, once
+            const before = path.join(WORK, 'mv.project.before-board-files.json');
+            fs.mkdirSync(WORK, { recursive: true });
+            if (!fs.existsSync(before)) fs.copyFileSync(FILE, before);
+          }
+          writeProject(r.rest);
+        }
+        whole = r.whole;
+      }
       res.setHeader('content-type', 'application/json');
-      res.end(fs.readFileSync(FILE));
+      res.end(JSON.stringify(whole));
       return true;
     }
     if (url === '/api/project' && req.method === 'PUT') {
@@ -138,13 +166,15 @@ export function projectApi(root: string, project: string) {
         fs.mkdirSync(bdir, { recursive: true });
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
         const bfile = path.join(bdir, `project-${stamp}.json`);
-        if (!fs.existsSync(bfile)) fs.copyFileSync(FILE, bfile);
-        const all = fs.readdirSync(bdir).sort();
+        if (!fs.existsSync(bfile)) { // the whole project, boards in (restoring it: copy it over mv.project.json, the boards are cut out again)
+          try { const old = storyboards.join(JSON.parse(fs.readFileSync(FILE, 'utf8'))); fs.writeFileSync(bfile, JSON.stringify(old?.plan ? boards.join(old) : old, null, 1)); } catch { fs.copyFileSync(FILE, bfile); }
+        }
+        const all = fs.readdirSync(bdir).filter((f) => /^project-.*\.json$/.test(f)).sort(); // not backups/boards/ and the like (unlinking a folder threw: the save failed, every time)
         all.slice(0, Math.max(0, all.length - 40)).forEach((f) => fs.unlinkSync(path.join(bdir, f)));
       }
-      fs.writeFileSync(FILE + '.tmp', body);
-      fs.renameSync(FILE + '.tmp', FILE);
-      send(res, 200, { ok: true });
+      const saved = boards.save(JSON.parse(body)); // the boards to their folders first, then the project without them
+      writeProject(saved.rest);
+      send(res, 200, { ok: true, remap: saved.remap }); // remap: pictures that moved, [from, to]: the editor follows them
       return true;
     }
     if (url === '/api/shaders' && req.method === 'GET') {
@@ -302,10 +332,23 @@ export function projectApi(root: string, project: string) {
       send(res, 200, fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { media: [] });
       return true;
     }
+    if (url === '/api/precomps' && req.method === 'GET') {
+      // prerendered compositions: <first media folder>/precomps/
+      const rel = `${mediaFolders(project).folders[0] ?? 'footage'}/${PRECOMP_SUBDIR}`;
+      const dir = path.join(project, rel);
+      const files = fs.existsSync(dir)
+        ? fs.readdirSync(dir).filter((f) => /\.mp4$/i.test(f)).map((f) => {
+            const st = fs.statSync(path.join(dir, f));
+            return { name: f, rel: `${rel}/${f}`, size: st.size, mtime: st.mtimeMs };
+          })
+        : [];
+      send(res, 200, { dir: rel, files });
+      return true;
+    }
     if (url === '/api/render/files' && req.method === 'GET') {
       const dir = path.join(project, 'out');
       const files = fs.existsSync(dir)
-        ? fs.readdirSync(dir).filter((f) => /\.(mp4|png)$/i.test(f)).map((f) => {
+        ? fs.readdirSync(dir).filter((f) => /\.(mp4|png|wav)$/i.test(f)).map((f) => {
             const st = fs.statSync(path.join(dir, f));
             return { name: f, path: path.join(dir, f), size: st.size, mtime: st.mtimeMs };
           }).sort((a, b) => b.mtime - a.mtime).slice(0, 30)
@@ -319,6 +362,8 @@ export function projectApi(root: string, project: string) {
   return {
     handle,
     prepare,
+    /** where a project path (a picture of a board) is now, if it moved: null when no file is there */
+    moved: (rel: string) => boards.moved(rel),
     /** something is running for this project (a job, a generation): it can't be renamed now */
     busy: () => prep?.state === 'running' || jobs.busy(project) || generating(project),
     /** the server lets go of the project (after a rename): nothing of its own to stop (exports run in the page) */

@@ -378,7 +378,9 @@ const Editor: React.FC = () => {
         onContextMenu={(e) => e.preventDefault()}
       >
         {/* the empty player: drag a box to select points (the middle button pans) */}
-        {!drawing && shapes.length ? <rect x={0} y={0} width={W} height={H} className="mbg" /> : null}
+        {/* (it reaches far past the frame: points can be drawn and boxed outside it when the view is zoomed out) */}
+        {!drawing && shapes.length ? <rect x={-W * 8} y={-H * 8} width={W * 17} height={H * 17} className="mbg" /> : null}
+        {drawing || !shapes.length ? <rect x={-W * 8} y={-H * 8} width={W * 17} height={H * 17} className="mcatch" /> : null}
         {shapes.map((s) => {
           const d = svgPath(s.pts, s.id !== drawing && s.pts.length >= 3, fwd);
           return (

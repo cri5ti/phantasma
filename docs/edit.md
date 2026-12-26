@@ -145,6 +145,10 @@ For a selected clip the sections are:
   selected clips) and **Edit its sound in Wave**. A clip with its sound on shows a green speaker before its name.
   **Split audio to its own track** turns the video's sound into an [audio clip](#audio-tracks) (the video goes silent;
   **Put it back** undoes that).
+- **Level automation (dB)** (video clips with their sound on, and audio clips): a keyframeable level added to the clip's
+  **Level**. Key it at the playhead with the diamond like any other field, and shape the stretches in the graph: swells,
+  ducking under a line, fades of your own shape. It is heard in the preview and the render. One key is a steady offset;
+  the keys show in the dopesheet under **Sound**. An audio track's fader is not automated.
 - **Transition in / out**: the cut at each end ([Transitions](transitions.md)).
 - **Effects**: effect stack ([Effects](effects.md)).
 - **Layer**: opacity, offset, scale, rotation, centre and the blend mode.
@@ -153,7 +157,7 @@ For a selected clip the sections are:
 - **Masks**: path masks drawn on the player, and layer masks made from a generator ([Masks](#masks)).
 - Generator groups (Shape, Motion, 3D, Tint and others).
 
-Numeric fields accept typing, dragging (holding ↑ or ↓ while dragging gives 5× finer steps) and **← →** (**Shift**: ×10).
+Numeric fields accept typing, dragging (dragging up or down gives 5× finer steps; hold **Shift** for 10× slower, **Alt+Shift** for 100× slower, **Cmd** for 10× faster) and **← →** (**Shift**: ×10).
 Most fields can be keyframed and modulated ([Animation](animation.md)).
 
 ## Masks
@@ -318,6 +322,10 @@ Pictures, videos and sounds dragged from the desktop or pasted with **⌘V** are
 one step. Several files are placed end to end. Pictures share the time that one would fill. Zips and a song for the project
 go through the Import panel, which asks what they are.
 
+A **3D range** copied in the [3D stage](3d.md) pastes with **⌘V** as a 3D scene clip at the playhead, as long as the range (its
+frames play at the scene's own rate). It is the same clip the storyboard makes, drawn by the same engine in the preview and the
+render, so there is nothing to export.
+
 ## Outside agents (MCP)
 
 An MCP agent connected as described in [Outside agents](plan.md#outside-agents-mcp) can edit the timeline with the same
@@ -336,7 +344,7 @@ ones in brackets that `edit_get_timeline` prints.
 - **Properties:** `edit_set_clips` (name, on / off, solo, lock, blend, fades, tag, colour), `edit_set_params` (any parameter of a
   clip or of one of its effects: a plain value, or keyframes with easing, or modulation by a beat / band /
   audio source, or `clear`; `at` keys the value at a time, `relative` adds to the current value), `edit_add_effect`,
-  `edit_set_effect` (on / off, order in the stack, remove), `edit_set_transition` (the cut into a clip: type, length, parameters).
+  `edit_set_effect` (on / off, order in the stack, remove), `edit_pin_screen` (pin a clip onto a screen that other footage shows while its camera moves: it adds the Screen pin effect, sets the corners and starts the track), `edit_set_transition` (the cut into a clip: type, length, parameters).
 - **Sound:** `edit_list_sounds` (audio files of the project), `edit_add_audio` (a file as an audio clip: start, track or a new
   one, in-point, speed, loop, level), `edit_split_audio` (a video clip's sound onto its own audio track). On audio
   clips `edit_set_clips` takes `soundGain`, `speed`, `in` and `loop`.

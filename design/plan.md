@@ -15,6 +15,23 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   save keeps the old file whole as `_phantasma/mv.project.before-storyboard-removal.json`.
 - `Project.plan.boards[]` — every other board `{ id, name, board: BoardItem[] }` (the array is called `board` so one
   editor, `editBoard(id, fn)`, serves both kinds). `plan.mainName` renames the default board, `plan.order` sets the order.
+- **On disk** every board, page and sub-page is a folder: `boards/<name>/board.json` with the board's pictures, clips and sounds beside
+  it, a page in a folder inside the board that holds it (`boards/ideas/shot-list/board.json`, `boards/ideas/shot-list/closeup.png`), and
+  `boards/_shared/` for what several boards show. `board.json` is `{ id, name, board, nested?, global?, layout? }` (`server/boardFiles.ts`). The
+  editor's `Project` is unchanged: the server cuts the boards out of `mv.project.json` when it is written (that keeps `plan.boards:
+  [{ id }]` for the order, `plan.main: {}`, `order`, `flow`, the timeline) and puts them back when it is read.
+  - **Pictures** land in `ideas/` first (the inbox: uploads, generation results, chat attachments — the path goes on a card). The next write
+    **files** every picture a board shows: into that board's folder when one board shows it, into `boards/_shared/` when cards on several
+    boards do (a copy of a card). A picture that something outside the boards names (a clip, the lyrics) stays where it is; one no card shows
+    stays in `ideas/`. A *reference* card (`kind: 'ref'`) points at its source card, so it needs no copy.
+  - **Renames follow**: a renamed board, or a page whose card was renamed or moved, has its folder renamed, pictures with it; every path that
+    moved is rewritten in the cards (and the editor, and its undo steps, follow: the save's answer lists `remap`). The moves are remembered in
+    `_phantasma/board-moves.json`, so an old path still finds its file (`/<old path>` is served from where the file is now; the generator
+    and footage endpoints resolve it too): a plan version saved before, the AI chat thread.
+  - A board that is gone moves its `board.json` to `boards/.trash/` (its pictures stay in its folder); a file about to change is copied to
+    `_phantasma/backups/boards/` (one per file per minute, 300 kept). A `board.json` nobody lists is a board all the same (added by hand,
+    restored from `.trash/`). A project that still holds its boards inline, or the flat `boards/<name>.json` of an earlier version, is cut
+    into folders when it is first opened (the old file is kept as `_phantasma/mv.project.before-board-files.json`).
 - **Nested pages**: a card with `page: <board id>` opens that board (its `PlanBoard.nested` is true). The card stays where
   it is on its board, with a counter of the cards on the page; opened, it is the page's heading and the page's own cards
   go below it. Which board a page sits on comes from the card that owns it (`pageOwners`, `pageChain`), so the sidebar

@@ -4,20 +4,22 @@ import * as L from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { insertPictures, insertTable, makeLink, mdExtensions, toggleLine, toggleWrap } from './mdLive';
+import { insertPictures, insertTable, makeLink, mdExtensions, toggleLine, toggleWrap, type PageSpot } from './mdLive';
 
-export const MdEditor: React.FC<{ value: string; onChange: (text: string) => void; placeholder?: string; className?: string }> = ({ value, onChange, placeholder, className }) => {
+export const MdEditor: React.FC<{ value: string; onChange: (text: string) => void; placeholder?: string; className?: string; /** the page it edits: where its pictures are filed */ spot?: () => PageSpot | null }> = ({ value, onChange, placeholder, className, spot }) => {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const pick = useRef<HTMLInputElement>(null);
   const change = useRef(onChange);
   change.current = onChange;
+  const where = useRef(spot);
+  where.current = spot;
 
   useEffect(() => {
     if (!host.current) return;
     const v = new EditorView({
       parent: host.current,
-      state: EditorState.create({ doc: value, extensions: mdExtensions({ placeholder, onChange: (t) => change.current(t) }) }),
+      state: EditorState.create({ doc: value, extensions: mdExtensions({ placeholder, onChange: (t) => change.current(t), spot: () => where.current?.() ?? null }) }),
     });
     view.current = v;
     return () => { v.destroy(); view.current = null; };

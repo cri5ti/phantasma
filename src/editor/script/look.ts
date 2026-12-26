@@ -38,7 +38,7 @@ function build(state: EditorState): DecorationSet {
     const l: Line = lines[i];
     const ln = state.doc.line(i + 1);
     if (l.kind === 'chapter') scene = null;
-    else if (l.kind === 'heading') scene = { color: placeCol(col, l.place ?? l.title ?? ''), tod: l.tod };
+    else if (l.kind === 'heading') scene = { color: placeCol(col, l.places?.[0]?.name ?? l.place ?? l.title ?? ''), tod: l.tod };
     const cls = ['sc-l', `sc-k-${l.kind}`];
     let style = '';
     if (scene && l.kind !== 'chapter') { cls.push('sc-in'); style += `--sc:${scene.color};`; }
@@ -55,7 +55,7 @@ function build(state: EditorState): DecorationSet {
     if (l.kind === 'heading') {
       if (l.text.startsWith('.') && !l.text.startsWith('..')) add(0, 1, mark('sc-hash')); // a forced heading's dot
       if (l.prefix) add(l.prefix[0], l.prefix[1], mark('sc-ie', undefined, 'double-click to change INT / EXT'));
-      if (l.placeAt) add(l.placeAt[0], l.placeAt[1], mark('sc-place', undefined, 'F2 — rename this place everywhere'));
+      for (const p of l.places ?? []) add(p.at[0], p.at[1], mark('sc-place', undefined, 'F2 — rename this place everywhere'));
       if (l.todAt) add(l.todAt[0], l.todAt[1], mark('sc-tod', undefined, 'double-click to change the time of day'));
     } else if (l.kind === 'character') {
       if (l.nameAt) add(l.nameAt[0], l.nameAt[1], mark('sc-name', `color:var(--ec)`, 'F2 — rename this character everywhere'));

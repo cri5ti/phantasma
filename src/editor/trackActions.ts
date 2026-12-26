@@ -31,7 +31,7 @@ export function sourcesFor(follower: Layer): { layer: Layer; item: MediaItem }[]
 export const sourceOf = (follower: Layer, fx: Effect) => sourcesFor(follower).find((s) => s.layer.id === P(fx, 'source'));
 
 /** the source seconds the clip shows (padded a little), as one range */
-function usedRange(src: Layer, item: MediaItem, ref: number): [number, number] {
+export function usedRange(src: Layer, item: MediaItem, ref: number): [number, number] {
   let lo = ref, hi = ref;
   for (let i = 0; i <= 48; i++) {
     const s = sourceTime(src, src.start + ((src.end - src.start) * i) / 48, item.duration);

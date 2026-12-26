@@ -21,10 +21,11 @@ Menu groups:
 - **Colour**: Color, Tones, Channels (and [Match shot](#match-shot) to set them from another clip).
 - **Key & blur**: Green screen, Edge blur.
 - **Detail**: Sharpen.
-- **Motion**: Motion track, Motion blur, Frame cadence.
+- **Frame**: Cinematic bands.
+- **Motion**: Motion track, Screen pin, Motion blur, Frame cadence.
 - **Looks**: Teal & orange, Warm film, Cool night, Bleach bypass, Faded matte, Neon pop, Mono, Sepia.
-- **Stylize**: Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Pixelate, VHS / CRT,
-  VHS rewind, Vignette, Wave, Zoom blur.
+- **Stylize**: Chromatic aberration, Cloud text, Film grain, Glitch, Glow, Handheld camera, Kaleidoscope, Lens blur,
+  Material (PBR), Pixelate, Screen glare, VHS / CRT, VHS rewind, Vignette, Wave, Zoom blur.
 - **Project**: effect shaders from the project's `shaders/effects/`.
 
 ![Effects section of a clip with the Glow effect](screenshots/edit-effects-panel.webp)
@@ -112,6 +113,19 @@ other pixel effects.
 For footage that is enlarged, start with the project's **Scaling** setting (see [Scaling](edit.md#scaling)) and add
 Sharpen on top of it.
 
+## Cinematic bands
+
+Letterbox bars: the picture is cropped to a wider ratio such as 2.39:1 by bars above and below (or to a narrower one, with
+bars at the sides). The bars are drawn over the clip's picture, so nothing is scaled: put the effect on a full-frame clip, or
+on a precomposed composition clip to band everything under it. Effects below it in the stack (grain, glow) work on the picture
+with its bands.
+
+- **Aspect ratio**: width ÷ height of what stays visible. 2.39 scope, 2.35, 2.2 (70 mm), 2, 1.85 flat, 1.78 (16:9), 1.33 (4:3).
+- **Amount**: how far the bands have closed in, 0 to 1. Key it to slide them in or out.
+- **Position**: moves the visible window inside the picture; 0 is centred.
+- **Colour**, **Opacity**: black and opaque by default; lower the opacity to let the picture show through.
+- **Softness**: fades the inner edge of the bands over this many stage pixels.
+
 ## Motion blur
 
 A camera shutter for clips that move. The clip's position, scale, rotation and 3D turns are sampled at several moments
@@ -172,6 +186,92 @@ settings, so the editor and the render match.
 - **Frame**: *Auto crop* zooms in until no edge shows. It follows *Amount*, so a modulated amount also modulates the zoom. For
   a fixed framing, turn it off and set *Extra crop*. *Edges* sets what is drawn when the picture runs out.
 
+## Screen glare
+
+Library effect (Stylize) that makes a picture look like it is seen through glass: a window and a lamp reflected in the screen,
+a veil of room light, smudges and dust. Put it on a clip that is shown on a screen, usually the one with
+[Screen pin](#screen-pin). The glare is made in the clip's own picture and the pin places it afterwards, so the reflections
+get the screen's perspective. Colours use a *screen* blend: the reflection is plain added light, so it shows on dark parts
+and disappears on white ones.
+
+It is a real reflection, not a stripe. Each pixel's view ray bounces off the glass and looks up a small room, so turning
+the **Normal** makes the window slide, change shape and fade the way it does on a real screen.
+
+- **Surface**: *Normal X / Y / Z* is the direction the glass faces in the camera's space (x right, y up, z toward the camera;
+  any length). (0, 0, 1) faces the camera head-on. *Perspective* is the angle the screen spans from the camera: small is far
+  and flat (the reflection is the same everywhere), large is close and wide (it changes across the glass). Key the normal
+  while the camera moves or the screen turns.
+- **Glass**: *Reflectivity* (0 anti-reflective, 0.5 plain glass: 4 % straight on and much more at a grazing angle),
+  *Diffusion* (0 a mirror with sharp bars, 1 a matte coating: a soft glow), *Room brightness* (a window is far brighter than
+  a monitor), *Smudges* and *Smudge size* (wipe marks that scatter light, so they show where the reflection falls),
+  *Dust* and *Dust size* (specks and scratches that catch the light, with a small star on some), *Twinkle* (how much each
+  speck flickers: it follows the clip's time, not the camera).
+- **Window**: *Window* brightness, *Direction* and *Height* (where it is, seen from the screen), *Width*, *Height of window*,
+  *Panes across* / *high* and *Bar thickness*.
+- **Lamp**: a small round light with its *Direction*, *Height*, *Size* and *Lamp colour*.
+- **Room**: *Walls and ceiling* (a dim veil, stronger when the glass faces up), *Window colour* (a cool sky or a warm sunset),
+  and **Only on the picture** (off also lights transparent parts of the clip, as glass in front of what is behind it).
+
+Smudges and dust stay fixed to the picture, so they move with the screen when it is pinned. The shader does not know where the
+camera is: the normal is set by hand or keyframes (reading it from the Screen pin's tracked corners is not wired yet).
+
+## Material (PBR)
+
+Library effect (Stylize), a more general sibling of Screen glare: a physically based surface for any clip. It uses the same
+**Normal** (x, y, z) and **Perspective**, and adds the things a material has:
+
+- **Material**: *Base colour* (multiplies the picture, and tints a metal's reflection), *Metallic*, *Roughness*, *Specular*
+  (reflectivity straight on, for non-metals), *Anisotropy* and *Grain angle* (a highlight stretched across the grain, as on
+  brushed metal or satin). *Lit picture* chooses what the picture is: 0 is a light of its own (a screen; only reflections
+  are added), 1 is paint or print lit by the key light and the environment. *Picture drives* lets the picture's brightness
+  control roughness, metallic or reflectivity, so bright parts of a print can be glossy and dark ones matte.
+- **Coat**: *Clear coat* and *Coat roughness*, a glossy layer on top (varnish, car paint).
+- **Bump**: relief *from* the picture's brightness, or a texture: *grain*, *brushed*, *hammered*. *Strength* and *Size*.
+- **Light**: one key light (*Direction*, *Height*, *Softness*, *Colour*, brightness) that makes the highlight, and *Ambient*.
+- **Environment**: what the surface reflects. Pick a still image in **Environment picture**: *panorama* is a 360° picture
+  (2:1, longitude 0 behind the camera); *picture* is an ordinary photo hanging behind the camera, spanning *Picture width*
+  degrees; *none* (or no picture) is a soft studio sky with its own three colours. *Turn* and *Tilt* rotate it, *Exposure*
+  scales it, *HDR boost* lets the brightest parts of an 8-bit picture (lamps, windows) reflect like real lights, and
+  *Mirror left-right* flips it. Roughness blurs the reflection.
+- **Output**: *Exposure*, *Amount* (mix with the untouched picture), *View* (final, the added reflection alone, or the
+  normal as colour, to see what a bump does) and **Only on the picture**.
+
+The environment picture is a still image (an image file in Media). To use a frame of footage, export it as a picture first.
+
+## Lens blur
+
+Library effect (Stylize): the shallow depth of field of a real lens. The blur is the thin-lens circle of confusion, so
+focal length, aperture, sensor size and focus distance behave like the real things, and the blur grows on both sides of the
+focus (more in front than behind). Footage has no depth of its own, so the depth comes from one of four sources. Pick it
+with **Depth from** and use **Show** to check it: *depth* (white = near), *blur* (orange behind the focus, blue in front,
+green sharp) and *focus* (the sharp zone lit green).
+
+- **Lens**: *Focal length*, *Aperture (f/)*, *Sensor width*, *Focus distance* (metres; key it for a rack focus), *Blur
+  amount* (multiplies the physics), *Largest blur* (a cap, stage px) and *Sharp tolerance* (a thin slice that stays crisp).
+- **Focus**: **Autofocus on a point** reads the depth under *Point X / Y* (averaged over *Point size*) and focuses there.
+  Key the point to move focus from one subject to another.
+- **Depth**: *Nearest* and *Farthest* (metres) are what depth 0 and 1 stand for; *Spacing* is linear or inverse (1/distance,
+  how depth maps are made). *Depth at start* / *end* choose the part of that range the source uses, *Depth curve* bends it,
+  *Bright = near* sets which way brightness and maps run.
+  - **ramp**: depth runs along a *Direction* (90° = away toward the top, a floor), with its *Middle* and *Length*.
+  - **zone**: depth changes with the distance from *Centre X / Y*, out to *Radius* (*Width / height* makes it an oval).
+  - **brightness**: the picture's own brightness is the depth, softened by *Brightness softness*. A quick cheat.
+  - **map**: a depth picture picked in **Depth map** (white = near, like Depth Anything and MiDaS). It is a still image
+    laid over the picture like *cover*, so it does not follow a moving clip.
+- **Bokeh**: *Blades* (0 = round) with *Blade roundness* and *Rotate*; *Anamorphic squeeze* (tall ovals); *Bokeh profile*
+  (creamy centre ← even → bright rim); *Donut hole* (mirror lens); *Cat's eye* (lemon shapes toward the corners); *Swirl*
+  (bokeh stretched along circles or rays, as on Petzval and Helios lenses); *Colour fringing* (purple in front of the focus,
+  green behind it).
+- **Highlights**: bright points count more when blurred, so lights become bokeh balls. *Highlight threshold* and *gain*;
+  *Blur in linear light* averages real light levels instead of gamma. Tiny lights (a few px) are smeared by *Sample
+  smoothing* before they are measured: lower the threshold or the smoothing to catch them.
+- **Quality**: *Samples* (32 draft, 128 clean), *Noise dither* (grain instead of banding), *Sample smoothing* (hides the gaps
+  between taps; 0 is exact but speckled) and *Foreground bleed* (how far a near object's blur spreads over sharp things behind
+  it; 0 is cheapest and leaves hard edges).
+
+Without a depth map every source is a guess, so set *Depth from* to match the shot first, then dial the lens. Sharp parts of
+the picture cost almost nothing; a large blur at 128+ samples is the expensive case.
+
 ## Motion track
 
 Add **Motion track** to the overlay layer and select its **Footage**. On a clear frame, choose **Trace outline**
@@ -193,6 +293,48 @@ put them, and too much smoothing rounds off quick moves.
 
 A new follower pins its centre to the outline and follows its scale and turn. **Offset X/Y** and **Scale** adjust
 the attached layer. In older projects, **Edit points** converts the saved manual poses to editable point outlines.
+
+## Screen pin
+
+Puts a clip onto a flat screen (a monitor, laptop, phone or TV) that other footage shows while its camera moves. The
+clip is laid onto the screen's four corners with the footage's perspective and follows every camera move, also when the
+screen's edges leave the frame or are hidden by something in front of them. It works for any clip kind: footage, a picture,
+a generator, a composition (a login animation, a UI mock-up, an HTML animation).
+
+1. Add **Screen pin** to the overlay clip and choose the **Footage** that shows the screen (a footage clip of the same
+   composition).
+2. Move the playhead to a frame where the **whole** screen shows and press **Place corners**. Four handles appear on the
+   player: drag them onto the corners of the screen's lit area. Soft or dark edges are fine: nudge them until the shape
+   fits, you can fine-tune later.
+3. Press **Track screen**. It runs in the background (the Jobs panel shows it): a few seconds of work per second of footage,
+   only for the part of the footage the clip uses. When it is done the pin works; scrub or play to see it.
+4. If a corner is a little off, press **Place corners** again and drag it onto the real corner. The correction is made in
+   the screen's own plane, so it holds on every frame, with no new track.
+
+The pinned clip is drawn as it always is (its own scale, fit, effects and masks) and the **whole stage rectangle** is then
+laid onto the screen: a 16:9 clip on a 16:9 screen fills it exactly. Use the clip's own Scale and Offset to fit a different
+shape. Opacity, blend mode, fades and masks work as on any clip, and a Motion blur effect includes the screen's movement.
+
+How it tracks: a grid of points on the screen's plane (the screen, a **Margin** of bezel or casing around it and, with
+**Below**, more of the same flat surface under it) is followed by [CoTracker3](https://github.com/facebookresearch/co-tracker),
+and a homography is fitted to the points that agree on each frame. The screen's corners come out of that fit, so they
+exist even when they are off-screen. This is why the track holds when the screen is partly out of frame, as long as enough of
+the flat surface still shows: on a monitor, raise **Below** to take in the chin, which is on the same plane as the glass.
+
+- **Margin / Below**: what is followed with the screen. Used the next time you track. Keep them on the screen's own plane:
+  a desk or a keyboard moves differently and would pull the fit away.
+- **Smooth**: averages the track over that many frames either side. 0 is as measured.
+- **Grow**: grows or shrinks the pinned picture about the middle of the screen (to cover or tuck under a bezel edge).
+- If the footage clip is flipped, the pinned clip is not: it still reads the right way round.
+
+Limits: the screen has to be flat. A screen that is out of frame for a long stretch, or covered, can only be followed
+through the other flat parts of the same object that still show; with none left the corners drift. Reflections and glare
+across most of the glass confuse the points, and the content of the screen itself is not used when it changes. The clip is
+not clipped to the screen shape, so a clip larger than the stage spills out of it.
+
+Needs a local Python environment, `.venv-track` (setup at the top of [analyze/track_screen.py](../analyze/track_screen.py)).
+The first track downloads the CoTracker3 weights (about 100 MB). The result is stored in `_phantasma/analysis/screen/`.
+Agents use `edit_pin_screen`.
 
 ## Shader effects
 
@@ -230,7 +372,7 @@ the whole frame.
 
 ## Precomposed compositions
 
-A composition clip is normally put together by the page, so only colour effects and Motion track work on it. Tick
+A composition clip is normally put together by the page, so only colour effects, Motion track and Screen pin work on it. Tick
 **Precompose** in the clip's Composition properties to draw the composition's clips onto one picture first (the size of the
 frame, bottom to top, with each clip's blend mode and opacity), and then run the clip's effects on it like on footage: green
 screen, edge blur, motion blur, shader effects. The clip's transform, masks, colour and fade then place that picture.
@@ -243,7 +385,7 @@ screen, edge blur, motion blur, shader effects. The clip's transform, masks, col
 
 ## Limits
 
-- Composition clips accept colour effects and Motion track only, until they are precomposed.
+- Composition clips accept colour effects, Motion track and Screen pin only, until they are precomposed.
 - During a morph transition, the incoming clip's effects apply to the morphed picture, and each picture keeps the green
   screen of its own clip. An edge blur cannot extend past the morph's pictures, so its fill is disabled for the length of the
   morph.

@@ -1,11 +1,12 @@
 // The pages of the outline: a character's, a place's, and the free pages of "Notes". Each holds a label (shown beside the
-// name), markdown, and a Plan board of its own (made the first time it is wanted, its id kept in the index; made again if it
-// was deleted). The markdown is a file of its own (script/characters|locations|pages/<name>.md, doc.ts mdOf / setMd); the
+// name), markdown, and a Plan board of its own (made when the page is shown, its id kept in the index, and taken away again
+// when the page is left with nothing on it: boards.ts). The markdown is a file of its own (script/characters|locations|other/<name>.md, doc.ts mdOf / setMd); the
 // label, the title and the board are in script.json (core/script.ts: Entity.label / board, ScriptIndex.pages).
 import { boardExists } from '../../core/plan';
 import { nodeId, type Entity, type Page } from '../../core/script';
-import { createBoard } from '../plan/actions';
+import type { ScriptFrom } from '../../core/types';
 import { store } from '../store';
+import { adopt, makeBoard } from './boards';
 import * as doc from './doc';
 
 /** what the outline can open */
@@ -36,8 +37,9 @@ export function patchPage(ref: PageRef, p: Patch) {
 export function ensurePageBoard(ref: PageRef): string | null {
   const d = pageData(ref);
   if (!d) return null;
-  if (d.board && boardExists(store.state.project, d.board)) return d.board;
-  const id = createBoard(`Script · ${d.entity?.name ?? (d.title || 'page')}`);
+  const from: ScriptFrom = { t: ref.t, id: ref.id };
+  if (d.board && boardExists(store.state.project, d.board)) { adopt(d.board, from); return d.board; }
+  const id = makeBoard(d.title || 'page', from);
   patchPage(ref, { board: id });
   return id;
 }

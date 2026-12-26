@@ -14,11 +14,14 @@ import { EDIT_TOOL_SPECS } from '../core/editTools';
 import { onFrame } from '../core/frames';
 import { baseAt, EASINGS, isAnimated, paramLabel, setKey, setMods, simplify, type ParamDef } from '../core/params';
 import { cloneLayer, newCompLayer, newGenLayer, newMediaLayer } from '../core/project';
-import { isRemapped, setRemap } from '../core/remap';
+import { isRemapped, setRemap, sourceTime } from '../core/remap';
 import { tagsOf } from '../core/tags';
 import { allLayers, canNest, containerOf, fitsTrack, hasInPoint, insertIndex, isAudioClip, isAudioTrack, newTrack, playRate, rippleClamp, rippleSet, trackFree, trimLimits, type Container } from '../core/timeline';
 import { knownTrans, prevClip, TRANSITIONS } from '../core/transitions';
 import { libraryShaders } from '../gen/userShaders';
+import { stringifyCorners } from '../core/screenTrack';
+import type { XY } from '../core/xform';
+import { trackScreen } from './screenActions';
 import { list, seconds, str, type AgentResult, type AgentTool } from './agentTools';
 import { layerDefs } from './dopesheet';
 import { newEffect, removeEffects, worksOn } from './effectActions';
@@ -762,6 +765,44 @@ export function addEffectTool(x: Record<string, unknown>): AgentResult {
   return { content: `Added ${def.name} (${type}) to ${usable.map((l) => `[${l.id}] → effect [${made.get(l.id)}]`).join(', ')}.${skipped.length ? `\nNot added (it does not work on them): ${skipped.map((l) => `[${l.id}]`).join(', ')}.` : ''}${notes.length ? `\n${notes.join('\n')}` : ''}${note ? `\n${note}` : ''}\nSet its parameters with edit_set_params (ids, effect: "${[...made.values()][0]}", params).`, summary: `added ${def.name} to ${usable.length} clip(s)` };
 }
 
+export async function pinScreenTool(x: Record<string, unknown>): Promise<AgentResult> {
+  const l = clipOf(x.id), src = clipOf(x.footage);
+  if (isLocked(cur(), l)) throw new Error(`clip [${l.id}] is locked`);
+  if (l.id === src.id) throw new Error('the clip cannot be pinned onto itself');
+  const item = src.kind === 'video' && src.media ? store.state.media.find((m) => m.id === src.media) : undefined;
+  if (!item?.width || !item.height) throw new Error(`[${src.id}] is not a footage clip with a picture (edit_list_media)`);
+  const def = effectDef('screen')!;
+  let corners: XY[] | null = null;
+  if (x.corners !== undefined) {
+    const a = list<unknown>(x.corners).map((v) => num(v, 'corners'));
+    if (a.length !== 8) throw new Error('corners: eight numbers (x, y of TL, TR, BR, BL)');
+    corners = [0, 1, 2, 3].map((i) => [a[i * 2], a[i * 2 + 1]] as XY);
+  }
+  const at = x.at === undefined ? store.time : seconds(x.at, 'at');
+  const ref = sourceTime(src, at, item.duration);
+  const e = (l.effects ?? []).find((q) => q.type === 'screen');
+  let id = e?.id ?? '';
+  edit(`Pin ${l.name} onto a screen`, (c) => {
+    const y = c.layers.find((q) => q.id === l.id);
+    if (!y) return;
+    if (!Array.isArray(y.effects)) y.effects = [];
+    let fx = y.effects.find((q) => q.type === 'screen');
+    if (!fx) { fx = newEffect('screen') as Draft<Effect>; y.effects.push(fx); }
+    id = fx.id;
+    fx.enabled = true;
+    if (fx.params.source !== src.id) { fx.params.source = src.id; delete fx.params.data; delete fx.params.dataNext; if (!corners) delete fx.params.corners; }
+    if (corners) { fx.params.corners = stringifyCorners(corners); fx.params.ref = Math.round(ref * 1000) / 1000; }
+    for (const k of ['margin', 'below', 'grow'] as const) if (x[k] !== undefined) fx.params[k] = num(x[k], k);
+  });
+  const l2 = clipOf(l.id), fx = effectOf(l2, id);
+  const out = [`Screen pin [${id}] on [${l.id}], pointed at [${src.id}].`];
+  if (x.track === false) return { content: `${out[0]}\nNot tracked yet: edit_pin_screen again with track: true (and corners, if none are placed).`, summary: 'set up a screen pin' };
+  const bad = await trackScreen(l2, fx);
+  if (bad) throw new Error(`${out[0]} ${bad}`);
+  out.push(`Following the screen (${def.name}): a background job, a few seconds of work per second of footage. The pin starts working when it is done; edit_get_clip shows the effect's state, and the Jobs panel its progress.`);
+  return { content: out.join('\n'), summary: 'pinning a clip onto a screen' };
+}
+
 export function setEffectTool(x: Record<string, unknown>): AgentResult {
   const l = clipOf(x.id);
   const c = cur();
@@ -1076,6 +1117,7 @@ const RUN: Record<string, (x: Record<string, unknown>) => AgentResult | Promise<
   edit_set_params: setParamsTool,
   edit_add_effect: addEffectTool,
   edit_set_effect: setEffectTool,
+  edit_pin_screen: pinScreenTool,
   edit_set_transition: setTransitionTool,
   edit_tracks: tracksTool,
   edit_composition: compositionTool,

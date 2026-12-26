@@ -34,7 +34,7 @@ export function setTrackShow(on: boolean) {
 
 /** open (or close) the overlay for an effect */
 export function setTrackEdit(layer: string, fx: string, mode: 'draw' | 'fix' | null) {
-  store.set(mode ? { trackEdit: { layer, fx, mode }, xform: false, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null } : { trackEdit: null });
+  store.set(mode ? { trackEdit: { layer, fx, mode }, screenEdit: null, xform: false, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null } : { trackEdit: null });
 }
 
 const through = (m: DOMMatrix, [x, y]: XY): XY => { const p = m.transformPoint(new DOMPoint(x, y)); return [p.x, p.y]; };

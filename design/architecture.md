@@ -17,6 +17,7 @@ The editor has a top-bar **mode** (`Mode` in `src/editor/store.ts`). Each stage 
 | `script` | Write the story: Fountain text in CodeMirror 6, scenes with stable ids, files per scene, registry of characters and places, versions, a Plan board of notes tied to words | `src/editor/script/*`, `src/core/{script,fountain}.ts`, `server/scriptApi.ts`, `design/script.md` |
 | `daw` | The song as stems: tracks cut into blocks at silences, tempo grid, block editing, mixer, per-track effects (Web Audio) | `src/editor/daw/*`, `src/core/daw.ts`, `/api/daw/files` (`server/projectApi.ts`) |
 | `plan` | Idea boards (multiple), image paste into `ideas/`, inline `#tags`, references → shot prompts, blocking timeline | `src/editor/plan/*`, `src/core/plan.ts`, `server/planApi.ts`, `design/plan.md` |
+| `3d` | A Blender scene from the project seen through one of its cameras, with a timeline to scrub or play, and a range of frames that is copied as JSON for a storyboard picture (a viewer: nothing is written back to the `.blend`). Blender, headless, reads the `.blend` into a compact scene (`_phantasma/blender/`); the page draws it with its own WebGL2 renderer | `src/editor/scene3d/*`, `src/core/blenderScene.ts` (format + camera maths, pure), `src/render/scene3d.ts` (loader + renderer), `src/render/sceneFiles.ts` (`readBlend`), `src/core/scene3dPic.ts` (the range's JSON, `scene3d` clip params), `src/gen/scene3d.ts` (the `scene3d` generator), `server/blenderApi.ts`, `analyze/blendscene.py` |
 | `edit` | Track timeline + Media panel: clips (footage, generators, compositions), masks, keyframes, audio modulation | `src/editor/{App,Timeline,MediaPanel,Inspector,tracks,dopesheet}.ts*`, `src/core/{timeline,params,tempo}.ts`, `src/comp/*`, `src/gen/*` |
 | `find` / `render` | Footage browser, export | `FindScreen.tsx`, `RenderScreen.tsx`, `src/render/export.ts`, `scripts/render.mjs` |
 
@@ -67,19 +68,22 @@ morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/seg
   stems/                       one audio file per instrument (DAW stage tracks; read-only, blocks only reference them)
   footage/                     media (default media folder; more in project.mediaFolders). A stock/ folder of an older project
                                stays media while it exists
-  ideas/                       raw images pasted/dropped on Plan boards (user content, commit-worthy)
+  boards/<name>/board.json     the Plan's boards: a folder per board with its pictures beside it, a page (a board a card opens) in a folder inside
+                               its board, boards/_shared/ for pictures several boards show (user content, commit-worthy; server/boardFiles.ts)
+  ideas/                       the inbox of pictures pasted/dropped/generated for cards; filed into boards/<board>/ once a board shows them
   morph/<mesh>.json            morph meshes + morph/<mesh>/<layer>/ their layer files: own pixels, painted masks,
                                refined cuts (user content; design/morph.md)
   shaders/{generators,effects,transitions}/   per-project GLSL (the library: mvgen/shaders, same layout)
   mv.project.json             the Project (see §4). Written by the editor, atomic rename, rolling backups
   lyrics/versions/<id>.json    saved sheet versions (user content: commit-worthy, NOT regenerable)
   script/script.json           the script's index: node order, merged ids, registry (characters, places), links, notes board id
-  script/n/<id>.fountain       one text file per chapter or scene (user content, plain text; script/.trash/ keeps deleted ones)
+  script/fountain/<chapter>/<scene>.fountain  one text file per chapter or scene (user content, plain text; script/.trash/ keeps deleted ones)
   history/script/<id>.json     saved script versions (index + every node's text)
   lyrics/chat.json             lyrics chat thread
+  *.blend                      Blender scenes the 3D stage shows (anywhere in the project; read in place, never written)
   _phantasma/                      generated / regenerable: analysis.json, proxies, thumbs, backups/, ai-log/,
                                lyrics/ (transcript, vocals stem), lyrics-analysis.json (AI meaning cache),
-                               fcache/ (the preview's rendered frames)
+                               fcache/ (the preview's rendered frames), blender/<file>-<key>/ (a .blend as Blender read it: scene.json + scene.bin + tex/)
   out/                         renders (exports)
   .env                         API keys (never commit; never print)
 ```
@@ -92,7 +96,7 @@ Rule: **user content lives outside `_phantasma/`; anything inside `_phantasma/` 
 Main parts: `tempo` (sections with bpm + downbeat anchor), `tracks` (bottom → top) + `layers` (the clips, each on a
 track via `layer.track`; `video | image | gen | comp`), `comps` (compositions used as media: their own tracks + clips
 on a local timeline), `mediaFolders`,
-`params` (constants or `{ $k: keyframes, $mod: modulation }`), masks, `plan` (boards of cards; `plan.main` is the default board), `lyrics` (word-timed lines, after
+`params` (constants or `{ $k: keyframes, $mod: modulation }`), masks, `plan` (boards of cards; `plan.main` is the default board; on disk the boards are the files of `boards/`, the editor holds them in the Project), `lyrics` (word-timed lines, after
 transcription), `sheet` (the lyric sheet, in beats), `markers`, `cues`.
 
 State handling (`src/editor/store.ts`): one external store; the project is an **immer** document, every change goes
@@ -223,6 +227,7 @@ renders. What the preview shows is what the file gets.
 | Tooltips | `src/editor/Tooltip.tsx`: `TooltipHost` upgrades every `title` (convention: `short text (Key) — detail`); `tip(text, detail, keys)` for explicit ones |
 | DAW stage (stems, blocks, mixer, fx) | `src/core/daw.ts` (pure: silence → blocks, tempo estimate, split/carve, grid + snap, fx defaults), `src/editor/daw/engine.ts` (decode, peaks, strips, scheduling), `effects.ts` (Web Audio graphs, any `BaseAudioContext`), `state.ts` (UI state + session edits), `Arrange.tsx` (canvas + hit-testing), `Fx.tsx` |
 | Morph transitions (layers, mattes, occlusion) | `design/morph.md` — `src/gen/morph.ts` (model + WebGL render), `morphMask.ts` (masks → baked layer textures), `morphOps.ts` (editor ops), `src/editor/MorphEditor.tsx`, `server/morphApi.ts`, `analyze/{pairflow,segworker,maps,faces}.py` |
+| 3D stage (Blender scene viewer) | `analyze/blendscene.py` (run by Blender: world-baked transforms per frame, triangles, per-frame vertices of deforming meshes, instances as objects, materials, cameras, lights, markers → `scene.json` + float32 `scene.bin`; bump `READER` in `server/blenderApi.ts` when its output changes), `server/blenderApi.ts` (`/api/blender/files`, `/api/blender/read`; cache key = path + size + date), `src/core/blenderScene.ts` (the format, frame / camera / projection maths), `src/render/scene3d.ts` (WebGL2: forward shading in Blender's light units, sun shadow map + 16 sky-visibility depth maps, per-frame deformed meshes, AgX), `src/editor/scene3d/` (state, screen, timeline) |
 | Media panel / media folders | `src/editor/MediaPanel.tsx`, `scripts/lib.mjs` (`mediaFolders`, mirrored in `server/mediaFolders.ts`) |
 | Timeline import (FCPXML from DaVinci Resolve / Final Cut) | `src/core/fcpxml.ts` (parser, pure) → `fcpxmlComp.ts` (compositions), `server/timelineApi.ts` (find, read, locate files), `src/editor/timelineImport.ts` |
 | Timeline export (FCPXML for DaVinci Resolve / Final Cut) | `src/core/fcpxmlExport.ts` (pure: project → XML, inverse of `fcpxmlComp.ts`), `server/timelineApi.ts` (`/api/timelines/write` → `timelines/`), `src/editor/timelineExport.ts`; entry points in `MediaPanel.tsx` (comp menu) and `RenderScreen.tsx` |

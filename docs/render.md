@@ -24,6 +24,23 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
 - **Bitrate**: video bitrate in Mbit/s. Blank uses the preset's value for the output size. Higher values give better quality
   and larger files.
 
+## Audio only
+
+**Output ▸ Audio only** renders just the sound, for a music service such as Spotify. The picture settings (quality, codec,
+bitrate) give way to an **Audio format**:
+
+- **WAV 16-bit · 44.1 kHz**: what Spotify and the other services ask for (CD quality). Rounded with a little dither.
+- **WAV 24-bit · 44.1 kHz**: more headroom for the service to convert from.
+- **WAV 24-bit · 48 kHz**: the video's own rate, as a master.
+
+It is the same sound the video carries: the song (or the DAW mix), the clips' own sound and the audio tracks, mixed offline
+straight at the file's sample rate (no extra resampling) and written as an uncompressed stereo WAV into `out/`, named like
+`Paper_Lanterns-audio-16bit-44.1k-2026-12-25-21-36.wav`. Timeline and Range work as for a video, so you can render one
+composition or just a section. Upload the WAV itself to the service, not an MP3 made from it.
+
+**Keep peaks under −1 dBFS** (on by default) lowers the whole mix when it is louder than that, so the service's own conversion
+doesn't clip; it never raises the level. The progress card ends with the file's peak level, and says so if the mix went over 0 dBFS.
+
 ## Running
 
 - **Render** starts the render.
@@ -44,6 +61,19 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
 - Clicking an output opens it in a new tab. The button beside it copies its full path.
 - A failed render shows its cause on the progress card: a footage file that can't be read or decoded, a shader or skeleton
   with errors. A final render never comes out silently without a part of the picture.
+
+## Prerender a composition
+
+On a composition clip, the **Composition** group has a **Prerender** tickbox next to Precompose, and under it a **Prerender**
+button with the last file and the time it was done. The button opens Render in prerender mode on that composition: the whole
+composition, quality **Final** by default, written to `footage/precomps/<composition name>.mp4` instead of `out/`. When it
+finishes the file is scanned into the footage. "Render normally instead" on the banner goes back to an ordinary render.
+
+With the tickbox on, the clip plays that video instead of drawing the composition's clips, which is much faster. Its in point,
+loop and time remap work as before, and the sound still comes from the composition. Off, or with no prerender file yet, the clip
+draws the live composition again, so you can edit the composition and switch the tickbox back off. Prerendering again replaces
+the file; if a clip still shows the old picture, reload the editor tab. An MP4
+has no transparency: a composition without a background renders on black.
 
 ## Editing app
 

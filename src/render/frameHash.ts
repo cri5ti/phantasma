@@ -6,9 +6,11 @@
 import { effectsOf } from '../core/effects';
 import { during } from '../core/frames';
 import { clipSpan } from '../core/transitions';
+import { prerenderItem } from '../core/precomp';
 import { auditionOf, containerOf, isAudioClip, isAudioTrack } from '../core/timeline';
 import type { Layer, MediaItem, Project } from '../core/types';
 import { isScriptId } from '../gen/scriptGen';
+import { isHtmlId } from '../gen/htmlGen';
 import { isShaderId } from '../gen/userShaders';
 
 /** bump when the renderer draws anything differently: every cached frame is redrawn */
@@ -54,12 +56,12 @@ function refsOf(l: Layer): string[] {
     else if (v && typeof v === 'object') for (const x of Object.values(v)) scan(x);
   };
   scan(l.params);
-  for (const e of effectsOf(l)) { scan(e.params); if (e.type === 'track' && typeof e.params.source === 'string') out.push(e.params.source); }
+  for (const e of effectsOf(l)) { scan(e.params); if ((e.type === 'track' || e.type === 'screen') && typeof e.params.source === 'string') out.push(e.params.source); }
   for (const m of l.masks) scan(m.params);
   return out;
 }
 
-const usesShaders = (l: Layer) => isShaderId(l.gen) || isScriptId(l.gen) || isShaderId(l.trans?.type) || effectsOf(l).some((e) => isShaderId(e.type)) || l.masks.some((m) => isShaderId(m.gen));
+const usesShaders = (l: Layer) => isShaderId(l.gen) || isScriptId(l.gen) || isHtmlId(l.gen) || isShaderId(l.trans?.type) || effectsOf(l).some((e) => isShaderId(e.type)) || l.masks.some((m) => isShaderId(m.gen));
 
 export class FrameHasher {
   private memo: { inp: HashInputs; global: string; spans: { id: string; start: number; end: number }[]; seg: Map<string, { hash: string; persist: boolean }> } | null = null;
@@ -101,7 +103,7 @@ export class FrameHasher {
         seen.add(l.id);
         parts.push(js(l));
         if (l.media) parts.push(js(inp.media.find((x) => x.id === l.media) ?? null));
-        if (l.kind === 'comp') { parts.push(js(p.comps ?? null)); shaders = true; }
+        if (l.kind === 'comp') { parts.push(js(p.comps ?? null)); shaders = true; if (l.params?.prerender === true && l.comp) parts.push(js(prerenderItem(p, inp.media, l.comp) ?? null)); }
         if (l.gen === 'lyrics') parts.push(js(p.lyrics ?? null));
         if (usesShaders(l)) shaders = true;
         if (l.trans?.type === 'morph') persist = false;
@@ -112,6 +114,7 @@ export class FrameHasher {
       if (active.some((l) => l.kind === 'comp')) {
         for (const comp of p.comps ?? []) for (const l of comp.layers) {
           if (l.media) parts.push(js(inp.media.find((x) => x.id === l.media) ?? null));
+          if (l.kind === 'comp' && l.params?.prerender === true && l.comp) parts.push(js(prerenderItem(p, inp.media, l.comp) ?? null));
           if (l.trans?.type === 'morph') persist = false;
           if (usesShaders(l)) shaders = true;
         }

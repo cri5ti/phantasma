@@ -2,7 +2,7 @@
 //
 //   Scenes    one `block` clip per scene (`params.kind: 'scene'`), as long as the scene
 //   Action    a `block` clip per action paragraph that was given a time (`params.kind: 'action'`; one that was not has no
-//             clip) and one per label, a centered line `> he stands up <` (`params.kind: 'label'`, drawn mid-picture)
+//             clip) and one per label, a centered line `> he stands up <` (`params.kind: 'label'`, drawn in italics along the top of the picture)
 //   Dialogue  one `dialogue` clip per spoken line
 //
 // Every clip remembers the script line it follows (`Layer.script = { node, line }`; the scene itself is line −1) and the
@@ -17,14 +17,15 @@ import {
   type Item, type Layout, type Pace, type Ripple, type Scene, type SceneLayout,
 } from './storyboard';
 import { adaptWords, formatWords, parseWords, scaleWords, seedWords, tokensOf } from './storyboardWords';
-import { followAnchors, isPicture, packPictures, sortTracks } from './storyboardPics';
+import { followScenes } from './storyboardPics';
+import { isPicTrackId, SB_TRACK, sortTracks } from './storyboardTracks';
 import type { ScriptNode } from './script';
 import type { Comp, Layer, Project, Track } from './types';
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const uid = (p: string) => `${p}${Math.random().toString(36).slice(2, 8)}`;
 
-export const SB_TRACK = { scene: 'sb_scene', action: 'sb_action', dialogue: 'sb_dialogue', pictures: 'sb_pic' } as const;
+export { SB_TRACK };
 const TRACKS: Track[] = [
   { id: SB_TRACK.scene, name: 'Scenes' },
   { id: SB_TRACK.action, name: 'Action' },
@@ -33,8 +34,8 @@ const TRACKS: Track[] = [
 ];
 
 export const isStoryboard = (c: { kind?: string } | null | undefined): boolean => c?.kind === 'storyboard';
-/** the project's storyboard comp (there is one at most) */
-export const storyboardOf = (p: Pick<Project, 'comps'>): Comp | undefined => p.comps?.find((c) => c.kind === 'storyboard');
+/** the project's storyboard master: its settings, and the scene comps in order (core/storyboardScenes.ts; there is one at most) */
+export const storyboardOf = (p: Pick<Project, 'comps'>): Comp | undefined => p.comps?.find((c) => c.kind === 'storyboard' && typeof c.storyboard?.scene !== 'string');
 
 export interface SyncOpts {
   pace?: Pace;
@@ -42,6 +43,12 @@ export interface SyncOpts {
   colorOf?: (speaker: string) => string;
   /** the ripple edit mode (default: the comp's, else on) */
   ripple?: boolean;
+  /** the script as it was at the last sync: with it the paragraphs nobody timed are known too, so a timed paragraph that is
+   *  rewritten or deleted is not mistaken for one of them (its time would jump to the first untimed paragraph near it) */
+  prev?: ScriptNode[];
+  /** the scenes (their script nodes) that were made longer or shorter by hand: their pictures are scaled with them (any other scene's
+   *  pictures keep their place from its start) */
+  scale?: Set<string>;
 }
 
 const hue = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; };
@@ -176,8 +183,9 @@ function pack(l: Layout) {
 }
 
 /** the layout the comp holds, answered to the script as it is now (word delta per line, ripple per `ripple`) */
-export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple: Ripple): Layout {
+export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple: Ripple, prev?: ScriptNode[]): Layout {
   const scenes = extract(nodes);
+  const was = prev ? new Map(extract(prev).map((s) => [s.node, s])) : null;
   let L: Layout = { total: old.total, scenes: old.scenes.map((s) => ({ ...s, items: s.items.map((p) => ({ ...p })) })) };
   // every scene the script still has: its items follow the lines
   for (const sc of scenes) {
@@ -186,7 +194,14 @@ export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple:
     const cur = L.scenes[si];
     cur.scene = { ...sc, items: [] };
     // in script order (an action paragraph or a label may sit anywhere in time)
-    const before = cur.items.map((p) => p.item).sort((a, b) => a.index - b.index);
+    const timed = cur.items.map((p) => p.item).sort((a, b) => a.index - b.index);
+    // every paragraph as it was, when the clips agree with the old text (else only the timed ones are known)
+    let before = timed;
+    const oldItems = was?.get(sc.node)?.items;
+    if (oldItems) {
+      const mapped = oldItems.map((pi) => timed.find((t) => t.index === pi.index && t.kind === pi.kind && t.text === pi.text));
+      if (timed.every((t) => mapped.includes(t))) before = oldItems.map((pi, k) => mapped[k] ?? pi);
+    }
     // a scene that ends where its last item does stays that way (a shorter line shortens it); one with dead space at its end keeps it
     const endOf = (s: SceneLayout) => s.items.reduce((m, p) => Math.max(m, p.start + p.dur), s.start);
     const tight = ripple.on && cur.items.length > 0 && Math.abs(endOf(cur) - (cur.start + cur.dur)) < 2e-3;
@@ -199,6 +214,7 @@ export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple:
         if (ii >= 0) L = removeItem(L, si, ii, ripple);
       } else if (o.op === 'keep') {
         const ii = at(o.i);
+        if (ii < 0) continue; // a paragraph nobody timed
         const nu = sc.items[o.k];
         const p = L.scenes[si].items[ii];
         const was = before[o.i];
@@ -293,7 +309,8 @@ export function writeLayout(comp: Comp, L: Layout, o: SyncOpts = {}): Comp {
   };
   for (const s of L.scenes) {
     const sides = sidesOf(s.scene.items.length ? s.scene.items : s.items.map((p) => p.item));
-    const hasContent = s.scene.kind !== 'chapter' && (s.dur > 0 || s.items.length > 0);
+    // a chapter heading has no clip of its own, unless something is written under it before its first scene (it times that like a scene)
+    const hasContent = s.items.length > 0 || (s.scene.kind !== 'chapter' && s.dur > 0);
     if (hasContent) {
       const l = base(s.layer, 'block', SB_TRACK.scene, s.scene.title || 'Scene', s.start, s.dur);
       l.script = { node: s.scene.node, line: -1 };
@@ -342,13 +359,15 @@ export function writeLayout(comp: Comp, L: Layout, o: SyncOpts = {}): Comp {
   const kept = comp.layers.filter((l) => !keep.has(l.id) && !(l.script && (l.gen === 'dialogue' || l.gen === 'block')));
   const have = new Set(comp.tracks.map((t) => t.id));
   const tracks = [...comp.tracks];
-  for (const t of TRACKS) if (!have.has(t.id)) tracks.push({ ...t });
-  // pictures anchored to an element that moved move with it (free ones stay)
-  const moved = followAnchors(comp.layers, layers, kept);
-  // the storyboard's own tracks sit at the bottom (pictures, then scenes, action, dialogue); other tracks the person added stay above them
+  // the script's tracks are always there; the first picture track only when there is none (the others are the person's)
+  for (const t of TRACKS) if (!have.has(t.id) && (t.id !== SB_TRACK.pictures || !tracks.some((x) => isPicTrackId(x.id)))) tracks.push({ ...t });
+  // pictures keep their place in their scene (scaled with it when it was made longer or shorter by hand)
+  const scale = o.scale?.size ? new Set(comp.layers.filter((l) => l.script?.line === -1 && o.scale!.has(l.script.node)).map((l) => l.id)) : undefined;
+  const moved = followScenes(comp.layers, layers, kept, scale);
+  // the picture tracks below, in the person's order; the script's (scenes, action, dialogue) on top
   const out: Comp = { ...comp, tracks: sortTracks(tracks), layers: [...layers, ...moved] };
   out.duration = Math.max(1, r3(Math.max(L.total, ...moved.map((l) => l.end))));
-  return moved.some(isPicture) ? packPictures(out) : out;
+  return out;
 }
 
 // ---- entry points ---------------------------------------------------------------------------------------------------
@@ -366,7 +385,7 @@ export function newStoryboard(nodes: ScriptNode[], o: SyncOpts = {}, name = 'Sto
 /** the comp after the script changed: words kept / removed / inserted decide what happens to each line's time.
  *  Returns the same object when nothing changes. */
 export function syncStoryboard(comp: Comp, nodes: ScriptNode[], o: SyncOpts = {}): Comp {
-  const L = syncLayout(readLayout(comp), nodes, paceOf(comp, o), rippleOf(comp, o));
+  const L = syncLayout(readLayout(comp), nodes, paceOf(comp, o), rippleOf(comp, o), o.prev);
   const next = writeLayout(comp, L, o);
   return JSON.stringify(next) === JSON.stringify(comp) ? comp : next;
 }

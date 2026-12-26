@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { movedPath } from './boardFiles';
 import { jobs, killTree, type Tracked } from './jobs';
 
 type Send = (res: any, code: number, body: unknown) => void;
@@ -164,7 +165,7 @@ export function imageApi(root: string, project: string) {
     // a reference image makes it an edit (DreamLite takes one source image; the result has its size)
     let ref: string | null = null;
     if (o.ref) {
-      const abs = path.resolve(project, String(o.ref));
+      const abs = path.resolve(project, movedPath(project, String(o.ref)));
       if (!abs.startsWith(project + path.sep) || !/\.(png|jpe?g|webp)$/i.test(abs) || !fs.existsSync(abs)) throw new Error(`reference image not found: ${o.ref}`);
       ref = abs;
     }
