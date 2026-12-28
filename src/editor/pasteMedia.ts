@@ -124,7 +124,7 @@ export const isFileDrag = (dt: DataTransfer) => !ownDrag && dt.types.includes('F
  * panel instead (`onDrop`), which detects what it is. `onOver` tells whether such a drag is over the window (the
  * "drop to import" hint).
  */
-export function guardFileDrops(onDrop: (files: File[]) => void, onOver: (over: boolean) => void) {
+export function guardFileDrops(onDrop: (dt: DataTransfer) => void, onOver: (over: boolean) => void) {
   let hide: ReturnType<typeof setTimeout> | undefined;
   const stray = (e: DragEvent) => !(e.defaultPrevented || !e.dataTransfer?.types.includes('Files') || (e.target as HTMLElement | null)?.closest?.('textarea, input, [contenteditable="true"]'));
   window.addEventListener('dragover', (e) => {
@@ -140,7 +140,6 @@ export function guardFileDrops(onDrop: (files: File[]) => void, onOver: (over: b
     onOver(false);
     if (!stray(e)) return;
     e.preventDefault();
-    const files = [...e.dataTransfer!.files];
-    if (files.length) onDrop(files);
+    if (e.dataTransfer!.files.length) onDrop(e.dataTransfer!);
   });
 }

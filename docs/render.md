@@ -66,7 +66,7 @@ doesn't clip; it never raises the level. The progress card ends with the file's 
 
 On a composition clip, the **Composition** group has a **Prerender** tickbox next to Precompose, and under it a **Prerender**
 button with the last file and the time it was done. The button opens Render in prerender mode on that composition: the whole
-composition, quality **Final** by default, written to `footage/precomps/<composition name>.mp4` instead of `out/`. When it
+composition, quality **Final** by default, written to `media/precomps/<composition name>.mp4` instead of `out/`. When it
 finishes the file is scanned into the footage. "Render normally instead" on the banner goes back to an ordinary render.
 
 With the tickbox on, the clip plays that video instead of drawing the composition's clips, which is much faster. Its in point,

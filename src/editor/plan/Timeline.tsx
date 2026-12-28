@@ -20,6 +20,7 @@ import { blockCards } from './blocks';
 import { Img } from './Card';
 import { ContextMenu, type MenuItem } from './Menu';
 import { canvasView, pl, usePlan } from './state';
+import { wheelZoom } from '../wheelZoom';
 
 /** the ruler's own height (time labels); an expanded cue bar adds its rows above */
 const RULER0 = 22;
@@ -227,7 +228,7 @@ export const PlanTimeline: React.FC<{ boardId: string }> = ({ boardId }) => {
       const r = el.getBoundingClientRect();
       const px = e.clientX - r.left;
       const z0 = zRef.current;
-      const z1 = Math.max(2, Math.min(400, z0 * Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.01)));
+      const z1 = Math.max(2, Math.min(400, z0 * wheelZoom(Math.max(-50, Math.min(50, e.deltaY)), 0.01)));
       pendingScroll.current = ((el.scrollLeft + px) / z0) * z1 - px;
       setPxs(z1);
     };

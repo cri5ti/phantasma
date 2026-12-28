@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mediaFolders } from './mediaFolders';
+import { firstMediaDir } from './mediaFolders';
 import { PRECOMP_SUBDIR } from '../src/core/precomp';
 
 type Send = (res: any, code: number, body: unknown) => void;
@@ -39,8 +39,8 @@ export function exportApi(project: string) {
       const b = await json();
       const name = path.basename(String(b.name ?? '')).replace(/[^\w.\- ]+/g, '_');
       if (!name || !/\.(mp4|mov|png|webm|wav)$/i.test(name)) { send(res, 400, { error: 'a file name ending in .mp4 / .png / .wav is needed' }); return true; }
-      // dest 'precomps': a prerendered composition goes into the first media folder (footage/precomps/), not out/
-      const dir = b.dest === 'precomps' ? path.join(project, mediaFolders(project).folders[0] ?? 'footage', PRECOMP_SUBDIR) : OUT;
+      // dest 'precomps': a prerendered composition goes into the first media folder (media/precomps/), not out/
+      const dir = b.dest === 'precomps' ? path.join(project, firstMediaDir(project), PRECOMP_SUBDIR) : OUT;
       fs.mkdirSync(dir, { recursive: true });
       const id = randomUUID();
       const file = path.join(dir, name);

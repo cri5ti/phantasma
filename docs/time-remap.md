@@ -45,7 +45,7 @@ motion.
     is compiled on first use with the Xcode command line tools.
   - **RAFT**: optical flow plus our own in-between builder, with every setting (flow size, iterations, occlusion…). From
     0.3 s per source frame (Balanced) to several seconds (Max).
-- The flow is stored in `_phantasma/flow/`. Both engines need the `.venv-flow` environment ([Getting started](getting-started.md#local-ai-tools)).
+- The flow is stored in `derived/optical-flow/`. Both engines need the `.venv-flow` environment ([Getting started](getting-started.md#local-ai-tools)).
 
 > [!NOTE]
 > In the editor, reverse playback and speeds under 1/16× play by seeking, so they can look less smooth than in the render.

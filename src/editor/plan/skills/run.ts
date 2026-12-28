@@ -11,7 +11,9 @@ import { dismissGen } from '../../jobs';
 import { store } from '../../store';
 import { editBoard, nextFree } from '../actions';
 import { fetchGateways, fetchModels, submitSpec } from '../gen/api';
-import { gen, useSettings } from '../gen/state';
+import { gen, pickGateway, useSettings } from '../gen/state';
+import { useSetting } from '../../settingsStore';
+import { llmFor } from '../../usePersist';
 import { noteJobs, pokeGenWatch } from '../gen/watch';
 import { pl } from '../state';
 import { refreshSkills, skillsNow } from './state';
@@ -22,17 +24,14 @@ const CARD_W = 280;
 
 export interface TextChoice { gateway: GatewayInfo; model: ModelInfo; params: Record<string, unknown> }
 
-const llmChoice = (): { provider?: string; model?: string } => { try { return JSON.parse(localStorage.getItem('mv.llm') ?? '{}') ?? {}; } catch { return {}; } };
-
 /** the gateway and model of Generate → Text, picked the way that bar picks them */
 export async function chosenText(): Promise<TextChoice> {
   const offered = (await fetchGateways()).filter((g) => g.whats.includes('text'));
   const s = gen.get().s;
-  // nothing chosen yet: the fake one, so that nothing is spent by accident
-  const gateway = offered.find((g) => g.id === s.gateway.text && g.available) ?? offered.find((g) => g.id === 'fake') ?? offered.find((g) => g.available);
+  const gateway = pickGateway(offered, 'text');
   if (!gateway) throw new Error('no gateway that writes text is set up');
   const { models } = await fetchModels(gateway.id, 'text');
-  const llm = llmChoice();
+  const llm = llmFor('plan'); // no model picked under Generate → Text: the card tools' model
   const preferred = gateway.id === (llm.provider === 'openai' ? 'openai' : 'anthropic') ? llm.model : undefined;
   const fav = Array.isArray(s.fav[gateway.id]) ? s.fav[gateway.id] : [];
   const model = models.find((m) => m.id === s.model[`${gateway.id}:text`]) ?? models.find((m) => m.id === preferred) ?? models.find((m) => fav.includes(m.id)) ?? models[0];
@@ -51,7 +50,8 @@ function choiceFor(key: string): Promise<TextChoice> {
 /** the model a run would use, for the cards to say */
 export function useTextChoice(): TextChoice | undefined {
   const s = useSettings();
-  const key = `${s.gateway.text}|${s.model[`${s.gateway.text ?? 'fake'}:text`]}`;
+  const gw = useSetting('gen.gateway.text');
+  const key = `${gw}|${s.model[`${gw}:text`]}`;
   const [c, setC] = useState<TextChoice>();
   useEffect(() => { let alive = true; choiceFor(key).then((x) => alive && setC(x), () => alive && setC(undefined)); return () => { alive = false; }; }, [key]);
   return c;
@@ -88,7 +88,7 @@ export function buildRun(skill: Skill, run: CardSkill, boardId: string, choice: 
     what: 'text', gateway: choice.gateway.id, model: choice.model.id, params: choice.params, refs,
     prompt: withManifest(x.text, refs.filter((r) => r.role !== 'off')),
     template: `/${skill.name} ${args}`.trim(),
-    from: { board: boardId, cards: run.sel }, invalid: [...new Set(x.invalid.map((i) => i.token))],
+    from: { board: boardId, cards: run.sel, used: x.used }, invalid: [...new Set(x.invalid.map((i) => i.token))],
     skill: { name: skill.name, scope: skill.scope, output: skill.output, instructions: skill.instructions, mayAsk: mayAsk(skill, run), answers: run.answers, round: run.round, refine: run.refine },
   };
   return { spec, carry: x.carry, invalid: x.invalid };

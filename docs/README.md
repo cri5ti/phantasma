@@ -13,8 +13,10 @@ are in [design/](../design/).
 ## Setup
 
 - [Getting started](getting-started.md): requirements, installation, project folders, API keys, local AI tools, command line
-- [Project manager](project-manager.md): listing, filtering, creating and opening projects
+- [Project manager](project-manager.md): listing, filtering, creating and opening projects; the status page (versions,
+  AI services and keys, models, Python, programs)
 - [Interface](interface.md): top bar, view menu, panels, save state
+- [Settings](settings.md): every page of the Settings dialog; project settings and settings for every project; `.env` files
 
 ## Stages
 
@@ -26,6 +28,7 @@ are in [design/](../design/).
 - [DAW](daw.md): stems, blocks, mixing, effects, mix to video
 - [Wave](wave.md): one block or the song edited down to the sample, volume curve, bake
 - [3D](3d.md): a Blender scene seen through its cameras, with a timeline to scrub through it
+- [POC](poc.md): a 3D scene worked out from reference pictures, blocked with shapes and seen from new cameras (experimental)
 - [Media](media.md): library, tile splitting
 - [Edit](edit.md): player, timeline, tracks, clips, inspector, tempo map, masks, analyzers
   - [Animation](animation.md): keyframes, dopesheet, graph, easings, audio modulation

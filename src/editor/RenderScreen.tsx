@@ -1,11 +1,14 @@
 // Render stage: presets (preview / draft / final), range, encoding, live progress with ETA, outputs. The export runs in
 // this page with the renderer the preview uses (render/export.ts): what the editor shows is what the file gets.
+import { ensureStemMixes } from './daw/stemMix';
+import { toast } from './toast';
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { exportTimeline } from './timelineExport';
 import { usePersist } from './usePersist';
-import { fmtTime, store, useStore, type Mode } from './store';
-import { AUDIO_FORMATS, exportAudio, exportVideo, PRESETS as EXPORT_PRESETS, type ExportPreset, type ExportProgress } from '../render/export';
+import { fmtLen, fmtSecs, fmtTime, store, useStore, type Mode } from './store';
+import { AUDIO_FORMATS, exportAudio, exportVideo, presetOf, PRESETS as EXPORT_PRESETS, type ExportPreset, type ExportProgress } from '../render/export';
+import { setSetting, useSetting } from './settingsStore';
 import { mixState } from './daw/mixdown';
 import { feedsVideo } from '../core/daw';
 import { getPlayer } from './previewCache';
@@ -47,9 +50,15 @@ export function etaSeconds(j: Job): number | null {
   return j.eta ?? null;
 }
 
+/** the stem audios' mixes as their sessions are now; false (and why) when one can't be made: no render with an old mix */
+async function mixesReady(): Promise<boolean> {
+  try { await ensureStemMixes(); return !job.running; } catch (e: any) { toast(`⚠ not rendered: a stem audio could not be mixed: ${e?.message ?? e}`); return false; }
+}
+
 // ---- starting a render ---------------------------------------------------------------------------------
 export async function startRender(opts: { preset?: ExportPreset; from?: number; to?: number; mbps?: number; codec?: 'avc' | 'hevc'; still?: number; comp?: string | null; name?: string; dest?: 'out' | 'precomps' }) {
   if (job.running) return;
+  if (!(await mixesReady())) return;
   await store.save();
   // the preview stops playing (the export wants the machine)
   getPlayer().pause();
@@ -76,6 +85,7 @@ export async function startRender(opts: { preset?: ExportPreset; from?: number; 
 /** the sound alone as a WAV (for a music service), into out/ */
 export async function startAudioRender(opts: { from?: number; to?: number; format?: string; limit?: boolean; comp?: string | null }) {
   if (job.running) return;
+  if (!(await mixesReady())) return;
   await store.save();
   getPlayer().pause();
   const s = store.state;
@@ -116,7 +126,7 @@ export function openRender(o: { prerender?: string } = {}) {
 export function usePrerender(compId: string) {
   const j = useRenderJob();
   const name = useStore((s) => precompName(s.project, compId));
-  const [list, setList] = useState<{ dir: string; files: { name: string; rel: string; size: number; mtime: number }[] }>({ dir: `footage/${PRECOMP_SUBDIR}`, files: [] });
+  const [list, setList] = useState<{ dir: string; files: { name: string; rel: string; size: number; mtime: number }[] }>({ dir: `media/${PRECOMP_SUBDIR}`, files: [] });
   useEffect(() => { fetch('api/precomps').then((r) => r.json()).then(setList).catch(() => {}); }, [j.running, j.out]);
   const mine = j.running && j.opts?.dest === 'precomps' && j.opts?.comp === compId;
   return { file: list.files.find((f) => f.name === name), name, dir: list.dir, rendering: mine ? j : null };
@@ -156,7 +166,7 @@ const treeOptions = (ns: CompNode[], path = '', seen = new Set<string>()): React
   const dup = seen.has(key);
   seen.add(key);
   return [
-    <option key={at} value={key} disabled={dup}>{'\u00a0\u00a0\u00a0'.repeat(depth)}{depth ? '└ ' : ''}{n.name} · {fmtTime(n.duration)}</option>,
+    <option key={at} value={key} disabled={dup}>{'\u00a0\u00a0\u00a0'.repeat(depth)}{depth ? '└ ' : ''}{n.name} · {fmtLen(n.duration)}</option>,
     ...treeOptions(n.children, at, seen),
   ];
 });
@@ -172,19 +182,27 @@ export const RenderScreen: React.FC = () => {
   const [kind, setKind] = usePersist<'video' | 'audio'>('mv.render.kind', 'video');
   const [aFormat, setAFormat] = usePersist<string>('mv.render.audioFormat', 'streaming');
   const [aLimit, setALimit] = usePersist<boolean>('mv.render.audioLimit', true);
-  const [preset0, setPreset0] = usePersist<ExportPreset>('mv.render.preset', 'draft');
+  // the preset, codec and bitrate are settings (Settings → Playback & render → Render): chosen here, kept there
+  const preset0 = useSetting('render.preset');
+  const setPreset0 = (v: ExportPreset) => setSetting('render.preset', v);
   const [prePreset, setPrePreset] = usePersist<ExportPreset>('mv.prerender.preset', 'final');
-  // prerender: the composition this screen was opened on to be rendered into footage/precomps/ (whole, at its own length)
+  // prerender: the composition this screen was opened on to be rendered into media/precomps/ (whole, at its own length)
   const [pre, setPre] = useState<string | null>(() => { const w = wantPre; wantPre = null; return w; });
   const preComp = pre ? project.comps?.find((c) => c.id === pre) ?? null : null;
   const audioOnly = kind === 'audio' && !preComp;
   const preset = preComp ? prePreset : preset0;
   const setPreset = preComp ? setPrePreset : setPreset0;
   const [rangeMode0, setRangeMode] = usePersist<RangeMode>('mv.render.range', 'all');
-  const [codec, setCodec] = usePersist<'avc' | 'hevc'>('mv.render.codec', 'avc');
-  const [mbps, setMbps] = usePersist<string>('mv.render.mbps', '');
+  const codec = useSetting('render.codec');
+  const setCodec = (v: 'avc' | 'hevc') => setSetting('render.codec', v);
+  // the bitrate box: typed text ('' = automatic, 0 in the setting)
+  const mbpsSet = useSetting('render.mbps');
+  const [mbps, setMbpsText] = useState(() => (mbpsSet > 0 ? String(mbpsSet) : ''));
+  useEffect(() => { if ((Number(mbps) || 0) !== mbpsSet) setMbpsText(mbpsSet > 0 ? String(mbpsSet) : ''); }, [mbpsSet]);
+  const setMbps = (t: string) => { setMbpsText(t); setSetting('render.mbps', Number(t) > 0 ? Number(t) : 0); };
+  const aacKbps = useSetting('render.aacKbps');
   const [from, setFrom] = useState('0:00');
-  const [to, setTo] = useState(fmtTime(project.duration));
+  const [to, setTo] = useState(fmtSecs(project.duration)); // typed and parsed back: m:ss whatever the time format
   const [pLen, setPLen] = usePersist<number>('mv.render.plen', 10);
   // which timeline: the main one, or a composition on its own (the one open in Edit when there's no pick yet)
   const openComp = useStore((s) => s.comp);
@@ -209,7 +227,7 @@ export const RenderScreen: React.FC = () => {
 
   // the range this render will cover
   const dur = target.duration;
-  useEffect(() => { setTo(fmtTime(dur)); }, [comp]);
+  useEffect(() => { setTo(fmtSecs(dur)); }, [comp]);
   let range: { from?: number; to?: number } = {};
   let rangeNote = '';
   if ((rangeMode === 'ab' || rangeMode === 'playhead') && !sameAsOpen) {
@@ -227,7 +245,8 @@ export const RenderScreen: React.FC = () => {
   const a0 = range.from ?? 0, b0 = range.to ?? dur;
   const frames = Math.max(0, Math.round((b0 - a0) * project.fps));
   const invalid = !!rangeNote;
-  const pr = EXPORT_PRESETS[preset];
+  useSetting('render.presetTable'); // (re-render when the table changes)
+  const pr = presetOf(preset);
   const outW = Math.round(project.width * pr.scale / 2) * 2, outH = Math.round(project.height * pr.scale / 2) * 2;
   const autoMbps = (outW * outH * project.fps * pr.bpp) / 1e6;
 
@@ -245,7 +264,7 @@ export const RenderScreen: React.FC = () => {
       <div className="find-head">
         <button onClick={closeRender} title="back (Esc)"><L.ArrowLeft /> Back</button>
         <b>Render</b>
-        <span className="dim">{project.name}{comp ? ` · ${target.name}` : ''} · {project.width}×{project.height} @ {project.fps} fps · {fmtTime(dur)}</span>
+        <span className="dim">{project.name}{comp ? ` · ${target.name}` : ''} · {project.width}×{project.height} @ {project.fps} fps · {fmtLen(dur)}</span>
       </div>
 
       <div className="render-body">
@@ -331,7 +350,7 @@ export const RenderScreen: React.FC = () => {
                 <option value="avc">H.264</option>
                 <option value="hevc">HEVC (H.265)</option>
               </select>
-              <span className="dim">{outW}×{outH} · AAC 320 kbit/s</span>
+              <span className="dim">{outW}×{outH} · AAC {aacKbps} kbit/s</span>
             </div>
             <div className="row">
               <label className="wide">Bitrate</label>

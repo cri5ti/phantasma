@@ -4,15 +4,17 @@
 //   playing  the song's clock says which frame is due; frames are made ahead (from the cache, or drawn) and the
 //            newest ready one is shown each display refresh. Two ways to keep up (mode):
 //              drop    a frame that can't be made in time is skipped, the sound never waits
-//              buffer  every frame is shown: playing only reads cached frames (drawing on the main thread would make
-//                      the picture stutter); where the cache runs out, the song stops while the next seconds are
-//                      drawn, then plays on from there
+//              buffer  every frame is shown: while it plays, frames keep being made up to the ahead length in front of
+//                      the playhead (from the cache, or drawn), so a timeline that draws about as fast as it plays never
+//                      stops; where drawing falls behind and the frame due isn't ready, the song stops while the next
+//                      seconds are drawn, then plays on from there
 //   idle     the background fill renders upcoming frames into the cache (when switched on)
 // It speaks the small part of the old Remotion player API the editor uses (play, pause, toggle, seekTo,
 // getCurrentFrame, isPlaying, fullscreen, frameupdate / seeked / play / pause events): window.__player.
 import { Engine, type Scene } from './engine';
 import type { FrameCache } from './frameCache';
 import { SongPlayer } from './song';
+import { SETTINGS } from '../core/settings';
 
 export interface PlayerHost {
   /** the cache key of frame f, or null when it can't be cached (a key view, an isolated clip) */
@@ -74,10 +76,11 @@ export class Player {
   private stalled: { from: number; until: number } | null = null;
   /** frames that couldn't be drawn this play (buffer mode doesn't wait for them) */
   private failed = new Set<number>();
+  // (the editor sets these from Settings → Playback & render → Preview & cache)
   /** how playback keeps up: skip late frames, or wait for them */
-  mode: 'drop' | 'buffer' = 'drop';
+  mode: 'drop' | 'buffer' = SETTINGS['play.mode'].def;
   /** buffer mode: seconds made ahead before playing on */
-  bufferSecs = 3;
+  bufferSecs = SETTINGS['play.bufferSecs'].def;
   // background fill
   private fillJob = 0;
   private filling = false;
@@ -369,8 +372,9 @@ export class Player {
       if (f > b) { await sleep(10); continue; }
       if (!st && f - target > (buffer ? this.bufferLen(target) : AHEAD)) { await sleep(Math.max(4, 1000 / this.timing.fps / 2)); continue; }
       if (this.ready.has(f)) { this.nextMake = f + 1; continue; }
-      // buffer mode, playing: cached frames only; the playhead reaching this one stops to draw the next seconds
-      if (buffer && !st && !this.cachedOrNull(f)) { await sleep(8); continue; }
+      // (buffer mode, playing: frames are drawn ahead too, up to the ahead length; the playhead reaching one that isn't ready
+      // stops to draw the next seconds — tick)
+      const drawn = buffer && !st && !this.cachedOrNull(f);
       // decoding runs ahead of drawing
       for (let k = 1; k <= 2 && f + k <= b; k++) if (!this.cachedOrNull(f + k)) this.engine.prefetch(f + k);
       const m = await this.make(f);
@@ -378,6 +382,8 @@ export class Player {
       if (m) { this.ready.set(f, m); this.stats.made++; } else this.failed.add(f);
       this.nextMake = f + 1;
       if (st) this.host.onBuffer?.({ done: f - st.from + 1, total: st.until - st.from + 1 });
+      // (a frame drawn while playing: the display gets its turn before the next one)
+      else if (drawn) await sleep(0);
     }
   }
 

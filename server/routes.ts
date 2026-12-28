@@ -4,37 +4,38 @@ import { screenTrackApi } from './screenTrackApi';
 import { trackApi } from './trackApi';
 import { jobs } from './jobs';
 import { frameCacheApi } from './frameCacheApi';
-import { acceptIntoFootage, DEFAULT_MEDIA_FOLDERS, legacyStockDir, mediaFolders, mediaOnDisk, projectFolders } from './mediaFolders';
+import { acceptedDir, acceptIntoFootage, DEFAULT_MEDIA_FOLDERS, legacyStockDir, mediaFolders, mediaOnDisk, noteMade, projectFolders } from './mediaFolders';
 import fs from 'node:fs';
 import path from 'node:path';
 import { movedPath } from './boardFiles';
+import { MEDIA_FILE } from './layout';
 import { spawn } from 'node:child_process';
-import { llmStatus, transformCards, type LLMProvider } from './ai';
+import { llmStatusWithModels, transformCards, type LLMProvider } from './ai';
 import { AiLog } from './aiLog';
-import { loadEnv } from './env';
 import { lyricsApi } from './lyrics';
 import { sheetApi } from './sheetApi';
 import { historyApi } from './historyApi';
 import { ideasChatApi } from './ideasChat';
 import { imageApi } from './imageApi';
 import { sdxlApi } from './sdxlApi';
+import { kandinskyApi } from './kandinskyApi';
 import { generateApi } from './generateApi';
 import { planApi } from './planApi';
 import { skillsApi } from './skillsApi';
 import { timelineApi } from './timelineApi';
 import { blenderApi } from './blenderApi';
 import { htmlApi } from './htmlApi';
+import { childEnv } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
 export function projectRoutes(root: string, project: string) {
-  loadEnv(root, project);
   // media scan progress (parsed from the scanner's "@progress phase done total file" lines) for the Media panel
   let scanState: { running: boolean; phase: string; done: number; total: number; file: string; at: number } = { running: false, phase: '', done: 0, total: 0, file: '', at: 0 };
   const scan = () =>
     new Promise<void>((resolve, reject) => {
       scanState = { running: true, phase: 'start', done: 0, total: 0, file: '', at: Date.now() };
-      const p = spawn(process.execPath, [path.join(root, 'scripts', 'media.mjs'), project], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+      const p = spawn(process.execPath, [path.join(root, 'scripts', 'media.mjs'), project], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'], env: childEnv() });
       const tr = jobs.track({ kind: 'scan', title: 'Media scan', cancel: () => p.kill() });
       let buf = '';
       p.stdout.on('data', (d: Buffer) => {
@@ -57,7 +58,7 @@ export function projectRoutes(root: string, project: string) {
   // footage dropped into a media folder by hand: media files on disk vs. what media.json knows about
   const onDisk = () => mediaOnDisk(project);
   const known = (): Set<string> => {
-    try { return new Set(JSON.parse(fs.readFileSync(path.join(project, '_phantasma', 'media.json'), 'utf8')).media.map((m: any) => m.src)); } catch { return new Set(); }
+    try { return new Set(JSON.parse(fs.readFileSync(path.join(project, MEDIA_FILE), 'utf8')).media.map((m: any) => m.src)); } catch { return new Set(); }
   };
   let scanning: Promise<void> | null = null;
   const ai = new AiLog(project);
@@ -67,7 +68,7 @@ export function projectRoutes(root: string, project: string) {
   const skills = skillsApi(root, project);
   const timelines = timelineApi(project);
   const image = imageApi(root, project);
-  const generate = generateApi(project, ai, image, { sdxl: sdxlApi(root) });
+  const generate = generateApi(project, ai, image, { sdxl: sdxlApi(root), kandinsky: kandinskyApi(root) });
   const ideasChat = ideasChatApi(project, ai);
   const sheet = sheetApi(root, project, ai, hist);
   const flow = flowApi(root, project);
@@ -108,6 +109,7 @@ export function projectRoutes(root: string, project: string) {
       // the media folders (configured in the project, or the legacy / default ones) + suggestions
       const { folders, configured } = mediaFolders(project);
       send(res, 200, {
+        accepted: (() => { try { return acceptedDir(project); } catch { return null; } })(), // where footage from the boards goes when no folder is named
         folders, configured, stock: legacyStockDir(project), defaults: DEFAULT_MEDIA_FOLDERS,
         exists: Object.fromEntries(folders.map((f) => [f, fs.existsSync(path.join(project, f))])),
         dirs: projectFolders(project),
@@ -117,10 +119,20 @@ export function projectRoutes(root: string, project: string) {
     if (p === '/api/media/accept' && req.method === 'POST') {
       // generated pictures / clips the person accepted become footage; the client scans afterwards
       // `move`: pictures the person put on a board go to the footage themselves (the client points the cards at the new path)
-      const { paths, move } = await body();
+      // `from`: where the file was, when it had been filed into its board's folder since the client named it
+      // `dir`: a folder in the media folders (none: generated/); `names`: what to call each file (none: as it is)
+      const { paths, move, dir, names } = await body();
       try {
-        send(res, 200, { files: (Array.isArray(paths) ? paths : []).map((src: unknown) => ({ src: String(src), path: acceptIntoFootage(project, movedPath(project, String(src)), move ? 'move' : 'link') })) });
+        send(res, 200, { files: (Array.isArray(paths) ? paths : []).map((src: unknown, i: number) => { const from = movedPath(project, String(src)); return { src: String(src), from, path: acceptIntoFootage(project, from, move ? 'move' : 'link', { dir, name: Array.isArray(names) ? names[i] : undefined }) }; }) });
       } catch (e: any) { send(res, 400, { error: e?.message ?? String(e) }); }
+      return true;
+    }
+    if (p === '/api/media/made' && req.method === 'POST') {
+      // which generation footage came from; a running scan writes the whole list at its end, so it goes first
+      const { items } = await body();
+      while (scanning) await scanning.catch(() => null);
+      noteMade(project, (Array.isArray(items) ? items : []).filter((x: any) => typeof x?.src === 'string' && typeof x.made?.job === 'string'));
+      send(res, 200, { ok: true });
       return true;
     }
     if (p === '/api/media/scan' && req.method === 'POST') {
@@ -131,7 +143,7 @@ export function projectRoutes(root: string, project: string) {
       return true;
     }
     if (p === '/api/llm/status') {
-      send(res, 200, { llm: llmStatus() });
+      send(res, 200, { llm: await llmStatusWithModels() }); // with the account's Claude models
       return true;
     }
     if (p === '/api/llm/cards' && req.method === 'POST') {

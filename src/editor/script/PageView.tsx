@@ -26,9 +26,11 @@ export const PageView: React.FC<{
 }> = ({ pageRef, onClose, rename, used, onDelete }) => {
   doc.useDoc((s) => s.index); // a rename or a deleted page redraws this
   const replaced = doc.useDoc((s) => s.replaced); // the files were read again: the text is opened again
+  const written = doc.useDoc((s) => s.pagesRev); // a tool wrote a page
   const data = pageData(pageRef);
   const [md, setMd] = useState(data?.md ?? '');
-  useEffect(() => { const t = pageData(pageRef)?.md ?? ''; setMd(t); latest.current = t; pending.current = false; }, [replaced]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [opened, setOpened] = useState(0); // counts up with `md`, so the editor is rebuilt with the new text, not the old
+  useEffect(() => { const t = pageData(pageRef)?.md ?? ''; setMd(t); latest.current = t; pending.current = false; clearTimeout(timer.current); setOpened((n) => n + 1); }, [replaced, written]); // eslint-disable-line react-hooks/exhaustive-deps
   const [boardOn, setBoardOn] = useState(() => lsGet('mv.script.page.board') !== '0');
   const [boardW, setBoardW] = usePersistedSize('script.page.board', () => 460);
   const [board, setBoard] = useState<string | null>(null);
@@ -92,7 +94,7 @@ export const PageView: React.FC<{
       </div>
       <div className="sc-pg-body">
         <div className="sc-pg-text">
-          <MdEditor key={`${refKey}:${replaced}`} value={md} onChange={typed} spot={() => doc.spotOf(pageRef.id)}
+          <MdEditor key={`${refKey}:${opened}`} value={md} onChange={typed} spot={() => doc.spotOf(pageRef.id)}
             placeholder={'Write whatever belongs on this page. It is markdown, shown as you write it: # headings, - lists, **bold**, *italic*, > quotes, `code`, [links](https://…).\n\nFor a character: who they are, what they want, what they fear, how they speak. For a place: what it looks like, the light, the sounds, what happens there.'} />
         </div>
         {boardOn && board ? (

@@ -40,7 +40,7 @@ const EffectMenu: React.FC<{ clips: Layer[] }> = ({ clips }) => {
       [
         { title: 'Colour', items: builtIn('color', 'tones', 'channels') },
         { title: 'Key & blur', items: builtIn('key', 'edgeblur') },
-        { title: 'Detail', items: builtIn('sharpen') },
+        { title: 'Detail', items: builtIn('sharpen', 'compression') },
         { title: 'Frame', items: builtIn('bands') },
         { title: 'Motion', items: builtIn('track', 'screen', 'motionblur', 'cadence') },
       ],

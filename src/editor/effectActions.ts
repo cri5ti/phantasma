@@ -9,8 +9,13 @@ import { EFFECTS, type EffectDef } from '../comp/effects';
 import { acceptsCadence } from '../comp/effects/cadence';
 import { insp } from './insp';
 import { store } from './store';
+import { getSetting } from './settingsStore';
 
 export const newEffect = (type: string, params: Record<string, Prim> = {}): Effect => ({ id: uid('fx'), type, enabled: true, params: type === 'track' ? { mode: 'pin', tScale: true, tRot: true, ...params } : params });
+/** an effect added afresh (not pasted): a green screen starts on the key colour of Settings → Stages → Tracking (written into
+ *  it, so changing the setting leaves the clips keyed before alone) */
+export const addedEffect = (type: string, params: Record<string, Prim> = {}): Effect =>
+  newEffect(type, type === 'key' ? { kColor: getSetting('chroma.color'), ...params } : params);
 
 /** a composition has no pixels of its own to key or blur until it is precomposed: before that only colour effects and tracks work on it */
 export const worksOn = (l: Pick<Layer, 'kind' | 'params'>, def: Pick<EffectDef, 'kind'>) =>
@@ -32,7 +37,7 @@ function editClips(ids: string[], fn: (list: Draft<Effect>[], l: Draft<Layer>) =
 const reveal = () => insp.setOpen('Effects', true);
 
 export function addEffect(ids: string[], type: string) {
-  editClips(ids, (list, l) => { if (worksOn(l, kindOf(type))) list.push(newEffect(type) as Draft<Effect>); });
+  editClips(ids, (list, l) => { if (worksOn(l, kindOf(type))) list.push(addedEffect(type) as Draft<Effect>); });
   reveal();
 }
 

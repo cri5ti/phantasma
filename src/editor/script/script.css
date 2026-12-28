@@ -99,10 +99,9 @@
 .sc-look-screenplay .sc-k-heading::after { display: none; }
 .sc-look-screenplay .sc-k-heading .sc-ie { background: none; color: inherit; padding: 0; }
 .sc-look-screenplay .sc-k-chapter { font-size: 1em; font-weight: 700; text-transform: uppercase; text-decoration: underline; border-top: 0; padding-top: 1.2em; }
-.sc-look-screenplay .sc-k-character { font-size: 1em; letter-spacing: 0; padding-left: 38% !important; }
-.sc-look-screenplay .sc-k-character .sc-name { color: inherit !important; }
-.sc-look-screenplay .sc-k-dialogue, .sc-look-screenplay .sc-k-paren { box-shadow: none; margin-left: 0; padding-left: 24% !important; padding-right: 22% !important; }
-.sc-look-screenplay .sc-k-paren { padding-left: 31% !important; }
+.sc-look-screenplay .sc-k-character { font-size: 1em; letter-spacing: 0; padding-left: 23% !important; }
+.sc-look-screenplay .sc-k-character .sc-name { color: color-mix(in srgb, var(--ec, var(--ed-fg)) 65%, white) !important; } /* the same hue as the speech below, brighter */
+.sc-look-screenplay .sc-k-dialogue, .sc-look-screenplay .sc-k-paren { box-shadow: none; margin-left: 0; padding-left: 14.5% !important; padding-right: 22% !important; }
 .sc-look-screenplay .sc-k-transition { letter-spacing: 0; font-size: 1em; }
 .sc-look-screenplay .sc-ment { text-decoration: none; }
 .sc-look-screenplay .sc-k-lyric { background: none; }
@@ -120,6 +119,7 @@
 .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 3px 10px; display: flex; gap: 12px; }
 .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent-2); color: #fff; }
 .cm-tooltip.cm-tooltip-autocomplete .cm-completionDetail { margin-left: auto; opacity: .7; font-style: normal; }
+.cm-tooltip.cm-tooltip-autocomplete > ul > completion-section { padding: 5px 10px 2px !important; border-bottom: 0 !important; opacity: 1 !important; color: var(--fg-dim); font-size: 10px; }
 .cm-tooltip.cm-tooltip-autocomplete .cm-completionMatchedText { text-decoration: none; font-weight: 700; }
 
 /* ---- renaming where things stand ---- */
@@ -305,6 +305,7 @@
 .sb-rs:hover { background: color-mix(in srgb, var(--accent-2) 40%, transparent); }
 .sb-grid { position: relative; display: flex; width: max-content; min-width: 100%; }
 .sb-ruler { position: relative; flex: none; width: 48px; border-right: 1px solid var(--line); box-sizing: border-box; background: var(--bg-1); }
+.sb-cache { position: absolute; right: 0; width: 3px; background: #3ddc97; z-index: 3; pointer-events: none; }
 .sb-tick { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid color-mix(in srgb, var(--fg-dim) 22%, transparent); }
 .sb-tick span { position: absolute; right: 4px; top: 1px; font: 9px ui-monospace, monospace; color: var(--fg-dim); opacity: .7; }
 .sb-scene { position: absolute; left: 0; right: 0; box-sizing: border-box; border-top: 1px solid var(--accent-2); background: color-mix(in srgb, var(--accent-2) 9%, transparent); overflow: visible; z-index: 2; cursor: pointer; }
@@ -377,9 +378,10 @@
 .sb-pv-c { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; cursor: pointer; }
 .sb-pv-ts { position: absolute; right: 12px; bottom: 8px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; text-shadow: 0 1px 3px #000, 0 0 8px #000a; pointer-events: none; }
 .sb-pv-ts small { opacity: .6; font-size: .7em; }
-.sb-pv-b, .sb-pv-p { position: absolute; left: 8px; top: 6px; font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #000b; color: #fff; display: inline-flex; gap: 4px; align-items: center; max-width: 80%; }
-.sb-pv-p { color: #ffb4b4; }
-.sb-pv-p svg { width: 12px; height: 12px; }
+/* as on Edit's preview: caching ahead at the top middle, a problem at the bottom left (the time is at the bottom right) */
+.sb-pv-b { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 5; padding: 3px 10px; font-size: 11px; color: var(--fg); background: #000b; border-radius: 4px; pointer-events: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sb-pv-p { position: absolute; left: 12px; bottom: 10px; z-index: 5; max-width: 60%; padding: 3px 8px; font-size: 11px; color: #ffb3b3; background: #2a1414e6; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
+.sb-pv-p svg { width: 13px; height: 13px; flex: none; }
 .sb-ph { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid #ff5a5a; z-index: 6; pointer-events: none; }
 .sb-snap { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed #ffd24a; z-index: 5; pointer-events: none; }
 .sb-ph-h { position: absolute; left: 0; top: -8px; width: 48px; height: 14px; cursor: grab; pointer-events: auto; background: linear-gradient(90deg, #ff5a5a 0 100%) left center / 100% 2px no-repeat; }
@@ -460,7 +462,7 @@ button.sc-o-tw:hover { color: var(--fg); }
 .sb-head.narrow { justify-content: center; padding: 0; }
 .sb-head.narrow button:not(.sb-unhide) { display: none; }
 /* a text column narrower than 40 px writes its text downwards */
-.sb-col.narrow .sb-clip:not(.k-pic) { writing-mode: vertical-rl; padding: 6px 2px; }
+.sb-col.narrow .sb-clip:not(.k-pic):not(.icon) { writing-mode: vertical-rl; padding: 6px 2px; }
 .sb-col.narrow .sb-text { display: block !important; max-height: 100%; -webkit-line-clamp: unset !important; overflow: hidden; text-overflow: ellipsis; line-height: 13px; }
 .sb-col.narrow .sb-who { max-height: 100%; line-height: 13px; }
 .sb-col.narrow .sb-w { justify-content: center; padding: 0; }
@@ -596,11 +598,18 @@ button.sc-o-tw:hover { color: var(--fg); }
 .sc-canvas .sc-timecol { color: var(--ed-dim); }
 /* the script, element by element */
 .sc-l, .sc-k-action, .sc-k-blank, .sc-look-screenplay .sc-l, .sc-look-screenplay .sc-k-action { color: var(--ed-fg); }
+.sc-look-screenplay .sc-k-dialogue { color: color-mix(in srgb, var(--ec, var(--ed-fg)) 45%, var(--ed-fg)); } /* a tint of the speaker's own colour */
 .sc-k-chapter { color: var(--ed-key); border-top-color: var(--ed-rule); }
 .sc-k-chapter .sc-hash, .sc-hash { color: var(--ed-dim); }
 .sc-k-synopsis { color: var(--ed-comment); }
 .sc-k-heading { color: var(--ed-fn); }
 .sc-k-heading .sc-tod { color: var(--ed-var); }
+/* the place's name on a chip of its own colour (a character's name is coloured text with no chip); INT. / EXT. and the dashes step back */
+.sc-look-screenplay .sc-k-heading { color: var(--ed-dim); }
+.sc-look-screenplay .sc-k-heading .sc-place { --pc: color-mix(in srgb, var(--sc, var(--ed-fg)) 65%, white); --pb: color-mix(in srgb, var(--sc, var(--ed-fg)) 20%, transparent); color: var(--pc); background: var(--pb); box-shadow: 0 0 0 2px var(--pb); border-radius: 2px; }
+/* a place named in the text: bold, in its colour (in a speech: bold only, the speech has its speaker's colour) */
+.sc-look-screenplay .sc-pment { font-weight: 700; color: color-mix(in srgb, var(--pc) 65%, white); }
+.sc-look-screenplay .sc-k-dialogue .sc-pment { color: inherit; }
 .sc-k-character .sc-ext, .sc-k-paren { color: var(--ed-dim); }
 .sc-k-transition { color: var(--ed-ctl); }
 .sc-k-centered { color: var(--ed-str); }
@@ -664,10 +673,11 @@ button.sc-o-tw:hover { color: var(--fg); }
 .sb-head.pic.drop { box-shadow: inset 2px 0 0 var(--accent); color: var(--fg); }
 .sb-tname { flex: 1; min-width: 0; height: 18px; padding: 0 4px; font: inherit; text-transform: none; letter-spacing: 0; color: var(--fg); background: var(--bg-2); border: 1px solid var(--accent); border-radius: 3px; }
 .sb-gapline { position: fixed; z-index: 60; width: 4px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent); pointer-events: none; }
-/* a track too narrow for pictures: each clip is its icon on the colour Edit gives it */
-.sb-clip.k-pic.icon { background: color-mix(in srgb, var(--pc, #555) 70%, #000); border-color: color-mix(in srgb, var(--pc, #555) 80%, #fff 20%); display: flex; align-items: flex-start; justify-content: center; }
-.sb-clip.k-pic.icon .sb-pic-ico { width: 13px; height: 13px; margin-top: 4px; color: #fff; opacity: .9; pointer-events: none; flex: none; }
-.sb-clip.k-pic.icon .sb-lk { top: auto; bottom: 3px; }
+/* a track too narrow for pictures: each clip (a picture, a text) is its icon on the colour Edit gives it */
+.sb-clip.k-pic.icon, .sb-clip.k-label.icon { padding: 0; background: color-mix(in srgb, var(--pc, #555) 70%, #000); border: 1px solid color-mix(in srgb, var(--pc, #555) 80%, #fff 20%); display: flex; align-items: flex-start; justify-content: center; }
+.sb-clip.k-pic.icon.sel, .sb-clip.k-label.icon.sel { border-color: var(--accent-2); box-shadow: 0 0 0 1px var(--accent-2); }
+.sb-clip.icon .sb-pic-ico { width: 13px; height: 13px; margin-top: 4px; color: #fff; opacity: .9; pointer-events: none; flex: none; }
+.sb-clip.icon .sb-lk { top: auto; bottom: 3px; }
 /* the hover card of a picture */
 .sb-tip { position: fixed; z-index: 80; width: 230px; padding: 6px; display: flex; flex-direction: column; gap: 2px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 10px 30px #0009; pointer-events: none; }
 .sb-tip-img { height: 130px; border-radius: 4px; margin-bottom: 4px; background: #0b0b10 center / contain no-repeat; display: flex; align-items: center; justify-content: center; }

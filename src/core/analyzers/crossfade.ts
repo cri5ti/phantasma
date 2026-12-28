@@ -67,7 +67,7 @@ export const crossfade: Analyzer = {
           }
           const base = { analyzer: 'crossfade', comp: id, layer: b.id, name: `${a.name} → ${b.name}`, t0: b.start, t1: a.end, key: `crossfade|overlap|${a.id}|${b.id}` };
           const lap = a.end - b.start;
-          if (low < 0.9) {
+          if (low < ctx.opts.crossfadeDip) {
             out.push({
               ...base, severity: 'warn', title: `Cross fade dips to ${Math.round(low * 100)}%`,
               detail: `${clock(b.start)}: the clips overlap for ${secs(lap)} but the fades (in ${secs(b.fadeIn)}, out ${secs(a.fadeOut)}) leave neither fully there for a moment, so the background shows through. Make the fade-in no longer than the overlap, or use a transition`,

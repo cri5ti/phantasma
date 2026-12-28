@@ -14,6 +14,7 @@ import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { BUILTINS, isBuiltin, isRetiredBuiltin, SKILL_NAME, SKILL_OUTPUTS, type Builtin, type FileScope, type Skill, type SkillOutput } from '../src/core/skills';
 import type { SkillQuestion } from '../src/core/types';
+import { phantasmaHome } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -26,7 +27,7 @@ const ORDER: FileScope[] = ['project', 'global', 'starter'];
 export type SkillDirs = Record<FileScope, string>;
 export const skillDirs = (root: string, project: string): SkillDirs => ({
   project: path.join(project, 'skills'),
-  global: path.join(process.env.PHANTASMA_HOME || path.join(os.homedir(), '.phantasma'), 'skills'),
+  global: path.join(phantasmaHome(), 'skills'),
   starter: path.join(root, 'skills'),
 });
 

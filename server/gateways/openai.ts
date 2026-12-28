@@ -7,9 +7,12 @@ import OpenAI, { toFile } from 'openai';
 import { ratioOf, type Cost, type GenSpec, type GenWhat, type ModelInfo, type ParamSpec } from '../../src/core/gen';
 import { getOpenAI, openaiModels } from '../ai';
 import { checkParams, dataUrl, kb, MIME, placeRefs, refFile, typedParams, type Built, type Gateway, type ModelList, type RunCtx, type RunResult, type TextRequest } from './types';
+import { env } from '../env';
+import { setting } from '../settings';
 
-/** USD per million tokens (developers.openai.com/api/docs/pricing, read 2026-12-05); models not listed show usage only */
-const IMAGE_RATES: [RegExp, { text: number; image: number; out: number }][] = [[/^gpt-image-2(\.[56])?(-|$)/, { text: 5, image: 8, out: 30 }]];
+/** the models billed at the picture prices (USD per million tokens: Settings → AI → Generation → OpenAI picture prices); others show usage only */
+const IMAGE_MODELS = /^gpt-image-2(\.[56])?(-|$)/;
+const imageRates = () => ({ text: setting('gen.price.text'), image: setting('gen.price.image'), out: setting('gen.price.out') });
 
 const NOT_TEXT = /(image|audio|realtime|tts|transcribe|whisper|search|instruct|embedding|moderation|dall|sora|computer-use|translate|voice)/i;
 const EXTRA: ParamSpec = { key: '_extra', label: 'extra fields', type: 'json', hint: 'a JSON object merged into the request body' };
@@ -156,14 +159,14 @@ export function openaiGateway(project: string): Gateway {
   }
 
   return {
-    info: () => ({ id: 'openai', label: 'OpenAI', available: !!process.env.OPENAI_API_KEY, why: process.env.OPENAI_API_KEY ? undefined : 'set OPENAI_API_KEY in .env, then restart phantasma (npm start)', whats: ['text', 'image'], paid: true }),
+    info: () => ({ id: 'openai', label: 'OpenAI', available: !!env('OPENAI_API_KEY'), why: env('OPENAI_API_KEY') ? undefined : 'set OPENAI_API_KEY in phantasma/.env or the project’s .env', whats: ['text', 'image'], paid: true }),
     models, build, run,
-    quote: async (spec) => ({ estimated: true, note: spec.what === 'image' && IMAGE_RATES.some(([re]) => re.test(spec.model)) ? 'billed by tokens ($30 per 1M image output)' : 'billed by tokens' }),
+    quote: async (spec) => ({ estimated: true, note: spec.what === 'image' && IMAGE_MODELS.test(spec.model) ? `billed by tokens ($${imageRates().out} per 1M image output)` : 'billed by tokens' }),
   };
 }
 
 function costOf(model: string, u: any): Cost | undefined {
-  const rate = IMAGE_RATES.find(([re]) => re.test(model))?.[1];
+  const rate = IMAGE_MODELS.test(model) ? imageRates() : undefined;
   if (!rate || !u) return undefined;
   const text = u.input_tokens_details?.text_tokens ?? u.input_tokens ?? 0, image = u.input_tokens_details?.image_tokens ?? 0;
   return { usd: (text * rate.text + image * rate.image + (u.output_tokens ?? 0) * rate.out) / 1e6, estimated: true };

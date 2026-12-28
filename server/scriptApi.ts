@@ -1,31 +1,33 @@
-// /api/script/* — the project's script, as files. User content (outside _phantasma/), commit-worthy:
+// /api/script/* — the project's script, as files. User content (outside _phantasma/ and _backup/), commit-worthy:
 //   <project>/script/script.json          the index: node order, registry (characters, places), links, notes board
 //   <project>/script/fountain/<stem>.fountain  the text of one chapter or scene, named after its place and title. A chapter is a folder:
 //                                         `01-chapter-1/00-chapter-1.fountain` (its own text), `01-chapter-1/01-int-system-boot.fountain`… (its scenes,
 //                                         numbered from 1 again). The index's `files` says which node id has which stem (`01-chapter-1/01-int-system-boot`;
 //                                         a file it does not list is a node whose id is its stem). Older projects: script/n/ and script/pages/ are renamed on first use.
 //   <project>/script/characters/<name>.md the page of a character: markdown, named after it (also locations/<name>/<name>.md, other/ for places and notes)
-//   <project>/script/.trash/              files of deleted nodes and pages (nothing the app writes is ever removed for good)
+//   <project>/_backup/scripts/deleted/    files of deleted nodes and pages (nothing the app writes is ever removed for good)
 // One current script per project; its versions are snapshots in history/script/ (server/historyApi.ts).
 //   GET    /api/script                  {exists, index, indexRev, nodes:[{id,stem,text,rev}], docs:[{dir,stem,text,rev}]}  (files the index doesn't list come last)
 //   GET    /api/script/revs             {indexRev, nodes:{id: rev}, stems:{id: stem}, docs:{"dir/stem": rev}}   (is anything different on disk?)
 //   PUT    /api/script                  {index, nodes:[{id,stem,text}], docs:[{dir,stem,text}]} replace everything (import, loading a version)
 //   PUT    /api/script/index            the index (JSON); header x-rev = the revision it was read at → 409 when the file changed
 //   PUT    /api/script/fountain/<stem>  one node's text (plain body; the stem URL-encoded, its `/` too); x-rev as above
-//   DELETE /api/script/fountain/<stem>  → .trash/
+//   DELETE /api/script/fountain/<stem>  → _backup/scripts/deleted/
 //   POST   /api/script/fountain-move    {moves:[{from,to}]} rename node files (stems) all at once: a swap or a shift of the numbers works; 409 when a name is taken by another file
 //   PUT    /api/script/md/<dir>/<stem>  one page's markdown (plain body); x-rev as above; x-from = the stem it had (URL-encoded): the file is renamed first
-//   DELETE /api/script/md/<dir>/<stem>  → .trash/
+//   DELETE /api/script/md/<dir>/<stem>  → _backup/scripts/deleted/
 //   PUT    /api/script/img?name=<file>&dir=<d>&stem=<s>  a picture pasted or dropped into a page (raw body; png, jpg, webp, gif): in the page's own folder,
 //                                       script/<d>/<s>/<file> (beside <s>.md), a free name is picked → {path: "<file>"}: the page's markdown names it `![](<file>)`.
 //                                       Without dir and stem: script/img/<file> → {path: "img/<file>"} (older pages)
 //   GET    /api/script/pic/<d>/<s>/<file>  that picture;   GET /api/script/img/<file>  one of script/img/
-//   A page's folder follows its file: renamed with it (x-from), moved to .trash/ with it. Pictures of script/img/ that one page names are filed in that page's folder when the script is read.
+//   A page's folder follows its file: renamed with it (x-from), moved to the deleted files with it. Pictures of script/img/ that one page names are filed in that page's folder when the script is read.
 // Writes are atomic (tmp + rename); a file about to be overwritten with other content is first copied to
-// _phantasma/backups/script/ (at most one per file per minute, 300 kept).
+// _backup/scripts/ (at most one per file per minute, 300 kept: Settings → Project → Storage → Keep, server/retention.ts).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { BACKUP_DIR } from './layout';
+import { always, dropDeleted, keepScriptBackups } from './retention';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -47,8 +49,8 @@ const body = (req: any) => new Promise<string>((ok, bad) => { let b = ''; req.on
 export function scriptApi(project: string) {
   const dir = path.join(project, 'script');
   const nodes = path.join(dir, 'fountain');
-  const trash = path.join(dir, '.trash');
-  const backups = path.join(project, '_phantasma', 'backups', 'script');
+  const backups = path.join(project, BACKUP_DIR, 'scripts');
+  const trash = path.join(backups, 'deleted');
   const indexFile = path.join(dir, 'script.json');
   const nodeFile = (stem: string) => path.join(nodes, `${stem}.fountain`);
   const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
@@ -60,8 +62,7 @@ export function scriptApi(project: string) {
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
     const b = path.join(backups, `${name.replace(/\//g, '-')}-${stamp}`);
     if (!fs.existsSync(b)) fs.writeFileSync(b, old);
-    const all = fs.readdirSync(backups).map((x) => ({ x, t: fs.statSync(path.join(backups, x)).mtimeMs })).sort((a, b2) => a.t - b2.t);
-    for (const o of all.slice(0, Math.max(0, all.length - 300))) fs.unlinkSync(path.join(backups, o.x));
+    keepScriptBackups(project); // the newest kept: Settings → Project → Storage (files only: deleted/ is a folder in there)
   }
   function write(f: string, name: string, text: string) {
     fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -74,6 +75,7 @@ export function scriptApi(project: string) {
     if (!fs.existsSync(f)) return;
     fs.mkdirSync(trash, { recursive: true });
     fs.renameSync(f, path.join(trash, `${stem.replace('/', '-')}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.fountain`));
+    always(project, 'deleted', dropDeleted); // how long deleted files are kept: Settings → Project → Storage
   }
   const docFile = (dir: string, stem: string) => (FOLDERED.includes(dir) ? path.join(dir_(dir), stem, `${stem}.md`) : path.join(dir_(dir), `${stem}.md`));
   const dir_ = (d: string) => path.join(dir, d);
@@ -88,6 +90,7 @@ export function scriptApi(project: string) {
     fs.mkdirSync(trash, { recursive: true });
     const at = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     fs.renameSync(f, path.join(trash, `${d}-${stem}-${at}.md`));
+    always(project, 'deleted', dropDeleted);
     if (FOLDERED.includes(d)) return; // its folder stays: the assets in it are the person's, not the page's
     const pics = path.join(dir_(d), stem);
     if (fs.existsSync(pics) && fs.statSync(pics).isDirectory()) fs.renameSync(pics, path.join(trash, `${d}-${stem}-${at}`)); // its pictures with it
@@ -130,7 +133,7 @@ export function scriptApi(project: string) {
   function moveFolder(d: string, from: string, to: string) {
     const a = path.join(dir_(d), from), b = path.join(dir_(d), to);
     if (!fs.existsSync(a) || !fs.statSync(a).isDirectory()) return;
-    if (fs.existsSync(b) && from.toLowerCase() !== to.toLowerCase()) { // the name was taken by a folder nobody listed: kept in .trash/
+    if (fs.existsSync(b) && from.toLowerCase() !== to.toLowerCase()) { // the name was taken by a folder nobody listed: kept with the deleted files
       fs.mkdirSync(trash, { recursive: true });
       fs.renameSync(b, path.join(trash, `${d}-${to}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`));
     }
@@ -309,7 +312,7 @@ export function scriptApi(project: string) {
               moveFolder(d, from, stem); // the whole folder, its assets with it
               if (fs.existsSync(path.join(dir_(d), stem, `${from}.md`))) fs.renameSync(path.join(dir_(d), stem, `${from}.md`), file);
             } else {
-              if (fs.existsSync(file) && from.toLowerCase() !== stem.toLowerCase()) docToTrash(d, stem); // the name was taken by a file nobody listed: kept in .trash
+              if (fs.existsSync(file) && from.toLowerCase() !== stem.toLowerCase()) docToTrash(d, stem); // the name was taken by a file nobody listed: kept with the deleted files
               fs.mkdirSync(path.dirname(file), { recursive: true });
               fs.renameSync(docFile(d, from), file); // a case-only change works on a case-insensitive disk too (renameSync moves it)
               moveFolder(d, from, stem); // its pictures go with it

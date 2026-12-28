@@ -1,13 +1,13 @@
 // Lyrics that are on screen too briefly to read. A Lyrics clip shows a line from `lead` before its first word until
 // `hold` after its last (the next line takes over `lead` before it starts, and the clip's own ends cut it short), the
 // same rule the generator uses to draw it. Fast lines, a short hold, or a lyrics clip that begins or ends in the middle
-// of a line leave it up for less time than its text needs: about 17 characters a second, plus a moment to notice it.
+// of a line leave it up for less time than its text needs: a reading speed in characters a second (17 by default, `opts.cps`),
+// plus a moment to notice it.
 // In "one word at a time" mode the unit is the word.
 import { evalParam, type ParamDef } from '../params';
 import type { Layer, LyricLine } from '../types';
 import { clock, num, type Analyzer, type AnalyzerCtx, type Issue } from './types';
 
-const CPS = 17;
 const NOTICE = 0.4;
 /** a unit is flagged when it is up for less than this share of the time its text needs */
 const SHARE = 0.75;
@@ -24,6 +24,7 @@ export const lyricsBrief: Analyzer = {
   hint: 'lyric lines (or words, in one-word mode) that a Lyrics clip shows for less time than it takes to read them: fast lines, a short Hold after, or a clip that starts or ends in the middle of a line',
   run(ctx: AnalyzerCtx) {
     const { project: p, audio, tempo } = ctx;
+    const CPS = Math.max(1, ctx.opts.cps);
     const lines = (p.lyrics?.lines ?? []).filter((l): l is LyricLine => Array.isArray(l?.words) && l.words.length > 0);
     if (!lines.length) return [];
     const hidden = new Set(p.tracks.filter((t) => t.hidden).map((t) => t.id));

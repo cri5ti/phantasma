@@ -13,8 +13,10 @@ import {
   chanPeaks, cleanEdit, copyRange, cropTo, curveGains, editLength, fadeRange, gainRange, insertAt, overwriteAt, isWaveSrc, mapSections, mapTime, newEdit, nearestZero, peakDb, pieceStarts, stretchesOf,
   pristine, removeRange, renderEdit, replaceRange, reverseRange, silenceRange, waveIdOf, waveSrc, type ChanPeaks, type WaveClip,
 } from '../../core/wave';
+import { allTracks, stemDocs } from '../../core/stems';
 import { engine } from '../daw/engine';
 import { wav } from '../daw/mixdown';
+import { getSetting } from '../settingsStore';
 import { store, type Mode } from '../store';
 import { toast } from '../toast';
 import { pcmOf, renderToBuffer } from './source';
@@ -61,11 +63,17 @@ const LS = 'mv.wave.';
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(LS + k); return v === null ? d : (JSON.parse(v) as T); } catch { return d; } };
 const PERSIST: (keyof WaveUI)[] = ['zero', 'vzoom', 'soft', 'gainDb', 'normDb', 'loop', 'id', 'back', 'editMode'];
 
+const TOOL_DEFAULTS = { soft: 0.5, gainDb: 3, normDb: -1 };
 let ui: WaveUI = {
   id: load<string | null>('id', null), draft: null, block: null, back: load<Mode>('back', 'daw'), pps: 100, scroll: 0, sel: null, cursor: 0, tool: 'select',
-  zero: load('zero', true), vzoom: load('vzoom', 1), soft: load('soft', 0.5), gainDb: load('gainDb', 3), normDb: load('normDb', -1), loop: load('loop', false), editMode: load<WaveUI['editMode']>('editMode', 'ripple'),
+  zero: load('zero', true), vzoom: load('vzoom', 1), soft: load('soft', TOOL_DEFAULTS.soft), gainDb: load('gainDb', TOOL_DEFAULTS.gainDb), normDb: load('normDb', TOOL_DEFAULTS.normDb), loop: load('loop', false), editMode: load<WaveUI['editMode']>('editMode', 'ripple'),
 };
 const subs = new Set<() => void>();
+/** fade shape, Gain step and Normalize target back to their defaults (Settings → Stages → DAW) */
+export function resetToolValues() {
+  wv.set({ ...TOOL_DEFAULTS });
+  for (const k of Object.keys(TOOL_DEFAULTS)) { try { localStorage.removeItem(LS + k); } catch { /* ignore */ } }
+}
 export const wv = {
   get: () => ui,
   set(p: Partial<WaveUI>) {
@@ -111,7 +119,7 @@ export function useDoc(): WaveEdit | null {
 }
 
 /** the blocks that play edit `id` */
-export const blocksOf = (p: Project | Draft<Project>, id: string) => (p.daw?.tracks ?? []).flatMap((t) => t.blocks.filter((b) => b.src === waveSrc(id)));
+export const blocksOf = (p: Project | Draft<Project>, id: string) => allTracks(p as Project).flatMap((t) => t.blocks.filter((b) => b.src === waveSrc(id)));
 
 /**
  * One undo step on the open edit: `fn` gets it and returns the new pieces / curve. The first change of a draft adds it
@@ -133,7 +141,7 @@ export function change(label: string, fn: (e: WaveEdit) => Doc, merge?: string) 
       p.waves.push({ ...cur, pieces: [], curve: [] });
       w = p.waves[p.waves.length - 1];
       if (cur.of === 'block' && block) {
-        for (const t of p.daw?.tracks ?? []) for (const b of t.blocks) if (b.id === block) { b.src = waveSrc(cur.id); b.offset = 0; }
+        for (const t of allTracks(p as Project)) for (const b of t.blocks) if (b.id === block) { b.src = waveSrc(cur.id); b.offset = 0; }
       }
       if (cur.of === 'clip' && clip) for (const l of allClips(p)) if (l.id === clip && l.sound) l.sound.src = waveSrc(cur.id);
     }
@@ -146,8 +154,9 @@ export function change(label: string, fn: (e: WaveEdit) => Doc, merge?: string) 
 }
 
 function fitBlocks(p: Draft<Project>, id: string, oldLen: number, newLen: number) {
-  if (Math.abs(oldLen - newLen) < 1e-9 || !p.daw) return;
-  for (const t of p.daw.tracks) {
+  if (Math.abs(oldLen - newLen) < 1e-9) return;
+  for (const t of allTracks(p as Project)) {
+    if (!t.blocks.some((b) => b.src === waveSrc(id))) continue;
     t.blocks = t.blocks.filter((b) => {
       if (b.src !== waveSrc(id)) return true;
       const whole = b.offset < 1e-6 && Math.abs(b.dur - oldLen) < 1e-4;
@@ -177,8 +186,7 @@ export function openEdit(id: string, back: Mode = ui.back) {
 
 /** a DAW block: the edit it plays, or a new draft of its stretch of audio */
 export function openBlock(blockId: string) {
-  const s = store.state.project.daw;
-  for (const t of s?.tracks ?? []) {
+  for (const t of allTracks(store.state.project)) {
     const b = t.blocks.find((x) => x.id === blockId);
     if (!b) continue;
     if (isWaveSrc(b.src)) {
@@ -550,7 +558,7 @@ export function selectPiece(t: number) {
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
 
 /**
- * Write the edit as a WAV and use that: a block edit's blocks play the file (in _phantasma/daw/baked/); the song's edit
+ * Write the edit as a WAV and use that: a block edit's blocks play the file (in media/audio/baked/); the song's edit
  * is saved next to the song, analysed, and becomes the project's song (its tempo map stays when the length did).
  */
 export async function bake(id = ui.id) {
@@ -563,11 +571,16 @@ export async function bake(id = ui.id) {
     const { blob, peak } = wav(Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i)), buf.sampleRate);
     const q = new URLSearchParams({ name: `${e.name} edit` });
     if (e.of === 'song') q.set('near', e.from.src);
+    // a block of a stem audio: the file goes with its stems
+    const home = e.of === 'block' ? stemDocs(store.state.project).find((d) => d.session.tracks.some((t) => t.blocks.some((b) => b.src === waveSrc(e.id)))) : undefined;
+    if (home) q.set('near', `${home.dir}/x`);
     const r = await fetch(`api/daw/bake?${q}`, { method: 'PUT', body: blob });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error ?? r.statusText);
     const path = j.path as string;
-    const clipped = peak > 1 ? ` · ⚠ it clips (peak ${(20 * Math.log10(peak)).toFixed(1)} dBFS): lower it and bake again` : '';
+    // (a 32-bit float bake keeps what goes over; it clips where it is played or turned into 16 / 24-bit)
+    const over = `peak ${(20 * Math.log10(peak)).toFixed(1)} dBFS`;
+    const clipped = peak <= 1 ? '' : getSetting('audio.bakeBits') === 32 ? ` · ⚠ it goes over 0 dBFS (${over}): kept in the float file, but lower it before it is played out` : ` · ⚠ it clips (${over}): lower it and bake again`;
     if (e.of === 'clip') {
       store.edit((p) => {
         for (const l of allClips(p)) if (l.sound?.src === waveSrc(e.id)) { l.sound.src = path; l.sound.len = +editLength(e).toFixed(4); }

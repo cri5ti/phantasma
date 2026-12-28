@@ -6,6 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chainLegacy, type SnapshotMeta } from '../src/core/history';
+import { keepAutosaves } from './retention';
+import { setting } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 type SnapFile = SnapshotMeta & Record<string, any>;
@@ -69,6 +71,8 @@ export function historyApi(project: string) {
     };
     c.onCreate?.(v);
     write(scope, v);
+    // automatic snapshots beyond Settings → Project → Storage → Keep go, oldest first (never a named or starred one)
+    if (v.source === 'auto') { try { keepAutosaves(dirOf(c), setting('keep.autosaves', project)); } catch (e) { console.error('[history] keep', e); } }
     return v;
   };
 

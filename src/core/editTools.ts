@@ -5,12 +5,29 @@
 // All of them act on the composition open in the editor (the main timeline, or a composition: edit_composition changes
 // it). Times are seconds (or "m:ss.s") on that composition's clock: the song's for the main timeline, a composition's
 // own 0…duration for a composition. Edges and keys land on whole frames.
+import { FX_DEFS } from './daw';
 import type { ToolSpec } from './planTools';
 
 const TIME = { type: ['number', 'string'], description: 'seconds, or "m:ss.s"' };
 const IDS = { type: 'array', items: { type: 'string' } };
 const CLIP_IDS = { ...IDS, description: 'clip ids (edit_get_timeline lists them)' };
 const TRACK = { type: 'string', description: 'a track id or name; "top" / "bottom"' };
+
+/** a list of sound effects, on a clip or on an audio track */
+const soundFx = (what: string) => ({
+  type: 'array',
+  description: `${what}. Types and parameters (name min…max, defaults apply to what you leave out; a preset is a starting point params then change): ${Object.entries(FX_DEFS).map(([type, d]) => `${type} (${d.hint}): ${d.params.map((p) => `${p.key} ${p.choices ? p.choices.map((c) => `${c.v}=${c.label}`).join('/') : `${p.min}…${p.max}`}`).join(', ')}${d.presets ? `; presets: ${d.presets.map((p) => p.name).join(', ')}` : ''}`).join(' · ')}`,
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: Object.keys(FX_DEFS) },
+      on: { type: 'boolean' },
+      preset: { type: 'string', description: 'reverb, phone' },
+      params: { type: 'object', description: 'parameters by key (numbers), e.g. reverb { "mix": 0.3 }', additionalProperties: { type: 'number' } },
+    },
+    required: ['type'],
+  },
+});
 
 /** the clip properties that edit_add_clips and edit_set_clips share */
 const CLIP_PROPS = {
@@ -206,7 +223,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
   // ---- properties and parameters ----------------------------------------------------------------------------------
   {
     name: 'edit_set_clips',
-    description: 'Set properties of clips: name, on / off, solo, lock, blend mode, fade in / out, "clip to below", tag, tint, and sound: a video clip\'s own sound (sound: true plays the video\'s audio with the song, extracted to a WAV the first time; soundGain in dB; or split it onto its own audio track: edit_split_audio) and an audio clip\'s level, speed, in-point and loop (enabled: false mutes it; wave_open with what: "clip" edits either down to the sample). Only what you give changes. For what the clip shows (opacity, scale, position, rotation, footage speed and in-point, generator settings…) use edit_set_params; to place or trim it, edit_move_clips / edit_trim_clip.',
+    description: 'Set properties of clips: name, on / off, solo, lock, blend mode, fade in / out, "clip to below", tag, tint, and sound: a video clip\'s own sound (sound: true plays the video\'s audio with the song, extracted to a WAV the first time; soundGain in dB; or split it onto its own audio track: edit_split_audio) and an audio clip\'s level, speed, in-point and loop (enabled: false mutes it; soundEffects: effects on that sound; wave_open with what: "clip" edits either down to the sample). Only what you give changes. For what the clip shows (opacity, scale, position, rotation, footage speed and in-point, generator settings…) use edit_set_params; to place or trim it, edit_move_clips / edit_trim_clip.',
     params: {
       ids: CLIP_IDS, ...CLIP_PROPS,
       sound: { type: 'boolean', description: 'video clips: play the video\'s own sound (mixed with the song)' },
@@ -214,6 +231,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       speed: { type: 'number', description: 'audio clips: playback speed 0.1–4 (the pitch follows)' },
       in: { type: 'number', description: 'audio clips: in-point, the second of the sound the clip starts at' },
       loop: { type: 'boolean', description: 'audio clips: start the sound over when the clip is longer than it' },
+      soundEffects: soundFx('audio clips, and video clips playing their sound: the clip\'s own effects, replacing the ones there are (in order, before the track\'s); [] removes them'),
     },
     required: ['ids'],
   },
@@ -233,7 +251,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
   // ---- effects and transitions ------------------------------------------------------------------------------------
   {
     name: 'edit_add_effect',
-    description: 'Add an effect to clips (at the end of their effect stack, or at position). type from edit_list_edit_options what=effects (colour, tones, channels, key, edgeblur, motionblur, sharpen, bands (cinematic letterbox bars), a shader:<file>). params sets its parameters at once. A composition clip takes colour effects only until it is precomposed. Returns the new effect ids.',
+    description: 'Add an effect to clips (at the end of their effect stack, or at position). type from edit_list_edit_options what=effects (colour, tones, channels, key, edgeblur, motionblur, sharpen, compression (JPEG / video artifacts, quality 1-100), bands (cinematic letterbox bars), a shader:<file>). params sets its parameters at once. A composition clip takes colour effects only until it is precomposed. Returns the new effect ids.',
     params: {
       ids: CLIP_IDS,
       type: { type: 'string' },
@@ -299,7 +317,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       kind: { type: 'string', enum: ['video', 'audio'], description: 'add: the kind of track (default video)' },
       volume: { type: 'number', description: 'audio track: the fader, dB (−60…12)' },
       pan: { type: 'number', description: 'audio track: −1 (left) … 1 (right)' },
-      effects: { type: 'array', description: 'audio track: the effect list, replacing the one there is (in order). types: eq, comp, filter, drive, delay, reverb', items: { type: 'object', properties: { type: { type: 'string', enum: ['eq', 'comp', 'filter', 'drive', 'delay', 'reverb'] }, on: { type: 'boolean' }, params: { type: 'object', description: 'parameters by key (numbers), e.g. reverb { "mix": 0.3 }; the defaults otherwise', additionalProperties: { type: 'number' } } }, required: ['type'] } },
+      effects: soundFx('audio track: the effect list, replacing the one there is (in order)'),
     },
     required: ['action'],
     destructive: true,

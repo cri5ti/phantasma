@@ -5,7 +5,7 @@ import * as L from 'lucide-react';
 import React, { useMemo, useRef, useState } from 'react';
 import { compTree, type CompNode } from '../core/timeline';
 import { Floating } from './Floating';
-import { fmtTime, store, useStore } from './store';
+import { fmtLen, store, useStore } from './store';
 import { showInStoryboard } from './script/sbFocus';
 import { duplicateTimeline, newTimeline, renameComp, showComp } from './tracks';
 import { TreePick, type TreeItem } from './TreePick';
@@ -32,7 +32,7 @@ export const CompSwitcher: React.FC = () => {
     label: n.name,
     icon: n.id ? (depth ? <L.CornerDownRight /> : <L.SquareStack />) : <L.Film />,
     title: n.id ? (depth ? `open ${n.name} (placed in the timeline above it)` : `open ${n.name} (a timeline of its own)`) : 'the main timeline (the song)',
-    hint: fmtTime(n.duration),
+    hint: fmtLen(n.duration),
     actions: (
       <>
         {n.kind === 'storyboard' ? (

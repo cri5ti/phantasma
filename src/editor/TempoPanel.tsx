@@ -2,7 +2,7 @@ import React from 'react';
 import type { Draft } from 'immer';
 import type { TempoSection } from '../core/types';
 import { EditName, NumProp, PlainProp, Section } from './Props';
-import { fmtTime, store, useStore, useTime } from './store';
+import { fmtSecs, store, useStore, useTime } from './store';
 
 /** Least-squares fit of tap times → (bpm, phase anchor). */
 export function fitTaps(taps: number[]): { bpm: number; offset: number } | null {
@@ -92,7 +92,7 @@ export const TempoPanel: React.FC<{ index: number }> = ({ index }) => {
         <div className="hint">Play, then press <b>T</b> on every beat (first tap on a downbeat). {taps.length} taps.</div>
         {fit ? (
           <div className="tapfit">
-            <span>{fit.bpm.toFixed(2)} bpm · downbeat {fmtTime(fit.offset)}</span>
+            <span>{fit.bpm.toFixed(2)} bpm · downbeat {fmtSecs(fit.offset)}</span>
             <button onClick={() => { editSection(index, (x) => { x.bpm = +fit.bpm.toFixed(3); x.beatOffset = +fit.offset.toFixed(4); }); store.set({ taps: [] }); }}>Apply to section</button>
           </div>
         ) : null}

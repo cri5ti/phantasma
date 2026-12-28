@@ -10,6 +10,7 @@ import type { Effect, Layer, MediaItem, Prim } from '../core/types';
 import { pictureToStage, showsAt, sourceView, stageToPicture, TRACK_PARAMS } from '../comp/effects/track';
 import { editEffect } from './effectActions';
 import { kickJobs } from './jobs';
+import { getSetting } from './settingsStore';
 import { reloadTrack, trackFile } from '../gen/trackData';
 import { compShift, store, tempoNow } from './store';
 
@@ -125,7 +126,7 @@ export async function refit(layer: Layer, fx: Effect): Promise<string | null> {
   const keys = outlineKeys(fx.params).map(k => ({ t: sourceTime(src.layer,k.t,src.item.duration), points:k.points }));
   if (!keys.length) return 'Close the outline first.';
   const [from,to] = usedRange(src.layer,src.item,keys[0].t);
-  const body = { version: 1, media: src.item.id, keys, from, to, passes: Number(fx.params.passes) || 3 };
+  const body = { version: 1, media: src.item.id, keys, from, to, passes: Number(fx.params.passes) || getSetting('track.passes') }; // unset: Settings → Stages → Tracking
   try {
     const res = await fetch('api/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) return (await res.json()).error || 'Could not fit the outline.';

@@ -9,8 +9,11 @@ import { store, useStore, useTime } from './store';
 import { setTrackEdit, setTrackShow } from './TrackOverlay';
 import { openLegacyOutline, refit, savedTimes, setSource, sourceOf, sourcesFor, writeOutline } from './trackActions';
 import { adoptRefit } from './trackProgress';
+import { useSetting } from './settingsStore';
 
 export const TrackControls: React.FC<{ layer: Layer; fx: Effect }> = ({layer,fx}) => {
+  const defPasses = useSetting('track.passes');
+  const passes = Number(fx.params.passes) || defPasses; // unset: Settings → Stages → Tracking
   useSyncExternalStore(onAssets,assetsVersion);
   useStore(s=>s.media);
   const jobs = useStore(s=>s.jobs);
@@ -52,7 +55,7 @@ export const TrackControls: React.FC<{ layer: Layer; fx: Effect }> = ({layer,fx}
         className={Math.abs(t-time)<0.5/fps ? 'on' : ''} title="Go to this manual key" onClick={()=>store.seek(t)}>◆ {Math.round(t*fps)}</button>)}</div>
     </>}
     {!!keys.length && <>
-      <div className="btns"><label>Passes <select value={Number(fx.params.passes)||3} onChange={e=>editEffect(layer.id,fx.id,p=>{p.params.passes=Number(e.target.value);})}>
+      <div className="btns"><label>Passes <select value={passes} onChange={e=>editEffect(layer.id,fx.id,p=>{p.params.passes=Number(e.target.value);})}>
         {[1,2,3,4,5,6].map(n=><option key={n}>{n}</option>)}</select></label>
         <button disabled={!!job} onClick={async()=>setError(await refit(layer,fx) ?? '')}>{job ? 'Fitting…' : 'Refit between keys'}</button></div>
     </>}

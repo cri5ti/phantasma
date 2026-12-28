@@ -5,9 +5,13 @@
 // mask refinement + inpainting), and writing new pictures into a media folder (the media panel's tile split).
 import fs from 'node:fs';
 import path from 'node:path';
+import { STEMS_FILE } from '../src/core/stems';
 import { spawn } from 'node:child_process';
 import { jobs } from './jobs';
 import { mediaFolders } from './mediaFolders';
+import { FLOW_DIR, MEDIA_FILE } from './layout';
+import { childEnv, modelCache, setting, venvPython } from './settings';
+import type { Venv } from '../src/core/settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 interface LayerFlow { a: string; b: string; rig: string; layer: string }
@@ -19,6 +23,11 @@ const FILE = /^[\w.-]+\.png$/;
 const assetKey = (src: string) => src.replace(/\//g, '__').replace(/[^A-Za-z0-9._-]/g, '_');
 
 export function morphApi(root: string, project: string) {
+  /** the folder of a stem audio in the media list (src/core/stems.ts), while it is one; null for any other footage */
+  const stemsDirOf = (m: any): string | null => {
+    const d = typeof m?.stems === 'string' ? m.stems : '';
+    return d && d.split('/').every((x: string) => x && !x.startsWith('.')) && m.src?.startsWith(`${d}/`) && !mediaFolders(project).folders.includes(d) && fs.existsSync(path.join(project, d, STEMS_FILE)) ? d : null;
+  };
   let job: Job | null = null;
   const morphDir = path.join(project, 'morph');
   /** a layer file of a mesh (names checked by the caller) */
@@ -34,14 +43,14 @@ export function morphApi(root: string, project: string) {
   G.__mvSegWorker?.kill();
   G.__mvSegWorker = null;
   let idle: ReturnType<typeof setTimeout> | null = null;
-  const IDLE_MS = 15 * 60_000;
-  const touch = () => { if (idle) clearTimeout(idle); idle = setTimeout(() => worker?.proc.kill(), IDLE_MS); };
+  // (Settings → Machine → Performance: the same wait as the picture models)
+  const touch = () => { if (idle) clearTimeout(idle); idle = setTimeout(() => worker?.proc.kill(), setting('perf.idleUnloadMin') * 60_000); };
   process.once('exit', () => worker?.proc.kill());
   const segWorker = () => {
     if (worker) return worker;
     const py = venv('.venv-seg');
     if (!py) throw new Error('no .venv-seg yet: see the setup at the top of analyze/segworker.py');
-    const proc = spawn(py, [path.join(root, 'analyze', 'segworker.py')], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+    const proc = spawn(py, [path.join(root, 'analyze', 'segworker.py')], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv() });
     const w = { proc, buf: '', pending: new Map<number, (j: any) => void>(), log: [] as string[] };
     proc.stdout!.on('data', (d: Buffer) => {
       w.buf += d.toString();
@@ -69,8 +78,9 @@ export function morphApi(root: string, project: string) {
     w.pending.set(id, (j) => { touch(); ok(j); });
     w.proc.stdin!.write(JSON.stringify({ ...body, id }) + '\n');
   });
-  const venv = (name: string) => [path.join(root, name, 'bin', 'python'), path.join(root, name, 'Scripts', 'python.exe')].find((f) => fs.existsSync(f));
-  const faceModel = () => fs.existsSync(path.join(process.env.HOME ?? process.env.USERPROFILE ?? '', '.cache', 'mvgen', 'face_landmarker.task'));
+  /** a Python environment's python, if it is set up (Settings → Machine → Python & models: '.venv-seg' → venv.seg) */
+  const venv = (name: string) => { const f = venvPython(root, name.replace(/^\.venv-/, '') as Venv); return fs.existsSync(f) ? f : undefined; };
+  const faceModel = () => fs.existsSync(path.join(modelCache(), 'face_landmarker.task'));
   /** a project-relative path to an existing file inside the project, or null */
   const inProject = (p: unknown) => {
     const abs = path.resolve(project, String(p ?? ''));
@@ -152,7 +162,9 @@ export function morphApi(root: string, project: string) {
         ];
         const jf = path.join(project, '_phantasma', 'analysis', 'flow', 'jobs.json');
         writeAtomic(jf, JSON.stringify(jobs));
-        steps.push({ py, args: [path.join(root, 'analyze', 'pairflow.py'), project, '--jobs', jf, '--engine', engine, ...(o.force ? ['--force'] : [])] });
+        // flow size, iterations and mesh step: Settings → Stages → Tracking → Morph
+        const tune = ['--max', String(setting('morph.maxSide')), '--iters', String(setting('morph.iters')), '--step', String(setting('morph.step'))];
+        steps.push({ py, args: [path.join(root, 'analyze', 'pairflow.py'), project, '--jobs', jf, '--engine', engine, ...tune, ...(o.force ? ['--force'] : [])] });
       }
       if (depth.length || parse.length) {
         const py = venv('.venv-seg');
@@ -184,10 +196,16 @@ export function morphApi(root: string, project: string) {
       return true;
     }
     if (p === '/api/morph/tmp' && req.method === 'PUT') {
-      // scratch pictures for a worker request (inpainting: what to fill + where), regenerable
+      // scratch pictures for a worker request (inpainting: what to fill + where, key mattes), regenerable: the ones
+      // older than a day are dropped here, so the folder does not grow (a request reads its files within minutes)
       const file = u.searchParams.get('file') ?? '';
       if (!FILE.test(file) || file.startsWith('.')) { send(res, 400, { error: 'bad file name' }); return true; }
-      writeAtomic(path.join(project, '_phantasma', 'morph-tmp', file), await readRaw(req));
+      const tmp = path.join(project, '_phantasma', 'morph-tmp');
+      try {
+        const old = Date.now() - 86_400_000;
+        for (const e of fs.readdirSync(tmp, { withFileTypes: true })) if (e.isFile() && fs.statSync(path.join(tmp, e.name)).mtimeMs < old) fs.rmSync(path.join(tmp, e.name), { force: true });
+      } catch { /* none yet */ }
+      writeAtomic(path.join(tmp, file), await readRaw(req));
       send(res, 200, { ok: true, path: `_phantasma/morph-tmp/${file}` });
       return true;
     }
@@ -217,7 +235,7 @@ export function morphApi(root: string, project: string) {
     if (p === '/api/media/delete' && req.method === 'POST') {
       // permanently delete footage (the file, its thumbnail / proxy / flow copy) and forget it in media.json
       const ids: string[] = (JSON.parse((await readRaw(req)).toString() || '{}').ids ?? []).map(String);
-      const mj = path.join(project, '_phantasma', 'media.json');
+      const mj = path.join(project, MEDIA_FILE);
       let list: any[] = [];
       try { list = JSON.parse(fs.readFileSync(mj, 'utf8')).media ?? []; } catch { /* none */ }
       const gone = list.filter((m) => ids.includes(m.id) && !m.remote);
@@ -226,7 +244,12 @@ export function morphApi(root: string, project: string) {
         const abs = path.resolve(project, rel);
         if (abs.startsWith(project + path.sep) && fs.existsSync(abs) && fs.statSync(abs).isFile()) fs.unlinkSync(abs);
       };
-      for (const m of gone) { rm(m.src); rm(m.thumb); rm(m.proxy); rm(m.flow?.src); rm(m.flow?.proxy); }
+      for (const m of gone) {
+        // a stem audio is its whole folder (only one that has its stems.json, inside a media folder)
+        const dir = stemsDirOf(m);
+        if (dir) fs.rmSync(path.join(project, dir), { recursive: true, force: true }); else rm(m.src);
+        rm(m.thumb); rm(m.proxy); rm(m.flow?.src); rm(m.flow?.proxy);
+      }
       const goneIds = new Set(gone.map((m) => m.id));
       writeAtomic(mj, JSON.stringify({ media: list.filter((m) => !goneIds.has(m.id)) }, null, 2));
       send(res, 200, { ok: true, deleted: gone.length });
@@ -234,7 +257,7 @@ export function morphApi(root: string, project: string) {
     }
     if (p.startsWith('/api/media/') && ['/api/media/dirs', '/api/media/mkdir', '/api/media/move', '/api/media/rename', '/api/media/rename-folder', '/api/media/delete-folder'].includes(p)) {
       // organising footage: folders (create / rename), moving files between them, renaming a file (its id follows)
-      const mj = path.join(project, '_phantasma', 'media.json');
+      const mj = path.join(project, MEDIA_FILE);
       const roots = [...mediaFolders(project).folders];
       const clean = (v: unknown) => String(v ?? '').replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
       const okName = (n: string) => !!n && !/[\\/]/.test(n) && !n.startsWith('.') && n !== '..';
@@ -247,7 +270,7 @@ export function morphApi(root: string, project: string) {
         const out: string[] = [];
         const walkDirs = (rel: string) => {
           out.push(rel);
-          for (const e of fs.readdirSync(path.join(project, rel), { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith('.')) walkDirs(`${rel}/${e.name}`);
+          for (const e of fs.readdirSync(path.join(project, rel), { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith('.') && !fs.existsSync(path.join(project, rel, e.name, STEMS_FILE))) walkDirs(`${rel}/${e.name}`); // (a stem audio is an item, not a folder)
         };
         for (const r of roots) if (inRoots(r) && fs.existsSync(path.join(project, r)) && fs.statSync(path.join(project, r)).isDirectory()) walkDirs(r);
         send(res, 200, { dirs: out });
@@ -269,8 +292,8 @@ export function morphApi(root: string, project: string) {
         if (fs.existsSync(path.join(project, to))) return bad(`${to} exists`, 409);
         fs.mkdirSync(path.dirname(path.join(project, to)), { recursive: true });
         fs.renameSync(path.join(project, from), path.join(project, to));
-        saveList(readList().map((m) => (m.src?.startsWith(from + '/') ? { ...m, src: to + m.src.slice(from.length) } : m)));
-        send(res, 200, { ok: true });
+        saveList(readList().map((m) => (m.src?.startsWith(from + '/') ? { ...m, src: to + m.src.slice(from.length), ...(m.stems ? { stems: to + m.stems.slice(from.length) } : {}) } : m)));
+        send(res, 200, { ok: true, remap: [[from, to]] }); // (sound clips name their file by its path: the editor follows)
         return true;
       }
       if (p === '/api/media/delete-folder') {
@@ -297,19 +320,22 @@ export function morphApi(root: string, project: string) {
         if (!inRoots(dir)) return bad(`not inside a media folder (${roots.join(', ')})`);
         const list = readList();
         let moved = 0;
+        const remap: [string, string][] = [];
         const clash: string[] = [];
         fs.mkdirSync(path.join(project, dir), { recursive: true });
         for (const m of list) {
           if (!ids.includes(m.id) || m.remote || !m.src) continue;
-          const to = `${dir}/${path.basename(m.src)}`;
-          if (to === m.src) continue;
-          if (fs.existsSync(path.join(project, to))) { clash.push(path.basename(m.src)); continue; }
-          fs.renameSync(path.join(project, m.src), path.join(project, to));
-          m.src = to;
+          const from = stemsDirOf(m) ?? m.src; // a stem audio moves as its folder
+          const to = `${dir}/${path.basename(from)}`;
+          if (to === from) continue;
+          if (fs.existsSync(path.join(project, to))) { clash.push(path.basename(from)); continue; }
+          fs.renameSync(path.join(project, from), path.join(project, to));
+          if (from === m.src) m.src = to; else { m.src = to + m.src.slice(from.length); m.stems = to; }
+          remap.push([from, to]);
           moved++;
         }
         saveList(list);
-        send(res, 200, { ok: true, moved, clash });
+        send(res, 200, { ok: true, moved, clash, remap });
         return true;
       }
       // rename one file: new file name; the id (slug of the name) follows, so the client rewrites the clips' references
@@ -318,15 +344,17 @@ export function morphApi(root: string, project: string) {
       const base = String(b.name ?? '').trim();
       if (!m || m.remote || !m.src) return bad('unknown footage', 404);
       if (!okName(base)) return bad('bad file name');
-      const ext = path.extname(m.src);
+      const stemsAt = stemsDirOf(m); // a stem audio: its folder is renamed
+      const from: string = stemsAt ?? m.src;
+      const ext = stemsAt ? '' : path.extname(m.src);
       const file = base.toLowerCase().endsWith(ext.toLowerCase()) ? base : base + ext;
-      const to = path.posix.join(path.posix.dirname(m.src), file);
-      if (to === m.src) { send(res, 200, { id: m.id }); return true; }
+      const to = path.posix.join(path.posix.dirname(from), file);
+      if (to === from) { send(res, 200, { id: m.id }); return true; }
       if (fs.existsSync(path.join(project, to))) return bad(`${to} exists`, 409);
       const slug = (x: string) => x.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60).toLowerCase();
-      let id = slug(file) || m.id;
+      let id = slug(stemsAt ? `${file}.x` : file) || m.id;
       while (list.some((x) => x !== m && x.id === id)) id += '-x';
-      fs.renameSync(path.join(project, m.src), path.join(project, to));
+      fs.renameSync(path.join(project, from), path.join(project, to));
       const mv = (rel: unknown, next: string) => {
         if (typeof rel !== 'string' || !rel) return rel;
         const a = path.join(project, rel);
@@ -334,17 +362,17 @@ export function morphApi(root: string, project: string) {
         return rel;
       };
       const old = m.id;
-      m.src = to;
+      if (stemsAt) { m.src = to + m.src.slice(from.length); m.stems = to; } else m.src = to;
       if (id !== old) {
         m.id = id;
         if (m.thumb) m.thumb = mv(m.thumb, `_phantasma/thumbs/${id}.jpg`);
         if (m.proxy) m.proxy = mv(m.proxy, `_phantasma/proxies/${id}.mp4`);
         // the optical-flow index is keyed by the id
-        const fi = path.join(project, '_phantasma', 'flow', 'index.json');
+        const fi = path.join(project, FLOW_DIR, 'index.json');
         try { const idx = JSON.parse(fs.readFileSync(fi, 'utf8')); if (idx[old]) { idx[id] = { ...idx[old], src: to }; delete idx[old]; writeAtomic(fi, JSON.stringify(idx, null, 2)); } } catch { /* none */ }
       }
       saveList(list);
-      send(res, 200, { id });
+      send(res, 200, { id, remap: [[from, to]] });
       return true;
     }
     if (p === '/api/media/file' && req.method === 'PUT') {

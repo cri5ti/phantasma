@@ -36,7 +36,7 @@ const TIMING = ['start', 'end', 'fadeIn', 'fadeOut', 'blend', 'clipBelow', 'enab
 const MASK_OWN = ['$mode', '$invert', '$feather', '$gen', '$opacity', '$space'];
 
 /** a value with its keyframes moved by dt */
-function shifted(v: ParamValue, dt: number): ParamValue {
+export function shifted(v: ParamValue, dt: number): ParamValue {
   const c = JSON.parse(JSON.stringify(v)) as ParamValue;
   if (isAnimated(c)) c.$k?.forEach((k) => { k.t = +(k.t + dt).toFixed(6); });
   return c;
@@ -95,7 +95,7 @@ function readRow(l: Layer, id: string): CopiedProp | null {
   return null;
 }
 
-function write(json: object, done: string) {
+export function write(json: object, done: string) {
   const fail = () => toast('⚠ Couldn’t write to the clipboard');
   if (!navigator.clipboard) return fail();
   navigator.clipboard.writeText(JSON.stringify(json, null, 2)).then(() => toast(done), fail);
@@ -135,8 +135,8 @@ export function deletePickedEffects(): boolean {
 
 // ---- reading what arrives --------------------------------------------------------------------------------
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isPrim = (v: unknown): v is Prim => typeof v === 'string' || typeof v === 'boolean' || isNum(v);
 
 function fits(v: unknown, def?: ParamDef): v is Prim {
@@ -149,7 +149,7 @@ function fits(v: unknown, def?: ParamDef): v is Prim {
 }
 
 /** the parts of a param value that fit its definition; undefined = nothing usable */
-function clean(v: unknown, def?: ParamDef): ParamValue | undefined {
+export function clean(v: unknown, def?: ParamDef): ParamValue | undefined {
   if (fits(v, def)) return v;
   if (!isObj(v)) return undefined;
   const out: Animated = {};

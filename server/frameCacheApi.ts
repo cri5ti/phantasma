@@ -1,20 +1,20 @@
 // The preview's frame cache on disk (src/render/frameCache.ts): rendered frames as JPEG files in
 // _phantasma/fcache/, named by their content key (frame number + hash), so they survive a reload and stay valid
 // until something they show changes. Oldest files go when the folder passes its budget (the view panel's "disk"
-// setting, sent with every write).
+// setting, sent with every write). The folder's size goes back with the list and with every write (the view panel shows it).
 import fs from 'node:fs';
 import path from 'node:path';
+import { setting } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
-/** bytes kept on disk at most, unless a write says otherwise */
-const BUDGET = 4 * 1024 ** 3;
 const NAME = /^[\w.-]+\.jpg$/;
 
 export function frameCacheApi(project: string, work: string) {
   const DIR = path.join(project, work, 'fcache');
   let size = -1;
-  let budget = BUDGET;
+  /** bytes kept on disk at most: Settings → Playback & render → Preview & cache (each write sends the editor's) */
+  let budget = setting('cache.diskGB', project) * 1024 ** 3;
   const files = () => (fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => NAME.test(f)) : []);
   // (frames from before the cache was JPEG are of no use)
   try { for (const f of fs.existsSync(DIR) ? fs.readdirSync(DIR) : []) if (f.endsWith('.webp')) fs.rmSync(path.join(DIR, f), { force: true }); } catch { /* ignore */ }
@@ -42,7 +42,7 @@ export function frameCacheApi(project: string, work: string) {
     const p = url.pathname;
     if (!p.startsWith('/api/fcache/')) return false;
     if (p === '/api/fcache/list' && req.method === 'GET') {
-      send(res, 200, { files: files() });
+      send(res, 200, { files: files(), bytes: total() });
       return true;
     }
     if (p === '/api/fcache/put' && req.method === 'PUT') {
@@ -57,7 +57,7 @@ export function frameCacheApi(project: string, work: string) {
       fs.renameSync(f + '.tmp', f);
       if (size >= 0) size += data.length;
       evict();
-      send(res, 200, { ok: true });
+      send(res, 200, { ok: true, bytes: total() });
       return true;
     }
     if (p === '/api/fcache/clear' && req.method === 'POST') {

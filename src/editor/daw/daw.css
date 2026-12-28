@@ -123,3 +123,7 @@ body.dw-dragging-v, body.dw-dragging-v * { cursor: ns-resize !important; user-se
 .dw-lyr { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .dw-lyr .dim { font-size: 11px; }
 .dawscreen.no-side .dw-body { grid-template-columns: var(--dw-left) minmax(200px, 1fr); }
+
+/* the session picker: the song's, or a stem audio's */
+.dw-session { max-width: 220px; font-weight: 700; }
+.dw-session.on { border-color: var(--accent-2); color: #cfe0ff; background: #24324f; }

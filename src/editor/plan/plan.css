@@ -50,6 +50,7 @@
 .ps-board input { flex: 1; min-width: 0; padding: 0 4px; }
 .ps-board button.ps-ask { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 5px; min-width: 0; height: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #111; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 15px; }
 .ps-board button.ps-ask.judge { background: var(--accent-2); color: #fff; }
+.ps-board button.ps-ask.bad { background: #ff5c5c26; color: #ff9a9a; }
 .ps-board button.ps-ask.making { background: var(--bg-3); color: var(--fg); }
 .ps-board button.ps-ask.making svg { animation: ps-spin 1.4s linear infinite; }
 @keyframes ps-spin { to { transform: rotate(360deg); } }
@@ -99,6 +100,7 @@
 .bc-ref::after { content: ']]'; opacity: .5; }
 /* @name: a reference to a named card, with a tiny picture of it */
 .bc-at { color: #ffc46b; font-weight: 600; background: #ffc46b1f; border-radius: 4px; padding: 0 3px; }
+.bc-at.rejected { color: #ff7b7b; background: #ff5b5b2b; text-decoration: underline wavy #ff5b5b; text-underline-offset: 2px; }
 .bc-at > svg { width: 1em; height: 1em; margin-right: 3px; vertical-align: -0.15em; }
 .bc-at-pic { display: inline-block; width: 2.5em; height: 2.5em; object-fit: cover; border-radius: 4px; vertical-align: middle; margin: 1px 5px 1px -2px; cursor: zoom-in; }
 .bc-peek { position: fixed; z-index: 750; pointer-events: none; display: flex; flex-direction: column; gap: 3px; padding: 5px; background: var(--bg-2); border: 1px solid #ffc46b; border-radius: 8px; box-shadow: 0 14px 40px #000c; }
@@ -183,16 +185,41 @@ body.pg-carrying, body.pg-carrying * { cursor: grabbing !important; }
 .bc-copy { position: absolute; top: 2px; right: 2px; display: inline-flex; padding: 2px 3px; line-height: 1; font-size: 11px; background: var(--bg-2); opacity: 0; cursor: pointer; }
 .bc-code:hover .bc-copy { opacity: 1; }
 /* copy the whole card: tucked in its top right corner, over the resize corner */
-.bc-card-copy { position: absolute; top: 3px; right: 3px; z-index: 4; display: inline-flex; padding: 2px; line-height: 1; background: var(--bg-2); opacity: 0; pointer-events: none; cursor: pointer; }
-.bc-card-copy svg { width: 11px; height: 11px; }
-.bcard:hover > .bc-card-copy, .bc-card-copy:focus-visible { opacity: .9; pointer-events: auto; }
-.bcard > .bc-card-copy:hover { opacity: 1; }
+.bc-corner { position: absolute; top: 3px; right: 3px; z-index: 4; display: flex; gap: 3px; pointer-events: none; }
+.bc-corner button { display: inline-flex; padding: 2px; line-height: 1; background: var(--bg-2); opacity: 0; pointer-events: none; cursor: pointer; }
+.bc-corner svg { width: 11px; height: 11px; }
+.bcard:hover > .bc-corner button, .bc-corner button:focus-visible { opacity: .9; pointer-events: auto; }
+.bcard > .bc-corner button:hover { opacity: 1; }
+/* a generated picture always says so (its way back to the prompt), and what the person made of it */
+.bc-corner.on-pic .bc-origin { opacity: .65; pointer-events: auto; }
+.bc-corner :is(.bc-judged, .bc-status), .bcard:hover > .bc-corner :is(.bc-judged, .bc-status) { opacity: 1; pointer-events: auto; border-color: transparent; color: #111; }
+/* words at the top make room for it */
+.bcard:not(:has(> .bc-img, > .thumb)):has(> .bc-corner > :is(.bc-judged, .bc-status)) > :is(.bc-title, .bc-fit):first-child { padding-right: 20px; }
+.bcard:not(:has(> .bc-img, > .thumb)):has(> .bc-corner > .bc-judged + .bc-status) > :is(.bc-title, .bc-fit):first-child { padding-right: 40px; }
+.bc-judged.approved { background: var(--mod); }
+.bc-judged.rejected { background: #ff8a8a; }
+/* to do / done: in a card's corner, on the label of a frame or group. What is done fades, once (not again inside a done frame) */
+.bc-status { display: inline-flex; padding: 2px; line-height: 1; border-color: transparent; color: #111; }
+.bc-status svg { width: 11px; height: 11px; }
+.bc-status.todo { background: #ffc857; }
+.bc-status.done { background: #9fb4e8; }
+:is(.bf-label, .bg-label) > .bc-status { padding: 1px; margin-right: 5px; vertical-align: -2px; }
+.bf-block > .bc-status { flex: none; margin-right: 0; }
+.st-done { opacity: .4; }
+.st-done:hover, .st-done.sel { opacity: .75; }
+.st-done .st-done:not(.dim) { opacity: 1; }
 /* a code block at the very top has its own copy button: it steps aside */
 .bcard:not(:has(> .bc-img, > .bc-clip, > .bc-title)) > .bc-fit > .bc-text > .bc-code:first-child .bc-copy { right: 20px; }
 .board-canvas.over { outline: 2px dashed var(--mod); outline-offset: -3px; }
 .board-drop { position: absolute; inset: 0; display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 15px; color: var(--mod); background: #0d2a2255; pointer-events: none; }
 .plan-lightbox { position: fixed; inset: 0; z-index: 900; background: #000d; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; cursor: zoom-out; }
-.plan-lightbox img { will-change: transform; user-select: none; max-width: 92vw; max-height: 88vh; object-fit: contain; border-radius: 4px; }
+.plan-lightbox img { user-select: none; max-width: 92vw; max-height: 88vh; object-fit: contain; border-radius: 4px; }
+.plan-zoom { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 1; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 999px; background: #1b1c22e6; border: 1px solid #fff2; box-shadow: 0 4px 18px #0008; cursor: default; opacity: 0; pointer-events: none; transition: opacity .3s; }
+.plan-zoom.on, .plan-zoom:hover, .plan-zoom:active, .plan-zoom:has(:focus-visible) { opacity: 1; pointer-events: auto; transition-duration: .1s; }
+.plan-zoom input { width: 200px; margin: 0; }
+.plan-zoom output { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.plan-zoom button { padding: 2px 9px; border-radius: 999px; }
+.plan-zoom button.on { color: var(--accent, #7aa2ff); }
 
 /* ---- add menu ---- */
 .plan-addmenu { position: absolute; top: 30px; left: 0; z-index: 100; min-width: 150px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px; box-shadow: 0 10px 30px #000a; display: flex; flex-direction: column; gap: 1px; }
@@ -309,8 +336,28 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .bc-refchip.amb { background: #ff5c5c1c; border-color: #ff6b6b88; }
 .bc-refchip.amb b, .bc-refchip.amb svg { color: #ff9a9a; }
 .bc-pop-it .amb { color: #ff9a9a; }
+.bc-refchip.rejected { background: #ff5c5c1c; border-color: #ff6b6b; }
+.bc-refchip.rejected b, .bc-refchip.rejected svg { color: #ff8080; }
+.bc-refchip svg.end { margin-left: 0; }
 .bc-refchip.bad { background: #ff5c5c1c; border-color: #ff6b6b; border-style: dashed; }
 .bc-refchip.bad b, .bc-refchip.bad svg { color: #ff8080; }
+/* the toolbar's warning about bad references, and its list */
+.board-bar .br-open.bad { display: inline-flex; align-items: center; gap: 4px; color: #ff9a9a; border-color: #ff6b6b88; }
+.br { width: 300px; font-size: 11px; cursor: default; }
+.br-h { padding: 8px 10px 6px; color: var(--fg-dim); }
+.br-list { max-height: 280px; overflow-y: auto; border-top: 1px solid var(--line); padding: 3px; }
+.br-hidden { max-height: 180px; }
+.br-hidden .br-what { opacity: .6; }
+.br-it { display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 7px; border-radius: 4px; cursor: pointer; }
+.br-it:hover { background: var(--bg-3); }
+.br-what { flex: 1; min-width: 0; }
+.br-what > b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.br-what > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.br-ref { color: #ff8080; overflow-wrap: anywhere; }
+.br-it > span { flex: none; }
+.br-foot { display: flex; align-items: center; min-height: 24px; padding: 6px 8px; border-top: 1px solid var(--line); }
+.br-foot .br-more { padding: 0 2px; border: 0; background: none; color: var(--fg-dim); font-size: 10px; }
+.br-foot .br-more:hover, .br-foot .br-more.on { color: var(--fg); text-decoration: underline; }
 .rr { width: 270px; padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; cursor: default; }
 .rr-h { color: var(--fg-dim); }
 .rr-h b { color: #ff8080; }
@@ -384,7 +431,7 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 /* a card that is only a picture is just the picture */
 .bcard.img-only { padding: 0; border-top-width: 1px; gap: 0; }
 .bcard.img-only .bc-img.main { max-height: none; width: 100%; margin: 0; border-radius: 5px; }
-.bcard.img-only .bc-img.main:has(~ :not(.bc-resize, .bc-card-copy)) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.bcard.img-only .bc-img.main:has(~ :not(.bc-resize, .bc-corner)) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .bcard.img-only .bc-thumbs { padding: 3px; }
 
 /* ---- links: a line while both cards are on screen, a dot beside the card when the other end is out of view ---- */
@@ -676,3 +723,6 @@ input.bf-label { width: 100%; min-width: 130px; max-width: 320px; margin-bottom:
 .ps-tools { gap: 3px; padding: 6px 6px 4px; }
 .ps-tools button { padding: 2px 5px; }
 .ps-tools svg { width: 14px; height: 14px; }
+
+.ps-verdicts .chip { display: inline-flex; align-items: center; gap: 3px; }
+.ps-verdicts .chip svg { width: 10px; height: 10px; }

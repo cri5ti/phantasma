@@ -8,6 +8,8 @@ export interface AnalysisSection {
   alt?: number[];
   beatOffset: number;
   energy: number;
+  /** the bar the analysis assumed (Settings → Project → Main audio); older analyses: none, 4 */
+  beatsPerBar?: number;
 }
 
 export interface AnalysisMeta {

@@ -35,6 +35,18 @@ export interface AnalyzerCtx {
   /** for params modulated by the song */
   audio: AudioData | null;
   tempo: Tempo;
+  opts: AnalyzerOpts;
+}
+
+/** the thresholds a person can change (the editor passes Settings → Stages → Analyzers) */
+export interface AnalyzerOpts {
+  /** reading speed, characters a second (lyrics on screen) */
+  cps: number;
+  /** a cross fade is flagged when the picture dips below this share (0..1) */
+  crossfadeDip: number;
+  /** a loop this long (s) or longer counts as restarting at the end while the repeat is under `loopTail` s */
+  loopLong: number;
+  loopTail: number;
 }
 
 export interface Analyzer {

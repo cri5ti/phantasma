@@ -2,7 +2,8 @@
 // 1–4 steps. The first request fetches the weights (≈ 6.9 GB) and the python packages: its row in the Log follows that, and
 // there is a "download" job with a bar of its own.
 import type { GenSpec, GenWhat, ModelInfo } from '../../src/core/gen';
-import { gb, type SdxlApi } from '../sdxlApi';
+import { gb } from '../localModel';
+import type { SdxlApi } from '../sdxlApi';
 import { checkParams, typedParams, type Built, type Gateway, type ModelList, type RunCtx, type RunResult } from './types';
 
 const SIZES = ['512x512', '768x448', '448x768', '768x768', '1024x576', '576x1024', '1024x1024'];

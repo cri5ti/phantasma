@@ -6,11 +6,13 @@
 // Spec: design/script.md ("Storyboard", "One timeline per scene"), .ideas/storyboards1-spec.md
 import { entityColor, entityNamed, type ScriptNode } from '../../core/script';
 import { newStoryboard, speakerColor, syncStoryboard, type SyncOpts } from '../../core/storyboardComp';
-import { applyCombined, combine, isOldStoryboard, masterOf, sceneCompOf } from '../../core/storyboardScenes';
-import { cleanPace, extract, type Pace } from '../../core/storyboard';
+import { applyCombined, combine, isOldStoryboard, masterOf, sceneCompOf, syncMaster } from '../../core/storyboardScenes';
+import { cleanPace, extract, type Pace, type Timing } from '../../core/storyboard';
+import { alignProject } from '../../core/frames';
 import { settleFixed } from '../../core/storyboardOps';
 import type { Comp } from '../../core/types';
 import { store } from '../store';
+import { getSetting, setSetting } from '../settingsStore';
 import * as doc from './doc';
 
 /** speaker → colour, from the script's registry (a speaker nobody registered yet gets a colour from the name) */
@@ -19,7 +21,21 @@ export function colorOf(speaker: string): string {
   return e ? entityColor(e) : speakerColor(speaker);
 }
 
-export const sbOpts = (): SyncOpts => ({ colorOf });
+/** the project's script timing: pauses and least lengths (Settings → Project → Lyrics → Script timing) */
+export const scriptTiming = (): Timing => ({
+  gapSame: getSetting('script.gapSame'), gapOther: getSetting('script.gapOther'), gapLine: getSetting('script.gapLine'),
+  minLine: getSetting('script.minLine'), minAction: getSetting('script.minAction'), emptyScene: getSetting('script.emptyScene'),
+});
+/** the project's script pace (Settings → Project → Lyrics → Script pace, or the Script's pace button), with its timing */
+export const scriptPace = (): Pace => ({ ...cleanPace({ speech: getSetting('script.paceSpeech'), reading: getSetting('script.paceReading') }), timing: scriptTiming() });
+/** change the project's script pace (kept in its limits) */
+export function setScriptPace(p: Partial<Pace>) {
+  const n = cleanPace({ ...scriptPace(), ...p });
+  setSetting('script.paceSpeech', n.speech);
+  setSetting('script.paceReading', n.reading);
+}
+
+export const sbOpts = (): SyncOpts => ({ colorOf, timing: scriptTiming() });
 /** the storyboard: every scene's comp laid end to end in one comp (the master's id), or undefined */
 export const storyboard = (): Comp | undefined => combine(store.state.project.comps);
 /** the master comp (what the preview plays: the scenes one after another) */
@@ -33,16 +49,21 @@ export function commitSb(next: Comp, label: string, merge?: string): boolean {
   let out = comps;
   try { out = applyCombined(comps, next); } catch (e) { console.error('storyboard write failed', e); return false; }
   if (out === comps) return false;
+  // the store puts every edited comp on the frame grid and the master places the scenes again (its edit rules): what only differed by
+  // that (the scenes cut back with their times rounded, which the grid puts back where they were) is no change, and makes no undo step
+  const p = store.state.project;
+  const grid = syncMaster(p, alignProject({ ...p, comps: out }, p)).comps ?? [];
+  if (grid.length === comps.length && grid.every((c, i) => c === comps[i] || JSON.stringify(c) === JSON.stringify(comps[i]))) return false;
   store.edit((d) => { d.comps = out as typeof d.comps; }, { label, merge });
   return true;
 }
 
 /** the storyboard comp's id (the master's), made from the script if there is none yet (one `store.edit`, so one undo) */
-export function ensureStoryboard(pace?: Pace): string | null {
+export function ensureStoryboard(pace: Pace = scriptPace()): string | null {
   const have = storyboard();
   if (have) return have.id;
   if (doc.docUI().status !== 'ready') return null;
-  const comp = newStoryboard(doc.toData().nodes, { ...sbOpts(), pace: pace ? cleanPace(pace) : undefined });
+  const comp = newStoryboard(doc.toData().nodes, { ...sbOpts(), pace: cleanPace(pace) });
   commitSb(comp, 'Storyboard · made from the script');
   return storyboard()?.id ?? null;
 }
@@ -83,13 +104,33 @@ export function settleNow(): boolean {
   return commitSb(next, 'Storyboard · lengths of compositions, 3D scenes and scenes', 'storyboard-fixed');
 }
 
-/** keep the comp in step while the stage is open; returns the stop (which syncs once more: the last words typed) */
-export function startSync(): () => void {
+/** a sync that waits for its moment */
+let due: ReturnType<typeof setTimeout> | undefined;
+const synced = new Set<() => void>();
+/** call `fn` after every sync, whether it changed the comp or not (the lines may stand elsewhere in the text); returns the stop */
+export const onSync = (fn: () => void) => { synced.add(fn); return () => void synced.delete(fn); };
+const run = () => { clearTimeout(due); due = undefined; syncNow(); synced.forEach((f) => f()); };
+/** the sync that waits is done now (nothing waits: nothing to do) */
+export const syncPending = () => { if (due !== undefined) run(); };
+
+const SOON = 350;
+/** how long the typing must rest before the storyboard follows it (Script stage) */
+export const TYPING_REST = 2500;
+
+/** keep the comp in step while the stage is open, `rest` ms after the last change of the text; returns the stop (which syncs once
+ *  more: the last words typed) */
+export function startSync(rest = SOON): () => void {
   migrateNow();
-  let t: ReturnType<typeof setTimeout> | undefined;
-  const soon = () => { clearTimeout(t); t = setTimeout(() => syncNow(), 350); };
-  const off = doc.onChange(soon);
-  soon();
+  const wait = (ms: number) => { clearTimeout(due); due = setTimeout(run, ms); };
+  // only what the storyboard is made from counts: the script's save state is told through the same `onChange`
+  let was = doc.current();
+  const off = doc.onChange(() => {
+    const now = doc.current();
+    const text = now.text !== was.text || now.marks !== was.marks, names = now.index.registry !== was.index.registry;
+    was = now;
+    if (text) wait(rest); else if (names) wait(SOON);
+  });
+  wait(SOON);
   // the project changed (a composition got longer, a picture was moved): the lengths that follow it are worked out again
   let seen = store.state.project;
   let u: ReturnType<typeof setTimeout> | undefined;
@@ -100,5 +141,5 @@ export function startSync(): () => void {
     u = setTimeout(() => settleNow(), 0);
   });
   u = setTimeout(() => settleNow(), 0);
-  return () => { off(); offStore(); clearTimeout(t); clearTimeout(u); syncNow(); };
+  return () => { off(); offStore(); clearTimeout(u); run(); };
 }

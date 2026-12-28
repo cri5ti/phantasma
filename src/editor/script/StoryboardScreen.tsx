@@ -8,7 +8,6 @@ import { EditorView } from '@codemirror/view';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { nodeId } from '../../core/script';
-import { cleanPace, DEFAULT_PACE, type Pace } from '../../core/storyboard';
 import { SB_TRACK } from '../../core/storyboardComp';
 import { combine } from '../../core/storyboardScenes';
 import { Splitter, usePersistedSize } from '../Resizer';
@@ -150,9 +149,8 @@ export const StoryboardScreen: React.FC = () => {
     setFocus(to.first);
     seekTo(to.ids);
   };
-  const pace: Pace = (() => { try { return cleanPace(JSON.parse(lsGet('mv.script.pace') ?? 'null')); } catch { return DEFAULT_PACE; } })();
   const make = () => {
-    if (sb.ensureStoryboard(pace)) say('Storyboard made from the script: the times are its estimate, set them by dragging');
+    if (sb.ensureStoryboard()) say('Storyboard made from the script: the times are its estimate, set them by dragging');
   };
 
   if (status !== 'ready') {

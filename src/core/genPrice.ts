@@ -39,7 +39,7 @@ export const BASELINE = { video: { resolution: '720P', duration: 5 }, image: { r
 
 /** the settings to price every model at: what is set in the form, else the baseline */
 export function priceWant(what: GenWhat, values: Record<string, unknown>, videoRef = false): PriceWant {
-  const res = typeof values.resolution === 'string' && values.resolution.trim() ? values.resolution.trim().toUpperCase() : what === 'text' ? undefined : BASELINE[what].resolution;
+  const res = typeof values.resolution === 'string' && values.resolution.trim() ? values.resolution.trim().toUpperCase() : what === 'image' || what === 'video' ? BASELINE[what].resolution : undefined;
   const dur = Number(values.duration);
   const n = Number(values.n);
   return {

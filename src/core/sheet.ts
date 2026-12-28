@@ -4,6 +4,7 @@ import type {
   BlockKind, LyricSheet, SheetBlock, SheetLabel, SheetLine, SheetSpan, SheetTrack, TempoSection, TempoSpan, WordTag,
 } from './types';
 import { rhymeQuality, rhymeTailKey, syllableCount } from './phonetics';
+import { projectLyrics } from './settings/project';
 
 export const sid = (p = 'x') => `${p}${Math.random().toString(36).slice(2, 8)}`;
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -35,7 +36,17 @@ export function emptySheet(bpm = 90, beatsPerBar = 4): LyricSheet {
   };
 }
 
-export const EXPORT_DEFAULTS = { layers: 'header' as const, gaps: true, energy: true, styleLimit: 1000, lyricsLimit: 5000 };
+/** the export's options when a sheet has none; the limits are the project's (Settings → Project → Lyrics → Lyric sheet) */
+export const EXPORT_DEFAULTS: Required<NonNullable<LyricSheet['exportOpts']>> = {
+  layers: 'header', gaps: true, energy: true,
+  styleLimit: projectLyrics['sheet.styleLimit'].def, lyricsLimit: projectLyrics['sheet.lyricsLimit'].def,
+};
+export type ExportLimits = { styleLimit: number; lyricsLimit: number };
+/** a sheet's export options: its own, else the project's limits (`limits`), else the defaults */
+export const exportOptsOf = (s: LyricSheet, limits?: ExportLimits) => {
+  const own = Object.fromEntries(Object.entries(s.exportOpts ?? {}).filter(([, v]) => v !== undefined && v !== null));
+  return { ...EXPORT_DEFAULTS, ...limits, ...own } as Required<NonNullable<LyricSheet['exportOpts']>>;
+};
 
 // ---- text: segments, directions, headers ----------------------------------------------------------
 
@@ -671,8 +682,8 @@ function energyWords(s: LyricSheet, b: SheetBlock): string | null {
   return lvl;
 }
 
-export function compileExport(s: LyricSheet) {
-  const o = { ...EXPORT_DEFAULTS, ...s.exportOpts };
+export function compileExport(s: LyricSheet, limits?: ExportLimits) {
+  const o = exportOptsOf(s, limits);
   const bpb = s.beatsPerBar;
   const out: string[] = [];
   let prev = 0;

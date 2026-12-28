@@ -2,6 +2,7 @@
 // A tiny external store (like lyrics/state.ts); board / panel choices persist per browser.
 import { useSyncExternalStore } from 'react';
 import { MAIN, TIMELINE } from '../../core/plan';
+import type { VerdictFilter } from '../../core/gen';
 import type { BoardItem } from '../../core/types';
 
 export interface PlanUI {
@@ -10,6 +11,8 @@ export interface PlanUI {
   /** tag filter: cards must have all / any of these */
   tags: string[];
   any: boolean;
+  /** cards with any of these verdicts (`open`: generated, not judged) */
+  verdicts: VerdictFilter[];
   text: string;
   side: boolean;
   inspector: boolean;
@@ -29,7 +32,7 @@ const PERSIST: (keyof PlanUI)[] = ['board', 'side', 'inspector', 'ai', 'timeline
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(`mv.plan.${k}`); return v === null ? d : (JSON.parse(v) as T); } catch { return d; } };
 
 let st: PlanUI = {
-  board: load('board', MAIN), sel: [], tags: [], any: load('any', false), text: '',
+  board: load('board', MAIN), sel: [], tags: [], verdicts: [], any: load('any', false), text: '',
   side: load('side', true), inspector: load('inspector', true), ai: load('ai', false), timeline: load('timeline', true), secSel: [], tlFocus: null, focus: null, toast: null,
 };
 const subs = new Set<() => void>();
@@ -43,7 +46,7 @@ export const pl = {
     subs.forEach((f) => f());
   },
   /** open a board; the selection and filters belong to the board you leave */
-  open(id: string) { if (id !== st.board) pl.set({ board: id, sel: [], tags: [], text: '' }); },
+  open(id: string) { if (id !== st.board) pl.set({ board: id, sel: [], tags: [], verdicts: [], text: '' }); },
   /** show what a reference stands for: its card on its board, or its section on the timeline */
   goTo(r: NonNullable<BoardItem['ref']>) {
     if (r.board === TIMELINE) { pl.set({ timeline: true, secSel: [r.id] }); return; }

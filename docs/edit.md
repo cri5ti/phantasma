@@ -138,7 +138,7 @@ For a selected clip the sections are:
 - **Timing**: start, end, fade in, fade out, **clip to below** (clips the clip to the picture under it),
   enabled, track.
 - **Sound** (video clips): **Play its sound** mixes the video's own audio with the song, in the preview and the render.
-  The first time, the audio is extracted to a WAV in `_phantasma/clipaudio/`; a video without sound says so. It plays from
+  The first time, the audio is extracted to a WAV in `media/clips/`; a video without sound says so. It plays from
   the clip's in-point at its speed (the pitch follows), loops with the picture and follows the clip's fades; **Level** sets
   it in dB. Clips that are off, on hidden tracks or time-remapped are silent. **Edit in Wave** opens the sound in the
   [Wave](wave.md) editor, with the stretch the clip plays selected. Right-click a clip for **Sound on / off** (all
@@ -206,6 +206,18 @@ by the browser, under `mv.tip.mask` in local storage).
 
 ![A path mask with curve points drawn round a face, and its shape settings in the inspector](screenshots/edit-path-mask.webp)
 
+### Copying a path
+
+Select a shape (on the player or in the list) and press **Ctrl+C**, or select just the mask to copy all its shapes with the
+mask's own settings. **Ctrl+V** then depends on what is selected:
+
+- **A shape**: the copy takes its place, with its feather, expand, opacity, include / exclude / intersect and keys.
+- **A path mask**, no shape: the copy replaces everything in that mask.
+- **A clip with no path mask selected**: the copy is added as a new mask, on every selected clip.
+
+Keys keep their time from the start of the clip. A shape pasted into a mask with the other **Positioning** is moved so it
+looks the same at the playhead. The copy is JSON on the system clipboard, so it also pastes into another project.
+
 ### Animating a path
 
 Each shape has a **Path** row with the usual keyframe buttons (previous key, ◇ add / remove at the playhead, next key, easing
@@ -271,17 +283,18 @@ The checks:
 ## Frame cache
 
 Every frame the preview draws is kept: scrubbing over it again or playing through it shows the stored picture instead of
-drawing it again. Cached frames appear as a green bar on the ruler. They are stored in memory and in `_phantasma/fcache/`,
+drawing it again. Cached frames appear as a green bar on the ruler (and on the storyboard's time column). They are stored in memory and in `_phantasma/fcache/`,
 so they survive a reload.
 
 - A frame stays cached until something it shows changes: an edit drops only the frames it affects from the bar.
 - The cache belongs to the preview's settings: a different **resolution** or **proxies** setting draws (and caches) again.
 - While a clip's key is being looked at, or a clip is isolated, nothing is cached.
-- View → **fill cache** (off by default) draws the next 5 to 60 seconds from the playhead into the cache while the editor
+- View → **Fill** (off by default) draws the next 5 seconds to 5 minutes from the playhead into the cache while the editor
   is idle, so heavy timelines (shaders, trails, many layers) then play at full speed. With an A/B range set, nothing outside
-  the range is filled. Seconds run from the playhead (from A if it lies outside) and wrap from B to A. Selecting **A/B**
+  the range is filled. Seconds run from the playhead (from A if it lies outside) and wrap from B to A. Selecting **A/B range**
   instead of seconds fills the whole range (10 s when no range is set).
-- View → **clear frame cache** forgets every cached frame. The folder keeps at most about 2 GB; the oldest frames go first.
+- View → **Memory** and **Disk** set how much each keeps (the disk folder 4 GB by default; the oldest frames go first). The line
+  under each shows how much is in use; its trash button clears that cache alone.
 
 ## Playback
 
@@ -301,17 +314,21 @@ Sound is edited on the timeline like pictures: as clips on audio tracks, next to
 - **Audio clips** are moved, trimmed, split (**S**), duplicated, copied, grouped and deleted like any clip. Their body draws the
   waveform, with the fades, the level in dB and loop marks. Trimming the end stops at the end of the file unless **Loop**
   is on. Overlapping clips on a track are mixed (not a transition). Double-click one to open it in the
-  [Wave](wave.md) editor; **Bake** there swaps the clip's file for the edited WAV (the clip keeps its place).
+  [Wave](wave.md) editor; **Bake** there swaps the clip's file for the edited WAV (the clip keeps its place). A clip of a [stem audio](daw.md#stem-audios) opens its stems in the DAW
+  instead.
 - **Generating a picture**: right-click a video track → **Generate a picture here…** opens the Generate popup; the picture is added to the footage and placed on that track at the time you clicked.
 - **Adding sounds**: drop files on the timeline, right-click a track → **Add sounds…** (from the computer, the project's
   `audio/` folder, or the DAW stems), the Import panel's **A sound**, or **Split audio to its own track** on a video clip:
-  the video's audio is extracted once to a WAV in `_phantasma/clipaudio/` (shared by every clip of that file), and the audio
+  the video's audio is extracted once to a WAV in `media/clips/` (shared by every clip of that file), and the audio
   clip points into it with its in-point and speed, so it can be trimmed longer again. The video clip then shows a split icon;
   moving the video does not move its audio (no linking yet).
 - **Clip inspector**: level, speed, in-point, loop, fades, and the track it is on.
 - **Track = mixer strip**: select an audio track for its **level** (dB), **pan** and **effects**, the same effect rack
   as the [DAW](daw.md) (EQ, compressor, reverb…). The head's speaker mutes it and **S** solos it; soloing an audio track
   silences all other sound, including video clips' own sound.
+- **Clip effects**: an audio clip (or a video clip playing its sound) has its own effect rack in the inspector, with the
+  [same effects](daw.md#mixing), applied before its track's. A reverb's or delay's tail rings on after the clip ends.
+  Use it for one line that sounds different: a voice on a bad call, a shout in a stairwell.
 - The **Audio** row at the top (the song, or the DAW mix) is unchanged: it still drives the audio-reactive animation and the
   analysers. Audio clips play in the preview and are mixed into the render.
 - Audio clips are not in the FCPXML export.
@@ -347,7 +364,7 @@ ones in brackets that `edit_get_timeline` prints.
   `edit_set_effect` (on / off, order in the stack, remove), `edit_pin_screen` (pin a clip onto a screen that other footage shows while its camera moves: it adds the Screen pin effect, sets the corners and starts the track), `edit_set_transition` (the cut into a clip: type, length, parameters).
 - **Sound:** `edit_list_sounds` (audio files of the project), `edit_add_audio` (a file as an audio clip: start, track or a new
   one, in-point, speed, loop, level), `edit_split_audio` (a video clip's sound onto its own audio track). On audio
-  clips `edit_set_clips` takes `soundGain`, `speed`, `in` and `loop`.
+  clips `edit_set_clips` takes `soundGain`, `speed`, `in` and `loop`, and `soundEffects` (also for a video clip's sound).
 - **Structure:** `edit_tracks` (add, rename, hide, solo, lock, colour, move, delete; `kind: "audio"`, `volume`, `pan` and
   `effects` on audio tracks), `edit_composition` (create, open, duplicate,
   rename, length), `edit_set_project` (background, camera, output), `edit_go_to` (playhead and selection).

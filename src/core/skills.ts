@@ -102,6 +102,9 @@ export function invocationOf(text: string | undefined, known?: (name: string) =>
   return { name: hit[1], at, token, args };
 }
 
+/** in a request to a skill (`calls`), `@card` and the song's built-ins stand for something */
+export const skillWord = (name: string, calls: boolean) => calls && (isBuiltin(name) || name.toLowerCase() === 'card');
+
 /** what has been typed of a skill's name, with the caret after it (null: not typing one) */
 export const slashAt = (before: string): string | null => /(?:^|\n)[ \t]*\/([\p{L}\p{N}_-]*)$/u.exec(before)?.[1] ?? null;
 
@@ -162,6 +165,8 @@ export interface SkillContext {
   refs: { src: string; from: string }[];
   /** files that go on the result card, because the words can only name them by number */
   carry: string[];
+  /** the cards that fed it */
+  used: { board: string; card: string }[];
   invalid: Invalid[];
   /** the words bring nothing with them: no references, no background, no built-ins */
   bare: boolean;
@@ -337,7 +342,7 @@ export function skillContext(o: ContextOpts): SkillContext {
     background.length ? `Background (no token: use what it says):\n${background.join('\n')}` : '',
     ...song,
   ].filter(Boolean).join('\n\n');
-  return { text, refs, carry, invalid: [...invalid.values()], bare: !lines.length && !background.length && !song.length };
+  return { text, refs, carry, used: used.map((u) => ({ board: u.board, card: u.card.id })), invalid: [...invalid.values()], bare: !lines.length && !background.length && !song.length };
 }
 
 /** the message with the list of the files that go along, in the order they are attached */

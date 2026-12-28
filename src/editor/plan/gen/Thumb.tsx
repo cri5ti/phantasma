@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import type { GenRow } from '../../../core/gen';
 import { imageUrl, isVideoSrc } from '../../../core/plan';
 
-const ICON = { text: L.Type, image: L.Image, video: L.Film };
+const ICON = { text: L.Type, image: L.Image, video: L.Film, audio: L.AudioLines };
 
 export const Thumb: React.FC<{ g: GenRow; /** open the file */ onOpen?: (path: string) => void }> = ({ g, onOpen }) => {
   const files = g.outputs.flatMap((o) => (o.path ? [o.path] : []));

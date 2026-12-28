@@ -8,7 +8,7 @@ The Script stage is for writing the story of the video: a treatment, a screenpla
 ## Writing
 
 - One text for the whole script. Scroll, search (⌘F) and undo work across scenes.
-- Type `/` at the start of a line for a menu: scene heading, character, chapter, beat, note, transition, title, lyrics line.
+- Type `/` at the start of a line for a menu: scene heading, character, chapter, beat, note, transition, title, lyrics line. `/character` goes on to the list of characters: those of the chapter you are in first, then of earlier and later chapters, the most recent speaker above the caret on top. Keep typing to narrow it (`/character jo`) or to add a new name.
 - A line starting with `#` is a chapter (a song section, an act), `INT.` / `EXT.` starts a scene, a line in capitals
   followed by text is a character speaking, `= ` is a one-line beat, `[[text]]` is a note, `~` is a sung line.
 - The text and the markdown pages use the colours of VS Code's default **Dark+** theme (soft grey on #1e1e1e: headings and keywords blue,
@@ -112,19 +112,19 @@ Unless the full script is chosen, the storyboard shows only what the text shows 
 chapter's first second (a strip above the columns says which chapter and how long), and select-all takes only what is drawn.
 
 The timeline beside the text runs **down** (later is lower): a narrow column of clocks first (each scene's start), then
-**Scenes** (a narrow column, the scene's name written downwards), **Action** (the labels, and the paragraphs you gave a time),
+**Scenes** (a narrow column, the scene's name written downwards), **Action** (the paragraphs you gave a time),
 **Dialogue** (a clip for every *line* of dialogue as it is written, in the speaker's colour), **Words** (the words of each of
 those lines, timed — always there, so lines and words can be adjusted without switching anything) and then a column for every
-**picture track** (below). Editing the
+**picture track** (below; the texts, or labels, lie on one of them: **Text**). Editing the
 text of an action block or a label never changes its length. Dashed edges mark times that are still the script's estimate; any change you
 make sets them. Every text column writes its text **vertically** when you make it narrower than 40 px (drag the edge of its head).
 The columns **fit the panel**: their widths are proportions, scaled to the room there is and kept in step as the panel is resized (dragging a column's edge changes its share). A small **columns** button in the head of the time column lists the columns to show or hide, and the toggle in the Dialogue head hides or brings back **Words**: Dialogue takes its width while it is hidden, and Words comes back at the width it had.
-Hovering the **Action** column or a picture track shows a small **+** at the right, where a new item can start. In Action it is anywhere no label is yet (a paragraph does not count): click it and type a label. On a picture track it shows on a blank spot, and at the end of a picture (to append after it); click it to insert there.
+Hovering a picture track shows a small **+** at the right, on a blank spot and at the end of a clip (to append after it): click it to insert there: **Generate**, **Text**, **Composition…** or **3D Scene…**. (The Action column has no **+**: a text goes on a track.)
 Its tools sit in the script bar, on the right (icons only, hover for what each does): ripple, follow, open in Edit. Hide the storyboard with its toggle. When you select a clip, a thin row under the preview shows its start, length and end to type.
 
 - **Select several clips**: **drag a rectangle** over the empty part of a column (or **Shift-drag** from a clip, which also keeps what is
   already selected); every clip it touches is selected. It works inside one column (Dialogue and Words, Action, a picture track): a
-  rectangle never selects across columns. **Shift-click** adds or removes one clip.
+  rectangle never selects across columns. **Shift-click** selects the range from the clip you clicked last to this one: every clip of that column that starts between them (in another column, or when the last one is no longer selected, it selects just this one); **⌘ / Ctrl-click** adds or removes one clip.
 - **A selection of two or more clips in a column** gets a frame with a handle at its top and bottom. **Drag a handle to scale the
   whole group proportionally** (about the other end): every start and every length grows or shrinks by the same factor, the
   silences between included. Drag any selected clip to **move the whole group**. Clips stay in their scenes (Alt: past the end,
@@ -200,23 +200,23 @@ Its tools sit in the script bar, on the right (icons only, hover for what each d
   down as you drag down, which opens a pause there, and up as you drag up, which takes a pause out (as far as there is empty
   space; nothing crosses what stays behind in its column). The scene holding that time gets longer or shorter by the same, the
   scenes after it move, pictures and labels go along. One undo step.
-- **Labels.** A label is a line of text shown in **italics across the top of the picture** for as long as it lasts: a visual cue such as
-  `hallway scene` or `he stands up`. In the script it is a centered line, `> he stands up <` (Fountain's centered text; `/action`
-  in the slash menu), so it is in the text, editable and found like any line. Make one in the **Action** column: **double-click**
-  an empty place (a label of two seconds from there) or **⌘-drag** from a time to a time, type the words, Enter (Esc: none). It
-  goes into the script after the line it follows, in the scene that holds that time. **Double-click** a label to change its
-  words, drag it or its edges to move and trim it (labels lie over the dialogue: moving one never pushes a line), right-click
-  or ⌫ to delete it (its line leaves the script). A centered line typed in the text becomes a label after the line before it.
-  Labels that overlap stand side by side in their column.
-  **Over a paragraph:** a paragraph of the Action column (a timed or estimated block) does not block a label. **Double-click** it, or
-  **right-click → Add a label here**, at the time you want inside it: the label (two seconds long) starts there, stands beside the
-  paragraph, goes into the script right after it, and is the annotation the preview shows over the picture. A label inside a paragraph
-  stays inside it: it moves with the paragraph and stretches with it (Alt-drag the label to take it out); labels never overlap each
-  other, nor paragraphs each other.
-- **Preview** (the bar's toggle, also on its own when the storyboard is hidden) shows the storyboard above the timeline: the pictures, the labels along the top, and every line as subtitles, word by word (the words said are
+- **Texts (labels).** A text is a line shown in **italics across the top of the picture** for as long as it lasts: a title such as
+  `SIX DAYS LATER`, or a cue such as `he stands up`. In the script it is a centered line, `> SIX DAYS LATER <` (Fountain's centered
+  text; `/action` in the slash menu), so it is in the text, editable and found like any line. In the storyboard it lies on a
+  **picture track**, like a clip in Edit: the **Text** track (made on top of the picture tracks when the first text needs it), or
+  any other track you put it on, so the tracks' order decides what it is drawn over. Make one with the **+** of a track →
+  **Text** (two seconds from there) or **⌘-drag** on a track from a time to a time, type the words, Enter (Esc: none). It goes
+  into the script after the line it follows, in the scene that holds that time; a centered line typed in the text goes on the
+  track the other texts are on. **Double-click** a text (or right-click → **Change its words**) to change them, drag it or its
+  edges to move and trim it (moving one never pushes a line), drag it **sideways** onto another track (or between two for a new
+  one), right-click or ⌫ to delete it (its line leaves the script, and so do the texts of a track you delete). A track too
+  narrow for words shows each text as its icon. A text that starts inside a paragraph stays inside it: it moves with the
+  paragraph and stretches with it (Alt-drag the text to take it out); texts never overlap each other (they are drawn in the same
+  place), nor paragraphs each other. (Storyboards made before texts had tracks put them on the Text track when the project opens.)
+- **Preview** (the bar's toggle, also on its own when the storyboard is hidden) shows the storyboard above the timeline: the pictures, the texts along the top, and every line as subtitles, word by word (the words said are
   lit), silent whatever the project's song. Click a clip or an empty place in a track to put the red **playhead** there (drag its
   handle in the clock column to scrub; or just hold **Shift** while the pointer is over the timeline and the playhead follows it), A plain click on an empty place of the timeline also puts the playhead there (the pointer turns into a cross) — but only when nothing is selected: the first click deselects. **Space** plays and pauses (from anywhere but a text box), **↑ / ↓** go to the previous / next item (a line, a paragraph, a label) and select it, **Home** goes to the start, double-click the picture for full
-  screen (the time shows over the corner of the picture, smaller as it gets smaller, and not at all under 200 px wide); drag the bar under the picture to make it taller or shorter (double-click it for the default size). The play, skip and time controls are in the script bar, with the **eye** of the top bar (proxies, ¼ / ½ / full resolution, playback, the frame cache), so the preview's quality is set right there. The timeline follows the playhead while it plays. While it shows, the storyboard is the open timeline of Edit; what was
+  screen (the time shows over the corner of the picture, smaller as it gets smaller, and not at all under 200 px wide); drag the bar under the picture to make it taller or shorter (double-click it for the default size). The play, skip and time controls are in the script bar, with the **eye** of the top bar (resolution Full / 1/2 / 1/4 / 1/8, proxies, playback, the frame cache), so the preview's quality is set right there. The timeline follows the playhead while it plays. While it shows, the storyboard is the open timeline of Edit; what was
   open comes back when you hide it or leave the stage. To make a video of it, render the storyboard from **Render** like any
   timeline.
 
@@ -245,9 +245,9 @@ The script is saved a moment after every change, as files in the project folder:
   `02-…`), numbered from 1 again in each chapter. Moving a scene or retitling it renames its file at the next save; the scene keeps
   its identity (links, notes) because the id is kept in `script.json`, so rename scenes in the editor, not in the Finder.
 - `script/fountain/<chapter>/storyboard.json`: the clips of that chapter's scenes, each scene's timeline in its own part: every
-  line, action block, label and picture (start, end, and the text or picture it follows). `mv.project.json` keeps the timelines
+  line, action block, label and picture (start, end, and the text or picture it follows). `phantasma.json` keeps the timelines
   themselves (name, tracks, length) and the storyboard's settings (pace, ripple). A scene not in a chapter folder yet stays in
-  `mv.project.json` until it is. Renaming a chapter moves the file at the next save.
+  `phantasma.json` until it is. Renaming a chapter moves the file at the next save.
 - `script/characters/<name>.md`, `script/locations/<name>.md`, `script/other/<title>.md`: the markdown page of each character, place
   and note, named after it (a rename moves the file; a character or place with nothing written has no file yet). A `.md` you add
   to `script/other/` becomes a note.
@@ -256,7 +256,7 @@ The script is saved a moment after every change, as files in the project folder:
 - `script/script.json`: the order, the characters and places (with their labels and boards), the Notes (titles, boards), the links to notes.
 
 You can edit the `.fountain` and `.md` files in another editor: when the window gets the focus again and the files differ, a bar offers
-**Load the files** or **Keep mine**. Deleted scenes are kept in `script/.trash/`.
+**Load the files** or **Keep mine**. Deleted scenes are kept in `_backup/scripts/deleted/`.
 
 ## Versions, import and export
 
@@ -275,3 +275,19 @@ You can edit the `.fountain` and `.md` files in another editor: when the window 
 - Click tied words to show their card. **Follow** moves the board to the cards of the words you are reading.
 - Tied words follow the text as you write. If you delete them, the link is kept; **Links** in the outline lists them and lets
   you jump, show the card, remove the link, or re-attach it to other words.
+
+## Outside agents
+
+An agent connected over MCP (see [Outside agents](plan.md#outside-agents-mcp)) can work on the script with the `script_` tools,
+whichever stage is showing:
+
+- **Read**: the outline with times, cast, locations and notes (`script_get_overview`), the text (`script_read`), a search over
+  the text and the pages (`script_search`).
+- **Change**: replace words (`script_edit`), rewrite a scene or the whole script (`script_write`), add, move and delete scenes
+  and chapters (`script_insert`, `script_move`, `script_delete`), rename a character or a place everywhere (`script_rename`).
+- **Pages and versions**: read and write the pages of characters, places and notes (`script_get_page`, `script_set_page`),
+  list, save and load versions (`script_versions`).
+
+Before an agent changes the text, the script is saved as an automatic version (at most one every ten minutes, and always before
+the whole script is replaced). With the Script stage open, **⌘Z** there undoes one agent change at a time; with another stage
+showing, use **Versions**. Page changes have no undo.

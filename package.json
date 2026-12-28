@@ -12,7 +12,8 @@
     "render": "node scripts/render.mjs",
     "still": "node scripts/render.mjs --still",
     "html": "node scripts/html.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0",

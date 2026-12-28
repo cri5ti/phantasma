@@ -20,7 +20,7 @@ Menu groups:
 
 - **Colour**: Color, Tones, Channels (and [Match shot](#match-shot) to set them from another clip).
 - **Key & blur**: Green screen, Edge blur.
-- **Detail**: Sharpen.
+- **Detail**: Sharpen, Compression artifacts.
 - **Frame**: Cinematic bands.
 - **Motion**: Motion track, Screen pin, Motion blur, Frame cadence.
 - **Looks**: Teal & orange, Warm film, Cool night, Bleach bypass, Faded matte, Neon pop, Mono, Sepia.
@@ -112,6 +112,21 @@ other pixel effects.
 
 For footage that is enlarged, start with the project's **Scaling** setting (see [Scaling](edit.md#scaling)) and add
 Sharpen on top of it.
+
+## Compression artifacts
+
+Makes the picture look heavily compressed, like a low-quality JPEG or a low-bitrate video. It does what the codec does
+(8×8 blocks, a DCT, coefficients rounded to the quality's steps, colour at half resolution), so blocks, ringing around
+edges, colour smear and banding follow the picture and shimmer as it moves. It works on each frame on its own: there are
+no motion-prediction smears between frames.
+
+- **Quality**: 1 to 100, as in JPEG. 100 is nearly untouched, 20 is clearly compressed, under 8 falls apart into blocks.
+  Keyframe or audio-modulate it to break the picture up on a hit.
+- **Block size**: 1 gives blocks of 8 stage pixels. Raise it for the look of low-resolution video blown up (at 4K, 2 or more
+  is needed to see the blocks).
+- **Half-res colour**: keeps colour at half resolution, as video does.
+
+The place in the stack matters: grain or glow below it stays clean, above it gets compressed with the picture.
 
 ## Cinematic bands
 

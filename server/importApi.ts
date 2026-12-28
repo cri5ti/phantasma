@@ -1,16 +1,19 @@
 // /api/import/* — what the editor's Import panel needs beyond pictures and videos (those go through /api/media/file):
 //   PUT  /api/import/audio?name=<file>&as=song|stem|sound   a song (project root), a stem (stems/) or a sound for the
 //                                                     timeline (audio/); a free name is picked
-//   PUT  /api/import/zip?name=<file>                  a zip of stems (and footage): unpacked on arrival — audio into
-//                                                     stems/, pictures and videos into the first media folder
+//   PUT  /api/import/zip?name=<file>[&as=one]         a zip of stems (and footage): unpacked on arrival — audio into
+//                                                     stems/, pictures and videos into the first media folder.
+//                                                     as=one: the audio becomes one stem audio (stemFiles.ts)
 //   POST /api/import/analyze {path}                   analyse a song (loudness, bands, beats, sections) as a job
 // Bodies are the raw file, streamed to disk. Names are flattened and cleaned; nothing is written outside the project.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { jobs } from './jobs';
-import { mediaFolders } from './mediaFolders';
+import { firstMediaDir } from './mediaFolders';
+import type { StemFiles } from './stemFiles';
 import { extractZipEntry, listZip } from './zip';
+import { tool } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -21,7 +24,7 @@ const WORK_DIR = '_phantasma';
 /** a file name that is safe on every file system and still readable (letters of any script stay) */
 const cleanName = (s: unknown) => path.basename(String(s ?? '').replace(/\\/g, '/')).replace(/[^\p{L}\p{N}_.\- ()]+/gu, '-').replace(/^[.\s-]+/, '').trim();
 
-export function importApi(root: string, project: string) {
+export function importApi(root: string, project: string, stems: StemFiles) {
   const rel = (abs: string) => path.relative(project, abs).split(path.sep).join('/');
 
   /** `dir/name`, or `dir/name-2.ext`, … when taken */
@@ -74,14 +77,17 @@ export function importApi(root: string, project: string) {
         const audio = entries.filter((e) => AUDIO.has(path.extname(e.name).toLowerCase()));
         const media = entries.filter((e) => MEDIA.has(path.extname(e.name).toLowerCase()));
         if (!audio.length && !media.length) throw new Error(`nothing to import in the zip (${entries.length} file${entries.length === 1 ? '' : 's'}, none audio, picture or video)`);
-        const stems: string[] = [], footage: string[] = [];
-        const sd = stemsDir();
-        const fd = mediaFolders(project).folders[0] ?? 'footage';
+        const got: string[] = [], footage: string[] = [];
+        const one = u.searchParams.get('as') === 'one';
+        if (one && !audio.length) throw new Error('no audio files in the zip');
+        const oneDir = one ? stems.newDir(cleanName(u.searchParams.get('name')).replace(/\.zip$/i, '')) : '';
+        const sd = one ? path.join(project, oneDir) : stemsDir();
+        const fd = firstMediaDir(project);
         for (const e of audio.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) {
           const dest = freeName(sd, cleanName(e.name));
           fs.mkdirSync(sd, { recursive: true });
           await extractZipEntry(stage, e, dest);
-          stems.push(rel(dest));
+          got.push(rel(dest));
         }
         for (const e of media) {
           const dir = path.join(project, fd);
@@ -90,7 +96,7 @@ export function importApi(root: string, project: string) {
           await extractZipEntry(stage, e, dest);
           footage.push(rel(dest));
         }
-        send(res, 200, { ok: true, stems, media: footage, skipped: entries.length - audio.length - media.length });
+        send(res, 200, { ok: true, stems: got, ...(one ? { doc: stems.make(oneDir) } : {}), media: footage, skipped: entries.length - audio.length - media.length });
       } catch (e: any) {
         send(res, 400, { error: String(e?.message ?? e) });
       } finally {
@@ -107,7 +113,7 @@ export function importApi(root: string, project: string) {
       const id = jobs.spawn({
         kind: 'analyze',
         title: `Analysing ${file}`,
-        steps: [{ cmd: 'python', args: [path.join(root, 'analyze', 'analyze.py'), abs, path.join(project, WORK_DIR)], cwd: root, label: `Analysing ${file}` }],
+        steps: [{ cmd: tool('python'), args: [path.join(root, 'analyze', 'analyze.py'), abs, path.join(project, WORK_DIR)], cwd: root, label: `Analysing ${file}` }],
       });
       send(res, 200, { job: id });
       return true;

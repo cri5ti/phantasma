@@ -8,9 +8,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shapeOf } from '../../src/core/gen';
+import { dialogueTurns, shapeOf, type ModelInfo } from '../../src/core/gen';
+import { checkTurns, spoken } from './elevenlabs';
 import { createApimart } from './apimart';
 import { MIME, sleep, type Gateway } from './types';
+import { tool } from '../settings';
 
 const START_USD = 25;
 
@@ -88,7 +90,7 @@ function price(kind: 'image' | 'video', b: any): number {
 
 function ffmpeg(args: string[], cwd: string): Promise<void> {
   return new Promise((ok, fail) => {
-    const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { cwd, stdio: ['ignore', 'ignore', 'pipe'] });
+    const p = spawn(tool('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', ...args], { cwd, stdio: ['ignore', 'ignore', 'pipe'] });
     let err = '';
     p.stderr.on('data', (d) => { err = (err + d).slice(-1500); });
     p.on('error', (e) => fail(new Error(`fake gateway: ffmpeg is needed (${e.message})`)));
@@ -316,9 +318,52 @@ export function fakeTransport(project: string, speed = 1): typeof fetch {
   }) as typeof fetch;
 }
 
+const VOICES_MODEL: ModelInfo = {
+  id: 'fake-voices', label: 'Fake voices', what: 'audio', owner: 'fake', slots: [],
+  params: [{ key: 'voice_id', label: 'voice for unnamed lines', type: 'string' }],
+  note: 'a tone for each turn, not speech',
+};
+
+/** audio: a tone a turn, pitched by its voice, as long as the words would take (APIMart makes no speech to mock) */
+function toneTurns(turns: { voice?: string; text: string }[], out: string, signal: AbortSignal) {
+  const args = turns.flatMap((t) => {
+    const hz = 200 + (crypto.createHash('sha1').update(t.voice ?? '').digest()[0] % 12) * 40;
+    return ['-f', 'lavfi', '-i', `sine=frequency=${hz}:duration=${Math.max(0.6, t.text.split(/\s+/).length * 0.35).toFixed(2)}`];
+  });
+  return new Promise<void>((ok, bad) => {
+    const p = spawn(tool('ffmpeg'), ['-v', 'error', '-y', ...args, '-filter_complex', `${turns.map((_, i) => `[${i}:a]apad=pad_dur=0.3[a${i}]`).join(';')};${turns.map((_, i) => `[a${i}]`).join('')}concat=n=${turns.length}:v=0:a=1,volume=0.25[a]`, '-map', '[a]', out], { signal });
+    let err = '';
+    p.stderr.on('data', (d) => (err += d));
+    p.on('error', bad);
+    p.on('close', (code) => (code ? bad(new Error(`ffmpeg: ${err.slice(-300)}`)) : ok()));
+  });
+}
+
 export function fakeGateway(project: string, speed = 1): Gateway {
-  return createApimart({
+  const mock = createApimart({
     id: 'fake', label: 'Fake', project, base: 'fake://api', key: () => 'fake', fetch: fakeTransport(project, speed), paid: false,
     why: 'a mock of the APIMart API, made on this machine: costs nothing', pollMs: () => 700 * speed, modelTtlMs: 0,
   });
+  return {
+    ...mock,
+    info: () => ({ ...mock.info(), whats: [...mock.info().whats, 'audio'] }),
+    models: async (what, refresh) => (what === 'audio' ? { models: [VOICES_MODEL], fetchedAt: Date.now() } : mock.models(what, refresh)),
+    build(spec, m, text) {
+      if (spec.what !== 'audio') return mock.build(spec, m, text);
+      const turns = dialogueTurns(spec.prompt, spec.voices ?? {});
+      const fallback = spec.params.voice_id as string | undefined;
+      const { errors, warnings } = checkTurns(turns, fallback, 100_000);
+      return { endpoint: 'fake://voices', body: { model_id: m.id, inputs: turns.map((t) => ({ voice_id: t.voice ?? fallback, text: t.text })) }, message: spoken(turns), refs: [], warnings, errors };
+    },
+    async run(spec, m, text, ctx, resume) {
+      if (spec.what !== 'audio') return mock.run(spec, m, text, ctx, resume);
+      ctx.progress('speaking');
+      const tmp = path.join(os.tmpdir(), `fake-voices-${crypto.randomBytes(6).toString('hex')}.mp3`);
+      try {
+        await toneTurns(dialogueTurns(spec.prompt, spec.voices ?? {}), tmp, ctx.signal);
+        return { outputs: [{ kind: 'audio', path: ctx.save(fs.readFileSync(tmp), 'mp3') }], cost: { note: 'free' } };
+      } finally { fs.rmSync(tmp, { force: true }); }
+    },
+    quote: async (spec) => (spec.what === 'audio' ? { note: 'free' } : mock.quote?.(spec, (await mock.models(spec.what, false)).models.find((x) => x.id === spec.model)!)),
+  };
 }

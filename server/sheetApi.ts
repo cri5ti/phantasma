@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
-import { getAnthropic, getOpenAI, jsonCompletion, resolveLLM, type LLMProvider } from './ai';
+import { claudeEffort, claudeFallback, getAnthropic, getOpenAI, jsonCompletion, maxTokens, openaiEffort, resolveLLM, withHouseStyle, type LLMProvider } from './ai';
 import type { AiLog, AiRun } from './aiLog';
 import type { HistoryStore } from './historyApi';
 import { barOf, blockText, layersText, lyricsText, sheetDuration, sorted, structureText } from '../src/core/sheet';
@@ -181,7 +181,7 @@ export function sheetApi(root: string, project: string, ai: AiLog, hist: History
     input = { ...input, provider, model };
     const chat = readChat();
     const userText = turnText(input);
-    const run = ai.start('lyrics-chat', provider, model, SYSTEM, userText);
+    const run = ai.start('lyrics-chat', provider, model, withHouseStyle(SYSTEM), userText);
     let nProp = 0;
     const propId = () => `p${Date.now().toString(36).slice(-4)}${++nProp}`;
     turnProps = new Map();
@@ -220,12 +220,11 @@ export function sheetApi(root: string, project: string, ai: AiLog, hist: History
       signal.throwIfAborted();
       const stream = anthropic.beta.messages.stream({
         model,
-        max_tokens: 64000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
+        max_tokens: maxTokens(),
+        ...claudeFallback(),
         thinking: { type: 'adaptive', display: 'summarized' },
-        output_config: { effort: 'medium' },
-        system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
+        output_config: { effort: claudeEffort() },
+        system: [{ type: 'text', text: withHouseStyle(SYSTEM), cache_control: { type: 'ephemeral' } }],
         tools: TOOLS,
         messages: api,
       }, { signal });
@@ -266,13 +265,14 @@ export function sheetApi(root: string, project: string, ai: AiLog, hist: History
     let prev = chat.oaiLast ?? null;
     let input: OpenAI.Responses.ResponseInput = [{ role: 'user', content: userText }];
     let reasoning = true;
+    const effort = openaiEffort(), system = withHouseStyle(SYSTEM);
     for (let iter = 0; iter < 12; iter++) {
       signal.throwIfAborted();
       let resp: OpenAI.Responses.Response;
       try {
         const stream = openai.responses.stream({
-          model, instructions: SYSTEM, input, tools: OAI_TOOLS, previous_response_id: prev,
-          ...(reasoning ? { reasoning: { summary: 'auto' as const } } : {}),
+          model, instructions: system, input, tools: OAI_TOOLS, previous_response_id: prev,
+          ...(reasoning ? { reasoning: { summary: 'auto' as const, ...(effort ? { effort } : {}) } } : {}),
         }, { signal });
         for await (const ev of stream) {
           if (ev.type === 'response.output_text.delta') { run.text += ev.delta; emit({ t: 'text', d: ev.delta }); }
@@ -663,7 +663,7 @@ export function boardCardsRequest(input: GenIn): { system: string; user: string;
     input.focus?.length ? 'Build on the cards shown in full above (link to them by exact title).' : '',
     'Make the cards differ from one another: different angles, not variations of one idea.',
   ].filter(Boolean).join('\n');
-  return { system: BOARD_SYSTEM, user, schema: BOARD_SCHEMA };
+  return { system: withHouseStyle(BOARD_SYSTEM), user, schema: BOARD_SCHEMA };
 }
 
 /** what a model's answer to that is, as cards (unknown kinds become ideas) */

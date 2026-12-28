@@ -10,17 +10,22 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { jobs } from './jobs';
+import { BACKUP_DIR, DERIVED_DIR, WORK_DIR as WORK } from './layout';
+import { childEnv, setting } from './settings';
+import { defOf } from '../src/core/settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
-const WORK = '_phantasma';
 const READER = 3; // bump with analyze/blendscene.py's output
-const SKIP = new Set(['node_modules', 'out', WORK]);
+const LIMITS = ['blender.maxInstances', 'blender.maxObjectVerts', 'blender.maxVerts'] as const;
+/** the reader's limits (Settings → Machine → Performance) in the key when they are not the defaults: changed, the scene is read again */
+const limitsKey = () => (LIMITS.some((k) => setting(k) !== defOf(k).def) ? `|${LIMITS.map((k) => setting(k)).join('|')}` : '');
+const SKIP = new Set(['node_modules', 'out', WORK, BACKUP_DIR, DERIVED_DIR]);
 
-/** Blender's program: BLENDER from the environment, an install in the usual place, or `blender` on the PATH */
+/** Blender's program: Settings → Machine → Tools (else BLENDER in .env), an install in the usual place, or `blender` on the PATH */
 export function findBlender(): string | null {
-  const env = process.env.BLENDER?.trim();
-  if (env && fs.existsSync(env)) return env;
+  const set = setting('tool.blender').trim();
+  if (set && fs.existsSync(set)) return set;
   const found: string[] = [];
   const add = (dir: string, re: RegExp, exe: (d: string) => string) => {
     try {
@@ -69,7 +74,7 @@ export function blenderApi(root: string, project: string) {
     const abs = path.resolve(project, rel);
     if (!abs.startsWith(project + path.sep) || !/\.blend$/i.test(abs) || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw Object.assign(new Error(`no .blend file ${rel}`), { code: 404 });
     const st = fs.statSync(abs);
-    const key = crypto.createHash('sha1').update(`${READER}|${rel}|${st.size}|${Math.floor(st.mtimeMs)}`).digest('hex').slice(0, 12);
+    const key = crypto.createHash('sha1').update(`${READER}|${rel}|${st.size}|${Math.floor(st.mtimeMs)}${limitsKey()}`).digest('hex').slice(0, 12);
     const name = `${slug(path.basename(abs))}-${key}`;
     const base = path.join(project, WORK, 'blender');
     const dir = path.join(base, name);
@@ -83,7 +88,7 @@ export function blenderApi(root: string, project: string) {
         const tmp = `${dir}.part`;
         fs.rmSync(tmp, { recursive: true, force: true });
         fs.mkdirSync(base, { recursive: true });
-        const p = spawn(exe, ['-b', abs, '--factory-startup', '--python-exit-code', '1', '--python', path.join(root, 'analyze', 'blendscene.py'), '--', tmp, rel], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+        const p = spawn(exe, ['-b', abs, '--factory-startup', '--python-exit-code', '1', '--python', path.join(root, 'analyze', 'blendscene.py'), '--', tmp, rel], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
         const tr = jobs.track({ kind: 'blender', title: `Reading ${path.basename(abs)}`, cancel: () => p.kill() });
         let buf = '', err = '';
         p.stdout.on('data', (d: Buffer) => {

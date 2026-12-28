@@ -22,6 +22,7 @@ Idea and decisions: `.ideas/scripts2.md`. User guide: `docs/script.md`.
 | `src/editor/script/PageView.tsx`, `pages.ts` | the dedicated page of a character, place or note (label, markdown in a live editor, a Plan board of its own, made when the page is shown and dropped when it is left empty: `boards.ts`, `store.amend` so it is no undo step; the board carries `from` (`ScriptFrom`) and the Plan row a script icon that `goto.ts` follows); covers `.sc-work` (the text, storyboard and notes board stay mounted, `display: none`). `pages.ts`: `pageData`, `patchPage`, `ensurePageBoard`, `addPage`, `removePage` |
 | `src/editor/script/MdEditor.tsx`, `mdLive.ts` | the markdown editor of the pages: CodeMirror 6 + `@codemirror/lang-markdown` (GFM), a toolbar (headings, bold, italic, strike, code, lists, checklist, quote, link; ⌘B / I / E / K, ⌘⌥1–3, ⌘⇧7 / 8 / 9) and a **live preview**: `mdLive.ts` walks the syntax tree and styles the text where it stands (sized headings, bold / italic / code, quotes with a bar, bullets and numbers as fixed-width widgets with a hanging indent, clickable checkboxes, rules, code blocks, tables, links ⌘-click to open) and hides the marks (`#`, `**`, `` ` ``, `[](…)`) except on the line / inside the element the caret is in. The stored text is plain markdown, nothing is rewritten; uncontrolled (give it a new `key` to open other text) |
 | `src/editor/script/versions.ts` | versions via `/api/history/script` |
+| `src/core/scriptTools.ts`, `src/editor/script/{tools,apply,live}.ts` | the MCP `script_` tools: specs (browser-free, the server lists them); their runners in the page; node / link-keeping changes on a headless CodeMirror state when the stage is closed; the editor on screen when it is open (`setLive`, so a change is in its undo history). An automatic version is saved before a change; `doc.reopenPages` rebuilds an open page editor |
 | `src/core/storyboard.ts` | pure script time: `extract` (scenes, dialogue, action), `seed` (the first layout), `estimate`, `wordDelta` / `retime`, `resizeItem` / `removeItem` / `insertItem` (ripple), `marks`. Pure: no React, DOM or CodeMirror |
 | `src/editor/script/time.ts` | the time column (CM gutter field of `Mark`s; `showLayout`, `estimateOf`; `timeColumn(onPick)`: a click on a clock reports the `Mark` and its box, the stage puts a `TimeInput` there and applies it with `setTimeAt`) |
 | `src/core/storyboardTracks.ts` | pure, imports only types: the track ids (`SB_TRACK`), script tracks vs picture tracks, their order (`sortTracks`: script tracks on top), scene clips (`sceneClipsOf`, `sceneAt`) |
@@ -42,9 +43,9 @@ Idea and decisions: `.ideas/scripts2.md`. User guide: `docs/script.md`.
 <project>/script/script.json     ScriptIndex { v, order, files?, merged, registry, links, notes?, pages?, version? }   (Entity also holds label?, file?, board?; pages: Page { id pg_…, title, file?, board? })
 <project>/script/fountain/<stem>.fountain one file per node (chapter or scene); a chapter is a folder: `01-chapter-1/00-chapter-1.fountain`, `01-chapter-1/01-int-system-boot.fountain`…; ids `sc_xxxxxxxx` (`files` in the index: id → stem)
 <project>/script/characters/<name>.md   the page of a character (markdown); locations/<name>.md for places, other/<title>.md for notes
-<project>/script/.trash/         deleted node and page files
+<project>/_backup/scripts/deleted/  deleted node and page files
 <project>/history/script/<id>.json   versions: { index, nodes } (generic /api/history/script)
-<project>/_phantasma/backups/script/ one backup per file per minute, 300 kept
+<project>/_backup/scripts/        one backup per file per minute, 300 kept
 ```
 
 User content, outside `_phantasma/`; one current script per project. Only identity and structure are stored: titles, cast per
@@ -66,14 +67,14 @@ it is renamed on load. A file renamed by hand is therefore a new node: rename in
 `thabo-s-home-office.md`; `slugOf`, unique per folder, case-insensitively). The index keeps only which file is whose (`file`, a
 stem). `assignFiles` (run by `doc.toData`) gives every note, and every character or place **that has text**, its stem; a stem
 typed by hand is kept while it still names the same thing. A rename (the name, a note's title) **moves** the file (`x-from`), a
-deleted entity or note sends its file to `.trash/`, a character or place whose text was cleared keeps no empty file. `matchFiles`
+deleted entity or note sends its file to `_backup/scripts/deleted/`, a character or place whose text was cleared keeps no empty file. `matchFiles`
 runs on load: files by `file`, an entity without one takes the file named after it, an `other/*.md` nobody claims becomes a
 note (titled after its file, so it keeps its name), and what an older `script.json` held as `md` is written to a file first and
 only then dropped from the index (`flush` saves files before the index). Versions hold the texts too (`ScriptData.docs`).
 
 **Page pictures.** A picture pasted or dropped into a page is a file in a folder beside the page's markdown (`characters/john.md`, `characters/john/c.png`),
 written in the text by its name alone (`![](c.png)`, resolved in the page's folder: `mdLive.ts` `pageSpot`), so a rename never touches the text. The page's folder
-follows its file (`x-from` on a rename), and goes to `.trash/` with it. `GET /api/script` files what `script/img/` still holds: a picture a page names (`img/x.png`) is copied
+follows its file (`x-from` on a rename), and goes to `_backup/scripts/deleted/` with it. `GET /api/script` files what `script/img/` still holds: a picture a page names (`img/x.png`) is copied
 into that page's folder and the text rewritten. Storyboard pictures are footage (see Storyboard).
 
 API: `GET /api/script` (all, with `docs`), `GET /api/script/revs`, `PUT /api/script` (replace all, with `docs`), `PUT /api/script/index`,
@@ -169,7 +170,7 @@ The script's time as a **comp**: one per project, `Comp.kind = 'storyboard'`, ma
 comp no song, tempo grid or lyrics (`render/engine.ts` `env`, `editor/previewCache.ts` `song`, `render/export.ts`).
 
 Tracks (bottom → top, ids in `SB_TRACK`): **Pictures** (`sb_pic`, `sb_pic2`…, see below), **Scenes** (one `block` clip per scene, `params.kind: 'scene'`), **Action** (one
-`block` clip per action paragraph *that was given a time*, `params.kind: 'action'`; and one per **label**, `params.kind: 'label'`), **Dialogue** (one `dialogue` clip per spoken line or sung `~` line). A `block` draws nothing,
+`block` clip per action paragraph *that was given a time*, `params.kind: 'action'`), a picture track per **label** (`params.kind: 'label'`, see "Texts on picture tracks"), **Dialogue** (one `dialogue` clip per spoken line or sung `~` line). A `block` draws nothing,
 except a label, which draws its `text` centered in the picture (`blockGen.draw`: font / weight / size / colour / shadow params); FCPXML export skips blocks. A clip follows its script line by `Layer.script = { node, line }` (`line` = `Item.index` among the
 node's lines and paragraphs, −1 = the scene) and keeps the text it was last in step with in `params.text`.
 
@@ -187,8 +188,10 @@ pause; with ripple on the words after it go along and the clip grows to hold the
 off it stops at the neighbouring word. The `dialogue` generator draws word by word: every word dimmed, the said ones lit, the
 current one white with a glow (`wordMode`: karaoke / reveal / line), so the preview shows the timing.
 
-**Sync** (`syncStoryboard`, run by `sbSync.startSync` 350 ms after the script changed, on opening the stage and when the
-script was replaced): per scene node, `matchItems` pairs the old lines with the new ones (order-preserving, by shared words;
+**Sync** (`syncStoryboard`, run by `sbSync.startSync` once the typing has rested for 2.5 s (`TYPING_REST`), at once after
+Enter, a paste or any other edit that is not typing, when the text loses the focus and when the storyboard is pressed (`settle` in
+`ScriptScreen`), 350 ms after a change in the Storyboard stage, on opening the stage and when the script was replaced; `Storyboard`
+is memoised, so keys typed do not draw it again: keep the props the stage gives it stable): per scene node, `matchItems` pairs the old lines with the new ones (order-preserving, by shared words;
 equal-length runs of the same kind between two matches are *rewrites*). A kept line whose words changed is `retime`d
 (`D × new weight / old weight`, its word times adapted; a rewrite is estimated again and marked `estimated`); an action paragraph never changes its
 duration; a new line is inserted after the one before it, by the estimate; a deleted line goes. The ripple mode
@@ -232,7 +235,7 @@ what "show the card" (Plan) and, later, "replace with the generated clip" use.
 
 **Columns and panel (UI pass, Dec 2026).** The bar is icons only (ripple, follow, zoom, open in Edit, hide). Columns after the time
 column (48 px: ticks and scene clocks): **Scenes** (30 px, the scene's name vertical), **Dialogue**, **Words** (not a track: every
-dialogue clip's `params.words` as blocks, always drawn; moving a line is done in Dialogue), **Pictures**; the Action track has a column (`Action`, 130 px: labels and timed paragraphs). A column narrower than `NARROW` = 40 px gets `.narrow` and its text `writing-mode:
+dialogue clip's `params.words` as blocks, always drawn; moving a line is done in Dialogue), **Pictures**; the Action track has a column (`Action`, 130 px: timed paragraphs). A column narrower than `NARROW` = 40 px gets `.narrow` and its text `writing-mode:
 vertical-rl`. Widths: `mv.script.sb.w2`. Cursors: pointer on clips and words, `ns-resize` on every draggable edge and during
 drags, `col-resize` on heads, `grab` on the playhead handle (`grabbing` while scrubbing). Ripple also applies to **moving**: `moveItems(…,
 { on })` lets a clip run past its scene's end and pushes the lines it now overlaps (`push`, exported from `storyboard.ts`).
@@ -259,7 +262,8 @@ scene's node id, times from 0, the scene's length = its `duration`, `estimated` 
 Storyboard stage on that scene (`sbFocus.ts`), and the storyboard's *Open in Edit* opens the scene's comp when one scene is shown
 or selected, else the master. Render renders any of them. Why a master: the preview, Render and Edit need one timeline that plays the
 whole script, and it costs nothing to keep (the `syncMaster` edit rule in `store.ts` repacks its clips when a scene's length changed,
-in the same undo step).
+in the same undo step). Any other clip or track on the master (a sound under the whole storyboard, a picture over it) is the
+person's own: the rule and `split` leave it as it is. It shows in Edit and Render, not in the Storyboard stage.
 
 The UI and every op still work on **one comp**, the *combined* one (`combine(comps)`, memoised per comps array): the scenes' layers
 shifted to their place (keyframe times too), a scene `block` clip per scene (its id = the scene comp's id) on `sb_scene`, the picture
@@ -302,14 +306,14 @@ its own) makes its scene grow.
 then `holdPictures`). Compositions keep their own length (no handles).
 
 **Files** (`server/storyboardFiles.ts`): a scene comp's layers go to its chapter's file, which is now
-`{ v: 2, comps: [{ comp, layers }] }`; the comps themselves (without those layers) and the master stay in `mv.project.json`. The old
+`{ v: 2, comps: [{ comp, layers }] }`; the comps themselves (without those layers) and the master stay in `phantasma.json`. The old
 `{ comp, layers }` file is still read, and an old one-comp storyboard is still cut by node / time until the editor has cut it into
 scenes.
 
 ## 3D pictures (Dec 2026)
 
 A range of a Blender scene is a picture too: a `Layer` (`kind: 'gen'`, `gen: 'scene3d'`, `hidden`) on a Pictures track, so packing, anchors,
-move / trim / delete, the preview, Render and persistence (in `mv.project.json`, like every picture) need nothing of their own.
+move / trim / delete, the preview, Render and persistence (in `phantasma.json`, like every picture) need nothing of their own.
 `core/scene3dPic.ts` (pure) is the format: `Scene3DClip { file, in, out, fps, camera?, name? }` is what the 3D stage's Copy button
 puts on the clipboard (`clipJson`: `{"phantasma":"scene3d","v":1,…}`) and `parseClip` reads; `out` is the first frame *not* shown.
 The clip's params are `file`, `camera` (an object name, '' = the scene's own), `in`, `out`, `from`, `to`, `fps`, `fit`; its length is
@@ -346,12 +350,12 @@ scene ends (`.sb-se`), words (`.sb-wh`) and the group frame (`.sb-gh`) are centr
 *Since scenes have comps of their own the file holds a part per comp (see "One timeline per scene" above); the rest still holds.*
 
 `server/storyboardFiles.ts` (same idea as `boardFiles.ts`): the editor still has one storyboard comp in the Project; `projectApi`
-cuts the comp's layers out when it writes `mv.project.json` (`writeProject` → `cut` + `flush`) and joins them back in `GET /api/project`.
+cuts the comp's layers out when it writes `phantasma.json` (`writeProject` → `cut` + `flush`) and joins them back in `GET /api/project`.
 One file per chapter folder, `script/fountain/<folder>/storyboard.json` = `{ comp: <comp id>, layers: [...] }`. The folder of a clip
 comes from the index's `files` (node id → `folder/stem`); a picture goes where the clip it is anchored to goes, else to the chapter
 whose clips start last before it (the first chapter when it is before all). Not cut: layers that are neither script clips nor
 pictures, clips of a node with no chapter folder, any comp but the first storyboard, and everything when the index is missing: they
-stay in `mv.project.json` (and every old storyboard file is removed then, so none disagrees). Files are found by scanning the folders,
+stay in `phantasma.json` (and every old storyboard file is removed then, so none disagrees). Files are found by scanning the folders,
 so a renamed chapter folder loses nothing: its file is read where it is and written in the new folder by the next save, the old one
 removed. An inline layer wins over the same id in a file when joining. (Before this, a project save also failed whenever
 `_phantasma/backups/` held more than 40 entries including the `boards/` folder: the pruning tried to unlink the folder.)
@@ -392,14 +396,14 @@ index, kind and words) or only the timed paragraphs are matched, as before.
   may not cross the end of what stays. Works on the layers directly (no `writeLayout`), so it is exact and one commit.
 - **Matching in the sync** is in script order (`before` is sorted by `Item.index`), since a timed paragraph or label can sit
   anywhere in time. A new line is anchored to the previous *non-overlay* item.
-- **Selecting and scaling groups** (`Storyboard.tsx`): `marquee` draws a fixed-position rectangle over one column and selects the `.sb-clip[data-id]` it touches (DOM rects: the Words column's clips carry the dialogue clip's id), started by a press on the bare column (`colDown`) or a Shift-press on a clip. `grp` is the selection when it is two or more script clips of one track or pictures only; its frame has two handles that start a `group` drag, which calls `scaleItems` (`storyboardOps.ts`: starts and lengths scaled about the other end, each clip placed inside its own scene, scene by scene because a grown scene moves the ones after it; ripple pushes the lines after) or `scalePictures`. In the Action column the drag that used to make a label is ⌘ / Ctrl-drag now.
-- **Creating a label** (Action column: double-click, or ⌘-drag a range): `addLabel` finds the scene that holds the start time and
+- **Selecting and scaling groups** (`Storyboard.tsx`): `marquee` draws a fixed-position rectangle over one column and selects the `.sb-clip[data-id]` it touches (DOM rects: the Words column's clips carry the dialogue clip's id), started by a press on the bare column (`colDown`) or a Shift-press on a clip. `grp` is the selection when it is two or more script clips of one track or pictures only; its frame has two handles that start a `group` drag, which calls `scaleItems` (`storyboardOps.ts`: starts and lengths scaled about the other end, each clip placed inside its own scene, scene by scene because a grown scene moves the ones after it; ripple pushes the lines after) or `scalePictures`. On a picture track ⌘ / Ctrl-drag draws a new text (label) instead.
+- **Creating a label** (a picture track: + → Text, or ⌘-drag a range; `addLabel(…, track)` puts its clip on that track): `addLabel` finds the scene that holds the start time and
   the last line starting at or before it, renumbers what follows (`renumber`), adds the clip and returns a `{ do: 'label' }`
   `TextAction`; `textEdits` puts `\n\n> text <` after that line (after the whole speech, when the line is one of several of a
   cue). `{ do: 'retext' }` rewrites a label's line; an empty text deletes the label (`deleteItems`).
 - **The Time column reads the comp** once there is one: `layoutFromComp(comp, nodes)` lays the comp's clips over the script's
   scenes (a chapter's start is the end of what came before), `marks()` makes the marks (with `node`, `index`, `set`). Until then,
-  `estimateOf` (= `estimate`). It refreshes 250 ms after typing and whenever the comp changes. `applyTime` (stage) makes the
+  `estimateOf` (= `estimate`). The estimate refreshes 250 ms after typing, the comp's times after each sync (`onSync`) and whenever the comp changes. `applyTime` (stage) makes the
   storyboard on the first click (`ensureStoryboard`), runs `setTimeAt` and commits one step "Storyboard · time".
 
 ## Rules
@@ -421,3 +425,26 @@ collapsed link, a clipboard format that carries ids.
 
 Known: a link whose words were deleted stays an orphan even if the deletion is undone (re-attach it); the Plan stage's
 current board is shared while the notes pane is open.
+
+## Texts on picture tracks (Dec 2026)
+
+A label (`> SIX DAYS LATER <`, `isLabel` in `core/storyboardTracks.ts`) is still the script's (its words are the line's, its time
+the storyboard's, the layout and every operation of `storyboardOps.ts` treat it as before: inside the paragraph its start is in,
+else its scene; labels never overlap each other, since they are all drawn at the top of the frame), but its clip lies on a
+**picture track**, so the tracks' order is its drawing order and Edit shows it as a clip of that track.
+- **Which track:** `writeLayout` keeps the picture track a label is on; one with none (new, typed in the script, or still on the
+  Action track) goes on `labelTrackOf(comp)`: the picture track most labels are on, else `TEXT_TRACK` (`sb_text`, "Text"), added on
+  top of the picture tracks when first needed. `addLabel(…, track)` moves the new clip onto the track asked for (and drops a Text
+  track it made for it, left empty).
+- **At open:** `sceneStoryboards` (editor/main.tsx) runs `labelsOnTracks` on the combined comp, so storyboards from before move their
+  labels from the Action track to Text (written with the next save).
+- **Pictures** keep off a track that holds labels unless put there (`freeTrack` / `trackFor`: a new track goes under such tracks).
+  `setPicturesTrack` / `picturesToNewTrack` move labels as well as pictures; deleting a track deletes its labels' lines
+  (`deleteItems`, ripple off) with them.
+- **UI** (`Storyboard.tsx`): the + of a picture track offers Generate, Text, Composition…, 3D Scene…; ⌘-drag on a track draws a
+  text's range; the Action column makes no labels (no +, no double-click, no "Add a label here"); a label on a track too narrow
+  for words is its icon on `layerColor`; dragging one sideways changes its track (`shiftTracks`), in time it moves with `moveItems`.
+- **Two fixes found on the way:** `fitOwnLength` takes edges shifted by about the same amount (a rounding, < 2 ms apart) for a move,
+  not a crop (a 3D picture at a scene's start was moved 9 ms earlier, into the previous scene, by the first sync after opening);
+  `sbSync.commitSb` makes no undo step for a change the store's rules (frame grid, `syncMaster`) would undo, so a settle after an
+  edit no longer leaves an empty step that the first ⌘Z undid.

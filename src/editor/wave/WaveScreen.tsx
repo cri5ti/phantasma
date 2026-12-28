@@ -5,6 +5,7 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { feedsVideo } from '../../core/daw';
+import { allTracks } from '../../core/stems';
 import { bendShape, curveAt, dbGain, editLength, FLOOR_DB, MAX_DB, tidyCurve } from '../../core/wave';
 import type { WaveEdit, WavePoint } from '../../core/types';
 import { engine } from '../daw/engine';
@@ -12,6 +13,7 @@ import { toggleHistory } from '../history/HistoryPanel';
 import { MenuHost, askText, openMenu } from '../lyrics/menus';
 import { Splitter, usePersistedSize } from '../Resizer';
 import { store, useStore } from '../store';
+import { getSetting } from '../settingsStore';
 import { tip } from '../Tooltip';
 import {
   bake, change, closeEdit, copySel, cropSel, currentView, cutSel, deleteSel, discard, doc, duplicateSel, edgeAt, edits, ensureView, fadeSel, fmtTime, gainSel,
@@ -20,6 +22,7 @@ import {
 } from './state';
 import '../daw/daw.css';
 import './wave.css';
+import { wheelZoom } from '../wheelZoom';
 
 const RULER_H = 24, PIECES_H = 10, TOP = RULER_H + PIECES_H;
 const cssVar = (n: string, d: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || d;
@@ -87,8 +90,10 @@ const Header: React.FC<{ e: WaveEdit | null }> = ({ e }) => {
       if (meter.current) {
         const db = player.level();
         held = Math.max(db, held - 1.2);
-        meter.current.style.width = `${Math.max(0, Math.min(100, ((held + 48) / 54) * 100))}%`;
-        meter.current.classList.toggle('clip', held > -0.3);
+        // (scale and clip light: Settings → Playback & render → Audio → Meters)
+        const floor = getSetting('meter.floorDb');
+        meter.current.style.width = `${Math.max(0, Math.min(100, ((held - floor) / (6 - floor)) * 100))}%`;
+        meter.current.classList.toggle('clip', held > getSetting('meter.clipDb'));
       }
     };
     f();
@@ -413,7 +418,7 @@ const Editor: React.FC<{ e: WaveEdit }> = ({ e }) => {
     const f = (ev: WheelEvent) => {
       ev.preventDefault();
       const x = ev.clientX - el.getBoundingClientRect().left;
-      if (ev.ctrlKey || ev.metaKey) return zoomAt(Math.exp(-ev.deltaY * 0.0025), x);
+      if (ev.ctrlKey || ev.metaKey) return zoomAt(wheelZoom(ev.deltaY, 0.0025), x);
       if (ev.altKey) { const z = wv.get().vzoom; return wv.set({ vzoom: Math.max(0.25, Math.min(32, +(z * Math.exp(-ev.deltaY * 0.004)).toFixed(3))) }); }
       const d = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
       const { pps, scroll } = wv.get();
@@ -624,15 +629,14 @@ const Side: React.FC<{ e: WaveEdit }> = ({ e }) => {
   const soft = useWv((s) => s.soft);
   const gainDb = useWv((s) => s.gainDb);
   const normDb = useWv((s) => s.normDb);
-  const daw = useStore((s) => s.project.daw);
-  useStore((s) => s.project.waves);
+  const project = useStore((s) => s.project);
   useView();
   const saved = inProject(e.id);
   const len = editLength(e);
   const sr = engine.ctx.sampleRate;
   const has = !!sel && sel.b - sel.a > 1e-6;
   const setSel = (a: number, b: number) => { a = onSample(Math.max(0, Math.min(len, a))); b = onSample(Math.max(0, Math.min(len, b))); wv.set({ sel: b > a ? { a, b } : null }); reveal(a); };
-  const blocks = daw?.tracks.flatMap((t) => t.blocks.filter((b) => b.src === `wave:${e.id}`).map(() => t.name)) ?? [];
+  const blocks = allTracks(project).flatMap((t) => t.blocks.filter((b) => b.src === `wave:${e.id}`).map(() => t.name));
   const pk = has && currentView() ? loudest(e, sel!) : null;
   const rename = (name: string) => {
     if (!name.trim()) return;
@@ -652,7 +656,7 @@ const Side: React.FC<{ e: WaveEdit }> = ({ e }) => {
             : <>Not baked: the video still plays the original song. Baking saves the edit next to it, analyses it and makes it the song; the tempo map, markers, cues and timed lyrics move with the audio{Math.abs(len - e.from.dur) > 0.01 ? <b> (the length changed by {(len - e.from.dur).toFixed(2)} s: the clips on the timeline do not move)</b> : null}.</>}
         </div>
         <div className="dw-row">
-          <button className="accent" disabled={!saved} onClick={() => void bake()} {...tip('Bake', e.of !== 'song' ? 'Render it into a WAV (in _phantasma/daw/baked/); its blocks play that file from then on' : 'Render it into a WAV next to the song, analyse it, and make it the project’s song')}><L.Download /> Bake</button>
+          <button className="accent" disabled={!saved} onClick={() => void bake()} {...tip('Bake', e.of !== 'song' ? 'Render it into a WAV (in media/audio/baked/); its blocks play that file from then on' : 'Render it into a WAV next to the song, analyse it, and make it the project’s song')}><L.Download /> Bake</button>
           <button disabled={!saved} onClick={() => discard()} {...tip('Discard', e.of === 'block' ? 'Drop the edit: its blocks play their original audio again (undoable)' : 'Drop the edit (undoable)')}><L.Undo2 /> Discard</button>
           <button onClick={() => { closeEdit(); }} {...tip('Close', 'Keeps the edit in the project (unbaked) to come back to')}>Close</button>
         </div>

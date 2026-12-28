@@ -1,125 +1,92 @@
 // The free camera's face: the pointer's moves (a dolly, a head, a crane, an arc), the numbers of where it stands, and an overlay
 // with the scene's cameras drawn as frames, the guides and the pivot. State and keys: free.ts, maths: src/core/freeCam.ts.
 //
-//   drag            look: pan and tilt, the picture follows the pointer (as in a street view)
-//   Shift + drag    slide: the camera moves sideways and up / down so the picture follows the pointer exactly where it is in the
-//   (or middle)     middle (the distance is that of what is there)
-//   ⌘ / Ctrl + drag arc: circle the pivot (double-click sets it; else what is in the middle of the picture)
-//   wheel           dolly toward what is under the pointer; a sideways scroll trucks
-//   ⌘ + wheel       the lens (a pinch on a trackpad is the same)
+// The pointer and the keys are those of the POC's 3D view (../hands.ts):
+//
+//   ⌘ / Ctrl held   orbit: circle the pivot (double-click sets it; else what is in the middle of the picture), no button pressed
+//   Alt held        pivot: pan and tilt where it stands, the picture follows the pointer (as in a street view). A plain drag does that too
+//   Shift + drag    pan: the camera moves sideways and up / down so the picture follows the pointer exactly where it is in the middle (the
+//   (or middle)     distance is that of what is there). Two fingers do that too
+//   a pinch         dolly toward what is under the pointer; so does ⌘ / Ctrl + wheel
+//   Alt + wheel     the lens
 //   right button    the head looks as the pointer moves, and W A S D Q E fly (the wheel sets the speed)
-//   Alt             fine: a tenth, on all of it
+//   Shift with ⌘ or Alt   fine: a tenth
 import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { activeCamera, aspectOf, type BlenderScene } from '../../core/blenderScene';
 import { arc, frameCorners, look, rayThrough, sceneCameras, shift, slide, toScreen, viewProj, withLens, DEG, type V3 } from '../../core/freeCam';
+import { fineOf, TURNS, turnOf, useHands, type Turn } from '../hands';
 import { tip } from '../Tooltip';
 import { copyBlender, depthAt, edit, farDepth, flySpeed, flyWheel, fly, fovNow, leaveFree, level, lookAtPivot, seat, setField, setPivot } from './free';
 import { s3, useS3 } from './state';
 
 // ---- the pointer ------------------------------------------------------------------------------------------------------------
 
-const ARC = 0.3 * DEG; // an arc shot: radians of the circle for a pixel of drag
-const clampNum = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
+const ARC = 0.3 * DEG; // an orbit: radians of the circle for a pixel
 
 /** `wrap` is everything the pointer works on, `holder` the picture inside it (its place gives where in the frame the pointer is) */
 export function useFreeInput(wrap: React.RefObject<HTMLElement | null>, holder: React.RefObject<HTMLElement | null>, aspect: number) {
+  /** `fixed`: by its button, whatever the keys */
+  type Drag = { how: Turn | 'fly'; fixed: boolean; x: number; y: number; depth: number; pivot: V3 };
+  const high = () => Math.max(1, holder.current!.getBoundingClientRect().height);
+  const norm = (cx: number, cy: number): [number, number] => { const r = holder.current!.getBoundingClientRect(); return [(cx - r.left) / r.width, (cy - r.top) / r.height]; };
+  /** a point under a place of the picture (null: nothing there) */
+  const pointAt = (nx: number, ny: number): { p: V3; t: number } | null => {
+    const u = s3.get(), t = depthAt(nx, ny);
+    if (t === null || !u.cam) return null;
+    const r = rayThrough(u.cam, aspect, nx, ny);
+    return { p: [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t], t };
+  };
+  /** metres a pixel covers so far away */
+  const metres = (depth: number) => (2 * depth * Math.tan(fovNow() / 2)) / high();
+  useHands<Drag>(wrap, {
+    off: () => !s3.get().free,
+    plan: ({ x, y, k, button }) => {
+      const how: Drag['how'] = button === 2 ? 'fly' : button === 1 ? 'pan' : turnOf(k, 'pivot');
+      return {
+        look: how === 'fly' ? 'plain' : TURNS[how], hover: k.cmd || k.alt, now: how === 'fly',
+        drag: () => {
+          const u = s3.get(), mid = pointAt(0.5, 0.5);
+          if (how === 'fly') fly(true);
+          return { how, fixed: button > 0, x, y, depth: mid?.t ?? farDepth(), pivot: u.pivot ?? mid?.p ?? (u.cam ? [u.cam.pos[0], u.cam.pos[1], u.cam.pos[2]] : [0, 0, 0]) };
+        },
+      };
+    },
+    move: (d, { x, y, k }) => {
+      const dx = x - d.x, dy = y - d.y, r = fovNow() / high(); // (radians a pixel covers)
+      d.x = x; d.y = y;
+      if (d.how === 'fly') { if (dx || dy) edit((c) => look(c, -dx * r, -dy * r)); return; }
+      const how = d.fixed ? d.how : (d.how = turnOf(k, d.how)), fine = fineOf(k, how);
+      if (dx || dy) {
+        if (how === 'pivot') edit((c) => look(c, dx * r * fine, dy * r * fine));
+        else if (how === 'pan') { const m = metres(d.depth); edit((c) => slide(c, -dx * m, dy * m)); } else edit((c) => arc(c, d.pivot, -dx * ARC * fine, dy * ARC * fine));
+      }
+      return TURNS[how];
+    },
+    up: (d) => { if (d.how === 'fly') fly(false); },
+    wheel: (dy) => { if (!s3.get().flying) return false; flyWheel(dy); return true; },
+    pan: (dx, dy) => { const m = metres(depthAt(0.5, 0.5) ?? farDepth()); edit((c) => slide(c, -dx * m, dy * m)); },
+    // the distance to what is under the pointer shrinks by a share, and grows the other way
+    zoom: (by, p) => {
+      const cam = s3.get().cam, [nx, ny] = norm(p.cx, p.cy);
+      if (!cam) return;
+      const r = rayThrough(cam, aspect, nx, ny), m = Math.max(0.3, depthAt(nx, ny) ?? farDepth()) * (1 - 1 / by);
+      edit((c) => shift(c, [r.d[0] * m, r.d[1] * m, r.d[2] * m]));
+    },
+    lens: (by) => edit((c) => withLens(c, c.lens * by)),
+  }, '[data-nodrag]');
   useEffect(() => {
     const el = wrap.current;
     if (!el) return;
-    type Drag = { mode: 'look' | 'fps' | 'slide' | 'arc'; id: number; x: number; y: number; depth: number; pivot: V3 };
-    let drag: Drag | null = null;
-    const rect = () => holder.current!.getBoundingClientRect();
-    const norm = (e: { clientX: number; clientY: number }): [number, number] => { const r = rect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
-    const skip = (e: Event) => !s3.get().free || !!(e.target as Element | null)?.closest?.('[data-nodrag]');
-    /** a point under a place of the picture (null: nothing there) */
-    const pointAt = (nx: number, ny: number): { p: V3; t: number } | null => {
-      const u = s3.get();
-      const t = depthAt(nx, ny);
-      if (t === null || !u.cam) return null;
-      const r = rayThrough(u.cam, aspect, nx, ny);
-      return { p: [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t], t };
-    };
-
-    const down = (e: PointerEvent) => {
-      if (skip(e) || e.button > 2) return;
-      const mode: Drag['mode'] = e.button === 2 ? 'fps' : e.button === 1 ? 'slide' : e.metaKey || e.ctrlKey ? 'arc' : e.shiftKey ? 'slide' : 'look';
-      const mid = pointAt(0.5, 0.5);
-      const u = s3.get();
-      const depth = mid?.t ?? farDepth();
-      const pivot: V3 = u.pivot ?? mid?.p ?? (u.cam ? [u.cam.pos[0], u.cam.pos[1], u.cam.pos[2]] : [0, 0, 0]);
-      drag = { mode, id: e.pointerId, x: e.clientX, y: e.clientY, depth, pivot };
-      try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-      e.preventDefault();
-      if (mode === 'fps') fly(true);
-    };
-    const move = (e: PointerEvent) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      drag.x = e.clientX; drag.y = e.clientY;
-      if (!dx && !dy) return;
-      const fine = e.altKey ? 0.1 : 1;
-      const h = Math.max(1, rect().height);
-      const k = (fovNow() / h) * fine; // radians a pixel covers
-      const d = drag;
-      if (d.mode === 'look') edit((c) => look(c, dx * k, dy * k));
-      else if (d.mode === 'fps') edit((c) => look(c, -dx * k, -dy * k));
-      else if (d.mode === 'slide') { const wp = ((2 * d.depth * Math.tan(fovNow() / 2)) / h) * fine; edit((c) => slide(c, -dx * wp, dy * wp)); }
-      else edit((c) => arc(c, d.pivot, -dx * ARC * fine, dy * ARC * fine));
-    };
-    const up = (e: PointerEvent) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      if (drag.mode === 'fps') fly(false);
-      drag = null;
-      try { el.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    };
-    const wheel = (e: WheelEvent) => {
-      if (skip(e)) return;
-      e.preventDefault();
-      const u = s3.get();
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
-      const dy = e.deltaY * unit, dx = e.deltaX * unit;
-      const fine = e.altKey ? 0.1 : 1;
-      if (u.flying) { flyWheel(dy); return; }
-      if (e.ctrlKey || e.metaKey) { edit((c) => withLens(c, c.lens * Math.exp(-clampNum(dy, -40, 40) * 0.004 * fine))); return; }
-      const cam = u.cam;
-      if (!cam) return;
-      const [nx, ny] = norm(e);
-      const t = Math.max(0.3, depthAt(nx, ny) ?? farDepth());
-      if (Math.abs(dy) >= Math.abs(dx)) {
-        // a dolly toward what is under the pointer: the distance to it shrinks by a share a notch, and grows when scrolling the other way
-        const s = -clampNum(dy, -60, 60) * 0.0022 * fine;
-        const r = rayThrough(cam, aspect, nx, ny), m = t * (1 - Math.exp(-s));
-        edit((c) => shift(c, [r.d[0] * m, r.d[1] * m, r.d[2] * m]));
-      } else {
-        const wp = (2 * t * Math.tan(fovNow() / 2)) / Math.max(1, rect().height);
-        edit((c) => slide(c, clampNum(dx, -60, 60) * wp * 0.6 * fine, 0));
-      }
-    };
     const dbl = (e: MouseEvent) => {
-      if (skip(e)) return;
-      const [nx, ny] = norm(e);
-      const hit = pointAt(nx, ny);
-      setPivot(hit ? hit.p : null);
+      if (!s3.get().free || (e.target as Element | null)?.closest?.('[data-nodrag]')) return;
+      setPivot(pointAt(...norm(e.clientX, e.clientY))?.p ?? null);
     };
     const menu = (e: Event) => { if (s3.get().free) e.preventDefault(); };
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-    el.addEventListener('wheel', wheel, { passive: false });
     el.addEventListener('dblclick', dbl);
     el.addEventListener('contextmenu', menu);
-    return () => {
-      el.removeEventListener('pointerdown', down);
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', up);
-      el.removeEventListener('wheel', wheel);
-      el.removeEventListener('dblclick', dbl);
-      el.removeEventListener('contextmenu', menu);
-    };
-  }, [wrap, holder, aspect]);
+    return () => { el.removeEventListener('dblclick', dbl); el.removeEventListener('contextmenu', menu); };
+  }, [wrap, holder, aspect]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 // ---- the overlay -------------------------------------------------------------------------------------------------------------
@@ -254,8 +221,8 @@ export const FreePanel: React.FC<{ aspect: number }> = ({ aspect }) => {
       <div className="s3-freehelp">
         {flying ? <span className="fly">flying · {flySpeed().toFixed(2)} m/s (wheel: speed · Shift: faster · Alt: slower)</span> : (
           <>
-            <span><b>drag</b> look</span><span><b>⇧ drag</b> slide</span><span><b>⌘ drag</b> arc</span><span><b>wheel</b> dolly</span><span><b>⌘ wheel</b> lens</span>
-            <span><b>right button + W A S D Q E</b> fly</span><span><b>double-click</b> pivot</span><span><b>⌥</b> fine</span><span><b>⌥ arrows</b> nudge 1 cm</span>
+            <span><b>hold ⌘</b> orbit</span><span><b>⇧ drag, two fingers</b> pan</span><span><b>drag, hold ⌥</b> turn in place</span><span><b>pinch, ⌘ wheel</b> dolly</span><span><b>⌥ wheel</b> lens</span>
+            <span><b>right button + W A S D Q E</b> fly</span><span><b>double-click</b> orbit about this</span><span><b>⇧ with ⌘ or ⌥</b> fine</span><span><b>⌥ arrows</b> nudge 1 cm</span>
           </>
         )}
       </div>

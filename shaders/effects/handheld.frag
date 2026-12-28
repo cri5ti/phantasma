@@ -1,7 +1,7 @@
 // @name  Handheld camera
 // @desc  camera shake: sway, hand tremor, bumps and footsteps, with motion blur and rolling shutter
 // @param amount     number 1    0 4    0.01 group=Shake hint="overall strength, scales all the travel below (keyframe or audio-drive this one)"
-// @param speed      number 1    0 4    0.01 static group=Shake hint="tempo of the whole motion"
+// @param speed      number 1    0 4    0.01 integrate group=Shake hint="tempo of the whole motion (keyframe it to speed up or calm down)"
 // @param seed       int    1    0 999       static group=Shake hint="another take: same character, different motion"
 // @param x          number 18   0 200  0.5  group=Travel label="Side to side" hint="furthest it moves, stage px"
 // @param y          number 14   0 200  0.5  group=Travel label="Up and down" hint="furthest it moves, stage px"
@@ -49,7 +49,8 @@ float limit(float r){ float a = abs(r); return a < 0.6 ? r : sign(r) * (0.6 + 0.
 
 // channels: 0 side, 1 up, 2 roll, 3 push, 4 yaw, 5 pitch — each -1..1
 void pose(float time, out float c[6]){
-  float t = time * u_speed;
+  // (the speed added up so far, not time × speed: a keyframed speed changes the pace without jumping)
+  float t = u_speedPhase + (time - uTime) * u_speed;
   // bumps: at most one per slot of 1 / rate seconds; the last few are still ringing
   float knock[6] = float[6](0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   if (u_jolts > 0.0) {

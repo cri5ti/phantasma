@@ -8,6 +8,7 @@
 //               from the selected points · drag one of several selected points = move them all · Delete = delete the selected points
 //               (the middle button pans a zoomed view)
 //               Shift (while dragging or placing a point) = snap to the horizontal / vertical axis of the player
+//               Cmd/Ctrl+C / V = copy the shape (or the whole mask) / paste over the selected one (maskClipboard.ts)
 //               Delete = delete the shape · Esc = deselect, then hide the controls
 // Coordinates: an SVG in stage units over the letterboxed player; getScreenCTM handles fit + zoom / pan. Points live in the
 // mask's space (the clip's, or the canvas's): maskFrame carries them to the player, and back for editing.
@@ -44,6 +45,7 @@ const HELP = [
   'Drag a point, a handle or a whole shape · click an edge: add a point · double-click a point: corner ↔ smooth',
   'Alt+click a point: delete it · Alt+drag a handle: move it alone · Delete: delete the shape · Esc: deselect, then hide the controls',
   'Drag on the empty player: a box that selects points · Cmd/Ctrl+click: add / remove a point (or a whole shape) · drag a selected point: move them all',
+  'Cmd/Ctrl+C: copy the selected shape (none selected: the whole mask) · Cmd/Ctrl+V: over the selected shape or mask, or as a new mask on a clip with none selected',
   'Hold Shift while dragging or placing a point: snap to the horizontal / vertical axis',
   'Drag the empty player to pan a zoomed view. The mask button under the player shows / hides all this.',
   'Keyframes: the ◇ on a shape’s Path row (Inspector). With keys, moving points sets a key at the playhead.',

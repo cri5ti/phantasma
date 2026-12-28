@@ -2,7 +2,7 @@
 // from the real biquads, the track's live spectrum behind it, draggable band points (wheel = Q).
 import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { FX_DEFS } from '../../core/daw';
+import { FX_DEFS, presetParams } from '../../core/daw';
 import type { DawEffect, DawFxType, DawTrack, EqBand, EqBandType } from '../../core/types';
 import { openMenu } from '../lyrics/menus';
 import { engine } from './engine';
@@ -36,6 +36,16 @@ export const FxRack: React.FC<{ t: FxHost; /** a rack that isn't the DAW's: how 
     <div className="dw-fx">
       {t.fx.map((f, i) => {
         const def = FX_DEFS[f.type];
+        // an effect this version doesn't know: nothing to edit, only to remove
+        if (!def) return (
+          <div key={f.id} className="dw-fxcard off">
+            <div className="dw-fxhead">
+              <span className="dw-fxname">Unknown effect “{String(f.type)}”</span><span className="grow" />
+              <button className="dw-ib" title="remove" onClick={() => edit((d) => { d.fx = d.fx.filter((x) => x.id !== f.id); })}><L.X /></button>
+            </div>
+          </div>
+        );
+        const preset = def.presets?.findIndex((pr) => { const want = presetParams(f.type, pr.params); return def.params.every((p) => (f.params[p.key] ?? p.def) === want[p.key]); }) ?? -1;
         const isOpen = open === f.id;
         return (
           <div key={f.id} className={`dw-fxcard ${f.on ? '' : 'off'}`}>
@@ -52,6 +62,15 @@ export const FxRack: React.FC<{ t: FxHost; /** a rack that isn't the DAW's: how 
             {isOpen ? (
               <div className="dw-fxbody">
                 {f.type === 'eq' ? <EqEditor t={t} f={f} edit={edit} /> : null}
+                {def.presets ? (
+                  <label className="dw-choice">
+                    <span>Preset</span>
+                    <select value={preset} onChange={(e) => { const pr = def.presets?.[Number(e.target.value)]; if (pr) editFx(edit, f.id, (x) => { x.params = presetParams(x.type, pr.params); }); }}>
+                      {preset < 0 ? <option value={-1}>custom</option> : null}
+                      {def.presets.map((pr, k) => <option key={pr.name} value={k}>{pr.name}</option>)}
+                    </select>
+                  </label>
+                ) : null}
                 <div className="dw-knobs">
                   {def.params.map((p) => {
                     if (f.type === 'delay' && p.key === 'time' && f.params.sync) return null;

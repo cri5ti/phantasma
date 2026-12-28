@@ -12,12 +12,12 @@ usage (from the repo root, with the flow venv — setup in analyze/morph.py):
       [--interp splat|ss] [--beta 20] [--warp bilinear|bicubic]
       [--engine raft|apple] [--apple-quality normal|quality]
 
-out  <project>/_phantasma/flow/<id>-x<factor>-<f0>-<f1>-<params>.mp4        full resolution (final render), source frames f0..f1
-     <project>/_phantasma/flow/<id>-x<factor>-<f0>-<f1>-<params>.proxy.mp4  ≤960 px, short GOP (editor)
+out  <project>/derived/optical-flow/<id>-x<factor>-<f0>-<f1>-<params>.mp4        full resolution (final render), source frames f0..f1
+     <project>/derived/optical-flow/<id>-x<factor>-<f0>-<f1>-<params>.proxy.mp4  ≤960 px, short GOP (editor)
      (<params> = a short hash of the settings below, so another setting never serves a cached video)
-     <project>/_phantasma/flow/index.json   {id: {src, factor, from, to, file, proxy, fps, frames, at}} (one per clip;
+     <project>/derived/optical-flow/index.json   {id: {src, factor, from, to, file, proxy, fps, frames, at}} (one per clip;
                                             a new range replaces the old copy)
-     and the item's `flow` field in _phantasma/media.json (the media scan keeps it from index.json)
+     and the item's `flow` field in <project>/media.json (the media scan keeps it from index.json)
 
 Per pair of source frames: RAFT flow both ways at ≤ --flow-side px (one batched pass), upsampled to full size;
 in-betweens by backward warping both frames along the intermediate flows and blending with forward/backward-
@@ -53,6 +53,8 @@ import time
 
 import numpy as np
 
+from mvsettings import cache_dir, device, setting
+
 # python.org builds of Python on macOS ship without a CA bundle, so torch's weight download (urllib) fails with
 # CERTIFICATE_VERIFY_FAILED; point it at certifi's or the system bundle unless the user set one
 if not os.environ.get("SSL_CERT_FILE"):
@@ -61,7 +63,9 @@ if not os.environ.get("SSL_CERT_FILE"):
             os.environ["SSL_CERT_FILE"] = _ca
             break
 
-WORK = "_phantasma"
+# where a project keeps these (server/layout.ts): slow to make again, so not with the caches in _phantasma/
+FLOW_DIR = "derived/optical-flow"
+MEDIA_FILE = "media.json"
 
 
 def probe(path):
@@ -78,21 +82,25 @@ def progress(done, total, src):
 
 
 def make_proxy(out, proxy, W, H, N):
-    """editor proxy: small, short GOP, same (high) frame rate"""
-    scale = "scale=960:-2" if W >= H else "scale=-2:960"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", out, "-vf", scale, "-an", "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "26", "-g", str(6 * N), "-pix_fmt", "yuv420p", "-movflags", "+faststart", proxy + ".tmp.mp4"], check=True)
+    """editor proxy: small, short GOP, same (high) frame rate (size, quality, speed: Settings → Playback & render → Proxies)"""
+    side = max(16, int(round(setting("proxy.size", 960))))
+    preset = setting("proxy.preset", "veryfast")
+    if preset not in ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"):
+        preset = "veryfast"
+    scale = f"scale={side}:-2" if W >= H else f"scale=-2:{side}"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", out, "-vf", scale, "-an", "-c:v", "libx264", "-preset", preset,
+                    "-crf", str(int(round(setting("proxy.crf", 26)))), "-g", str(6 * N), "-pix_fmt", "yuv420p", "-movflags", "+faststart", proxy + ".tmp.mp4"], check=True)
     os.replace(proxy + ".tmp.mp4", proxy)
 
 
 def vtinterp():
-    """the analyze/vtinterp.m helper, compiled once per version of its source into ~/.cache/mvgen"""
+    """the analyze/vtinterp.m helper, compiled once per version of its source into phantasma's cache (cache_dir())"""
     if sys.platform != "darwin":
         sys.exit("the apple engine needs macOS 15.4+ (VideoToolbox frame-rate conversion); use --engine raft")
     srcf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vtinterp.m")
     with open(srcf, "rb") as f:
         h = hashlib.md5(f.read()).hexdigest()[:8]
-    d = os.path.join(os.path.expanduser("~"), ".cache", "mvgen")
+    d = cache_dir()
     exe = os.path.join(d, f"vtinterp-{h}")
     if not os.path.exists(exe):
         os.makedirs(d, exist_ok=True)
@@ -172,7 +180,7 @@ def main():
 
     proj = os.path.abspath(o.project)
     src = os.path.join(proj, o.src)
-    outdir = os.path.join(proj, WORK, "flow")
+    outdir = os.path.join(proj, *FLOW_DIR.split("/"))
     os.makedirs(outdir, exist_ok=True)
     W, H, fps, fps_str, total_frames = probe(src)
     N = max(2, min(16, o.factor))
@@ -188,8 +196,8 @@ def main():
         opts = {"engine": "apple", "quality": o.apple_quality, "crf": o.crf}
     tag = hashlib.md5(json.dumps(opts, sort_keys=True).encode()).hexdigest()[:6]
     base = f"{o.id}-x{N}-{f0}-{f1}-{tag}"
-    out_rel = f"{WORK}/flow/{base}.mp4"
-    proxy_rel = f"{WORK}/flow/{base}.proxy.mp4"
+    out_rel = f"{FLOW_DIR}/{base}.mp4"
+    proxy_rel = f"{FLOW_DIR}/{base}.proxy.mp4"
     out, proxy = os.path.join(proj, out_rel), os.path.join(proj, proxy_rel)
     if (not (os.path.exists(out) and os.path.exists(proxy)) or o.force) and o.engine == "apple":
         apple(o, src, out, out_rel, W, H, fps, fps_str, f0, nframes, N)
@@ -198,7 +206,7 @@ def main():
         import torch
         import torch.nn.functional as F
         from torchvision.models.optical_flow import Raft_Large_Weights, Raft_Small_Weights, raft_large, raft_small
-        dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+        dev = device(torch)
         print(f"flow ×{N}: {o.src} {W}×{H} @ {fps:.3f} fps, frames {f0}–{f1} of {total_frames} ({f0 / fps:.2f}–{f1 / fps:.2f}s), on {dev}", flush=True)
         if o.model == "large" and o.weights != "SKHT_V2" or o.model == "small":
             print("(these weights are downloaded the first time they are used)", flush=True)
@@ -376,7 +384,7 @@ def main():
     os.replace(idx_path + ".tmp", idx_path)
 
     # attach to the media item so the editor sees it without a rescan
-    mpath = os.path.join(proj, WORK, "media.json")
+    mpath = os.path.join(proj, MEDIA_FILE)
     if os.path.exists(mpath):
         with open(mpath) as f:
             m = json.load(f)

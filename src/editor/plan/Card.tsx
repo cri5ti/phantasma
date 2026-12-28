@@ -5,10 +5,10 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { maskCode, mdBlocks, mdInline } from '../../core/cardMarkdown';
 import { generatedFiles, isApproved, isRejected, noteMarks, unresolvedRefs } from '../../core/gen';
-import { cardLabel } from '../../core/lyricBoard';
-import { boardCards, cardFiles, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isAudioSrc, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, stillOf, wOf } from '../../core/plan';
+import { hasLabel, labelRejected, type Labels } from '../../core/boardCheck';
+import { boardCards, cardFiles, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isAudioSrc, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, statusOf, stillOf, wOf } from '../../core/plan';
 import { namesOf, type Found, type Handle, type Names, type Place } from '../../core/planNames';
-import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, isBuiltin } from '../../core/skills';
+import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, skillWord } from '../../core/skills';
 import type { BoardItem, MediaItem, Project } from '../../core/types';
 import { pasteDawBlocks } from '../daw/clipboard';
 import { store, useStore } from '../store';
@@ -17,8 +17,9 @@ import { CardAudio } from './CardAudio';
 import { pl, usePlan } from './state';
 import { BadRefChip } from './RenameRef';
 import { PendingBody, ProposalBody } from './gen/PendingCard';
-import { VerdictBar } from './gen/VerdictBar';
+import { CardMarks, VerdictBar } from './gen/VerdictBar';
 import { useAdding } from './gen/verdict';
+import { StatusMark } from './Status';
 import type { Asset } from './blocks';
 import { AskBody, SkillFooter } from './skills/CardParts';
 import { useCompletion, type AtOption } from './skills/complete';
@@ -132,8 +133,9 @@ const swallow = (e: React.SyntheticEvent) => e.stopPropagation();
 const AtRef: React.FC<{ written: string; h: Handle; from?: string; onImage?: (src: string) => void; onLoad?: () => void }> = ({ written, h, from, onImage, onLoad }) => {
   const pic = stillOf(h.card);
   const { peek, rest, hide } = usePeek(pic);
+  const rejected = isRejected(h.card);
   return (
-    <span className="bc-at" onMouseEnter={rest} onMouseLeave={hide} title={pic || !from ? undefined : `on ${from}`}>
+    <span className={`bc-at ${rejected ? 'rejected' : ''}`} onMouseEnter={rest} onMouseLeave={hide} title={rejected ? `@${h.name} was rejected` : pic || !from ? undefined : `on ${from}`}>
       {pic ? <Pic className="bc-at-pic" src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} onMouseDown={swallow} onDoubleClick={swallow} onClick={(e) => { e.stopPropagation(); hide(); onImage?.(pic); }} /> : cardFiles(h.card).some(isAudioSrc) ? <L.AudioLines /> : null}
       @{written}
       {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={from} /> : null}
@@ -170,20 +172,19 @@ const RefChip: React.FC<{ f: Found; names: Names; onLoad?: () => void }> = ({ f,
   const page = f.here ? undefined : names.pageName(h.board);
   const { peek, rest, hide } = usePeek(pic);
   const turn = useRef(0);
+  const rejected = !!f.hit && isRejected(h.card);
   return (
-    <button className={`bc-refchip ${f.clash ? 'amb' : ''}`} onMouseEnter={rest} onMouseLeave={hide} onMouseDown={swallow} onDoubleClick={swallow}
-      title={f.clash ? `${names.why(f)}\nclick to visit them in turn` : `@${f.name}${page ? ` — on ${page}` : ''}\nclick to go to the card`}
+    <button className={`bc-refchip ${f.clash ? 'amb' : rejected ? 'rejected' : ''}`} onMouseEnter={rest} onMouseLeave={hide} onMouseDown={swallow} onDoubleClick={swallow}
+      title={f.clash ? `${names.why(f)}\nclick to visit them in turn` : `@${f.name}${page ? ` — on ${page}` : ''}${rejected ? ' — was rejected' : ''}\nclick to go to the card`}
       onClick={(e) => { e.stopPropagation(); hide(); goTo(f.clash ? f.clash[turn.current++ % f.clash.length] : h); }}>
       {f.clash ? <L.TriangleAlert /> : pic ? <Pic src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} /> : cardFiles(h.card).some(isAudioSrc) ? <L.AudioLines /> : <L.AtSign />}
       <b>{f.name}</b>
       {f.clash ? <i>×{f.clash.length}</i> : page ? <i>{page}</i> : null}
+      {rejected ? <L.ThumbsDown className="end" /> : null}
       {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={page} /> : null}
     </button>
   );
 };
-
-/** in a request to a skill, `@card` and the song's built-ins stand for something */
-const skillWord = (name: string, calls: boolean) => calls && (isBuiltin(name) || name.toLowerCase() === 'card');
 
 /** the cards a card's words name, each once, listed at the top of the card; then the @words that stand for nothing */
 const RefList: React.FC<{ text: string; pics: string[]; place: Place; onLoad?: () => void }> = ({ text, pics, place, onLoad }) => {
@@ -223,14 +224,12 @@ const RefPeek: React.FC<{ at: DOMRect; src: string; name: string; from?: string 
   );
 };
 
-const labelKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 /** what a `[[mention]]` can point at on a board; without it (outside a board) mentions are not checked */
-export const CardLabels = React.createContext<Set<string> | null>(null);
-export const labelsOf = (cards: BoardItem[]) => new Set(cards.map((c) => labelKey(cardLabel(c))));
+export const CardLabels = React.createContext<Labels | null>(null);
 
 const NO_PICS: string[] = [];
 /** a card's text: the basic markdown (headings, bold, lists, code), #tags as chips (click filters the board), @names and [[mentions]]
- *  marked (in red when they point nowhere; `@Image1` is the card's own first picture) and, unless hidden, its images */
+ *  marked (in red when they point nowhere, or at a rejected card; `@Image1` is the card's own first picture) and, unless hidden, its images */
 export const RichText: React.FC<{ text: string; pics?: string[]; onLoad?: () => void; onImage?: (src: string) => void; hideImages?: boolean }> = ({ text, pics = NO_PICS, onLoad, onImage, hideImages }) => {
   const names = useNames();
   const place = usePlace();
@@ -272,7 +271,8 @@ export const RichText: React.FC<{ text: string; pics?: string[]; onLoad?: () => 
     s.t === 'text' ? <React.Fragment key={i}>{slashed(s.v)}</React.Fragment>
       : s.t === 'img' ? (hideImages ? null : isAudioSrc(s.src) ? <CardAudio key={i} src={s.src} label={s.alt} /> : <Img key={i} className="bc-img" src={imageUrl(s.src)} alt={s.alt} title={s.alt || undefined} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => onImage?.(s.src)} />)
         : s.t === 'tag' ? <span key={i} className={`bc-tag ${pl.get().tags.includes(s.v.toLowerCase()) ? 'on' : ''}`} onClick={(e) => { e.stopPropagation(); const t = s.v.toLowerCase(); const cur = pl.get().tags; pl.set({ tags: cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t] }); }}>#{s.v}</span>
-          : !labels || labels.has(labelKey(s.v)) ? <span key={i} className="bc-ref">{s.v}</span> : <span key={i} className="bc-bad" title={`no card on this board is called “${s.v}”`}>[[{s.v}]]</span>);
+          : labels && labelRejected(labels, s.v) ? <span key={i} className="bc-bad" title={`“${s.v}” was rejected`}>{s.v}</span>
+          : !labels || hasLabel(labels, s.v) ? <span key={i} className="bc-ref">{s.v}</span> : <span key={i} className="bc-bad" title={`no card on this board is called “${s.v}”`}>[[{s.v}]]</span>);
   const inline = (v: string): React.ReactNode => mdInline(v).map((p, i) =>
     p.t === 'bold' ? <b key={i}>{inline(p.v)}</b> : p.t === 'code' ? <code key={i} className="bc-ic">{p.v}</code> : <React.Fragment key={i}>{runs(p.v)}</React.Fragment>);
   // a line that held only pictures that are shown elsewhere leaves no gap; blank lines at either end go too
@@ -700,7 +700,7 @@ const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, a
     <div
       data-id={b.id}
       data-pic={cur}
-      className={`bcard ${b.kind === 'media' ? 'k-media' : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : isApproved(b) ? 'approved' : ''} ${main?.on.size ? 'main-on' : ''}`}
+      className={`bcard ${b.kind === 'media' ? 'k-media' : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : isApproved(b) ? 'approved' : ''} ${statusOf(b) === 'done' ? 'st-done' : ''} ${main?.on.size ? 'main-on' : ''}`}
       style={{ left: inGroup ? undefined : b.x, top: inGroup ? undefined : b.y, width: wOf(b), '--cw': `${wOf(b)}px`, height: fixed ? b.h : undefined, borderTopColor: b.color, '--bc-fs': typeof b.textSize === 'number' ? `${b.textSize}px` : undefined, '--blk': main?.color } as React.CSSProperties}
       onMouseDown={(e) => { wasSel.current = selected; onDown(e); }}
       onContextMenu={onContext}
@@ -733,7 +733,13 @@ const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, a
           <L.Layers /> {page.count}
         </button>
       ) : null}
-      {editing ? null : <CopyCard b={b} at={judge} current={cur} />}
+      {editing ? null : (
+        <div className={`bc-corner ${cur ? 'on-pic' : ''}`}>
+          <CopyCard b={b} at={judge} current={cur} />
+          {judge ? <CardMarks b={b} at={judge} /> : null}
+          {judge ? <StatusMark b={b} at={judge} /> : null}
+        </div>
+      )}
       {main && !editing ? <MainButton main={main} asset={main.assets.find((a) => a.src === cur) ?? (b.kind === 'media' ? main.assets[0] : undefined)} /> : null}
       {header ? null : <Handles sides={Object.keys(EDGES)} title={textual ? 'drag any edge to resize; taller than the text = automatic height' : 'drag any edge to resize'} onResize={onResize} />}
     </div>
@@ -773,6 +779,8 @@ export const RefDot: React.FC<{ b: BoardItem; no: number; missing: boolean; titl
 /** A group: a border (and optional label) around cards that are laid out for you — vertical, horizontal, or a mosaic packed inside its width. */
 export const GroupView: React.FC<{
   b: BoardItem;
+  /** the board it is on */
+  board: string;
   selected: boolean;
   editing: boolean;
   over: boolean;
@@ -786,7 +794,8 @@ export const GroupView: React.FC<{
   onLayout?: () => void;
   /** placed by the auto layout of the board or frame it is in (not by its own x / y) */
   placed?: boolean;
-}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onLayout, placed }) => {
+}> = ({ b, board, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onLayout, placed }) => {
+  const status = statusOf(b);
   const layout = b.layout === 'h' || b.layout === 'wrap' ? b.layout : 'v';
   const body = useRef<HTMLDivElement>(null);
   const last = useRef('');
@@ -834,7 +843,7 @@ export const GroupView: React.FC<{
   return (
     <div
       data-id={b.id}
-      className={`bgroup l-${layout} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${placed ? 'placed' : ''}`}
+      className={`bgroup l-${layout} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${placed ? 'placed' : ''} ${status === 'done' ? 'st-done' : ''}`}
       style={{ left: placed ? undefined : b.x, top: placed ? undefined : b.y, width: layout === 'wrap' ? b.w ?? GROUP_W : undefined }}
       onMouseDown={(e) => { if (own(e)) onDown(e); }}
       onContextMenu={(e) => { if (own(e)) onContext(e); }}
@@ -844,7 +853,7 @@ export const GroupView: React.FC<{
         <input className="bg-label" autoFocus placeholder="label (optional)" defaultValue={b.title ?? ''}
           onBlur={(e) => { onPatch((x) => { x.title = e.target.value.trim() || undefined; }); onEdit(false); }}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur(); }} />
-      ) : b.title ? <div className="bg-label">{b.title}</div> : null}
+      ) : b.title || status ? <div className="bg-label"><StatusMark b={b} at={{ board, id: b.id }} />{b.title}</div> : null}
       <div className="bg-body" ref={body}>{children}</div>
       {!React.Children.count(children) ? <div className="bg-empty dim">empty — drag cards in</div> : null}
       {layout === 'wrap' ? <Handles sides={['w', 'e', 'se']} title="drag to change the width" onResize={onResize} /> : null}

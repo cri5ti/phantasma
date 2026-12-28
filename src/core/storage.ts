@@ -1,6 +1,6 @@
 // What the project folder takes on disk, by phantasma's own types (server/storageApi.ts makes it, Settings → Storage shows it).
 
-/** a folder inside a type, e.g. `footage/audio` or `.git/annex` */
+/** a folder inside a type, e.g. `media/audio` or `.git/annex` */
 export interface StoragePart { label: string; bytes: number; files: number; /** phantasma rebuilds it when it is gone */ cache: boolean }
 export interface StorageType { id: string; label: string; hint: string; bytes: number; files: number; cacheBytes: number; parts: StoragePart[] }
 export interface StorageFile { path: string; bytes: number; type: string; mtime: number }

@@ -21,6 +21,8 @@ import sys
 import threading
 import time
 
+from mvsettings import setting
+
 os.environ.setdefault('HF_HUB_DISABLE_XET', '1')  # the plain downloader is the reliable one here
 
 
@@ -49,7 +51,8 @@ def main():
     from mflux.models.dreamlite.variants.txt2img.dreamlite import DreamLite
 
     t = time.time()
-    model = DreamLite(model_config=ModelConfig.from_name('dreamlite-mobile'), quantize=None)
+    q = setting('models.mfluxQuantize', 'none')  # Settings → Machine → Python & models: none / 8 / 4 bits
+    model = DreamLite(model_config=ModelConfig.from_name('dreamlite-mobile'), quantize=int(q) if q in ('8', '4') else None)
     # the edit variant is the same network: borrow the loaded weights instead of loading a second copy
     edit = DreamLiteEdit.__new__(DreamLiteEdit)
     edit.__dict__.update(model.__dict__)

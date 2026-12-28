@@ -21,7 +21,7 @@ All of them are listed in the [Media](media.md) panel.
   new composition called "… copy" and opens it, so you can try an alternate cut. Every clip, track, group and mask is copied
   (compositions the clips place stay shared, not copied); a storyboard's copy is an ordinary timeline. Agents:
   `edit_composition` with `action: "duplicate"`.
-- **Nest** (**N**, or the toolbar button) turns the selected clips into a composition. **+ New** in the Media panel creates an
+- **Nest** (**N**, or right-click → **Nest**) turns the selected clips into a composition. **+ New** in the Media panel creates an
   empty one.
 - Double-clicking a composition clip opens it. The breadcrumb or **Esc** returns. A timeline of its own has no parent, so
   **Esc** stays; the switcher goes back to **Main**.
@@ -33,6 +33,8 @@ All of them are listed in the [Media](media.md) panel.
 - Time inside a composition is local, from 0 to its duration. The **auto** tickbox after **Duration** (Inspector, nothing selected
   while the composition is open) keeps the duration at the end of the last clip; typing a duration turns it off.
 - A composition clip has an in-point, an optional **Loop**, and can use [time remap](time-remap.md).
+- A composition clip plays the sound of the clips inside it, however deeply they are nested. With time remap on, the
+  sound follows the curve (the pitch too) and is silent where the picture holds or plays backwards.
 - Audio-reactive settings follow the song at the position where each copy plays. A composition edited on its own plays the
   song from its **Audition at** point.
 - The project camera applies to the main timeline only.
@@ -60,7 +62,7 @@ Behaviour:
 
 - A zoom with X ≠ Y sets the clip's **Width ×**.
 - Footage outside the media folders is added to them file by file. Files outside the project are copied to
-  `footage/imported/`.
+  `media/imported/`.
 - Audio is not imported. When the project's song is on the timeline, **Audition at** lines the composition up with it.
 
 Skipped: titles, generators, effects, crop, blend modes and multicam clips. The message after the import lists them.

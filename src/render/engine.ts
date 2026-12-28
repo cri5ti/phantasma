@@ -27,6 +27,7 @@ import { evalParams, parseColor } from '../core/params';
 import { Tempo } from '../core/tempo';
 import { allLayers, auditionOf, normalizeProject, shiftLyrics } from '../core/timeline';
 import { withPrerenders } from '../core/precomp';
+import { SETTINGS } from '../core/settings';
 import { isShaderTrans, transParams, transWindows } from '../core/transitions';
 import type { Comp, Layer, MediaItem, Project } from '../core/types';
 import { CAM_IDENTITY, CAMERA_PARAMS, cameraState, type CamState } from '../comp/common';
@@ -166,8 +167,9 @@ export class Engine {
   private d: Derived | null = null;
   private loadKey = '';
   private busy: Promise<unknown> = Promise.resolve();
-  /** how long a preview frame waits for footage before it is drawn without the missing pieces (ms) */
-  patience = 4000;
+  /** how long a preview frame waits for footage before it is drawn without the missing pieces (ms; the editor sets it from
+   *  Settings → Playback & render → Preview & cache) */
+  patience = SETTINGS['preview.patience'].def * 1000;
   /** what the last frame drawn was missing (footage that didn't decode in time or at all) */
   missing: string[] = [];
 

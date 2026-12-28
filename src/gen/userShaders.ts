@@ -12,7 +12,8 @@
 //   // @blend screen                              the blend mode of a new generator clip
 //   // @travel                                    adds speed / drive / driveAmount params; uTravel runs on them
 //   // @mipmaps                                   the input pictures get mipmaps (textureLod blurs)
-//   // @param <key> <number|int|color|bool|select> <default> [min max [step]] [options=a,b,c] [group=Look] [label="…"] [hint="…"] [static]
+//   // @param <key> <number|int|color|bool|select> <default> [min max [step]] [options=a,b,c] [group=Look] [label="…"] [hint="…"] [static] [integrate]
+//        integrate: for a rate (a speed). u_<key>Phase is its keys added up over time: use it where `uTime * u_<key>` would jump
 //        → uniform float u_<key>   (color → vec4 u_<key>, bool → 0/1, select → the option's index)
 //   // @tex   <name> <media id or path> [wrap=clamp|repeat|mirror] [optional=yes] [label="…"]
 //        → uniform sampler2D t_<name>; uniform vec2 t_<name>_size;   (inspector: media picker, param "tex_<name>")
@@ -126,7 +127,8 @@ export function splitOpts(tk: string[]): [string[], Record<string, string>] {
 export function headerParam(pos: string[], opts: Record<string, string>, group: string, line: number): ParamDef | string {
   const [key, type, dflt, min, max, step] = pos;
   if (!key || !type) return `line ${line}: @param needs <key> <type> <default>`;
-  const base = { key, label: opts.label, group: opts.group ?? group, hint: opts.hint, static: pos.includes('static') || 'static' in opts };
+  const base = { key, label: opts.label, group: opts.group ?? group, hint: opts.hint, static: pos.includes('static') || 'static' in opts,
+    ...(pos.includes('integrate') ? { integrate: true, noMod: true } : {}) };
   if (type === 'number' || type === 'float' || type === 'int') {
     return {
       ...base, type: 'number', default: Number(dflt ?? 0),
@@ -206,6 +208,7 @@ function parse(file: string, src: string): Parsed {
 
   const decls = [
     ...params.map((d) => (d.type === 'color' ? `uniform vec4 u_${d.key};` : `uniform float u_${d.key};`)),
+    ...params.filter((d) => d.integrate).map((d) => `uniform float u_${d.key}Phase;`),
     ...textures.map((t) => `uniform sampler2D t_${t.name}; uniform vec2 t_${t.name}_size;`),
   ].join('\n');
   // a transition writes premultiplied colour like it reads it: the file's main() runs inside one that undoes that
@@ -280,6 +283,7 @@ function run(s: Parsed, p: Values, f: FrameCtx, w: number, h: number, io: Inputs
   return glr.render(s.progId, s.frag, w, h, (u, gl) => {
     setStdUniforms(u, gl, f, w, h, travel);
     setParamUniforms(u, gl, s.uniforms, p);
+    for (const d of s.uniforms) if (d.integrate) gl.uniform1f(u(`u_${d.key}Phase`), Number(p[`${d.key}Phase`] ?? Number(p[d.key]) * f.t) || 0);
     for (const d of s.uniforms) if (d.type === 'select') gl.uniform1f(u(`u_${d.key}`), Math.max(0, d.options!.indexOf(String(p[d.key]))));
     const sec = f.tempo.sectionAt(f.t);
     gl.uniform1f(u('uLayerT'), f.layerT);

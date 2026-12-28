@@ -3,6 +3,7 @@
 // the list, everything up to the last of those runs on the GPU, in list order, and later colour effects go back to the
 // filter. Used the same way by the editor and the final render.
 import { reportProblem } from '../../render/problems';
+import { getSetting } from '../../editor/settingsStore';
 import { effectsOf } from '../../core/effects';
 import { evalParams, type EvalCtx, type ParamDef, type Values } from '../../core/params';
 import type { Layer, Resample } from '../../core/types';
@@ -13,6 +14,7 @@ import { GRADE_PARAMS, gradeSpec, tintMatrix, type GradeSpec } from '../common';
 import { scratch } from '../draw';
 import { applyBands, BANDS_PARAMS, bandsSpec } from './bands';
 import { CADENCE_PARAMS } from './cadence';
+import { applyCompress, COMPRESS_PARAMS, compressSpec } from './compression';
 import { applyEdgeBlur, EDGE_PARAMS, edgePad, type Sides } from './edgeBlur';
 import { applyGrade } from './grade';
 import { MOTION_PARAMS } from './motion';
@@ -23,7 +25,7 @@ import { TRACK_PARAMS } from './track';
 export { NO_SIDES, type Sides } from './edgeBlur';
 
 /** track: moves the clip (its transform), no pixels of its own to run · screen: places the finished clip on a tracked screen (the renderer's placement matrix) · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
-export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'screen' | 'motion' | 'sharpen' | 'cadence' | 'bands';
+export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'screen' | 'motion' | 'sharpen' | 'cadence' | 'bands' | 'compress';
 
 export interface EffectDef {
   type: string;
@@ -45,6 +47,7 @@ export const EFFECTS: EffectDef[] = [
   { type: 'motionblur', name: 'Motion blur', kind: 'motion', params: MOTION_PARAMS, hint: 'a camera shutter: blurs what the clip\'s keyframes, track and the project camera move' },
   { type: 'cadence', name: 'Frame cadence', kind: 'cadence', params: CADENCE_PARAMS, hint: 'hold frames at a lower rate and blend source motion across a virtual shutter' },
   { type: 'sharpen', name: 'Sharpen', kind: 'sharpen', params: SHARPEN_PARAMS, hint: 'unsharp mask at the size the clip is shown at (enlarges it first), in its place in the stack: for footage enlarged to a bigger canvas' },
+  { type: 'compression', name: 'Compression artifacts', kind: 'compress', params: COMPRESS_PARAMS, hint: 'JPEG / low-bitrate video: 8×8 blocks, ringing around edges, smeared colour, with a quality slider' },
   { type: 'bands', name: 'Cinematic bands', kind: 'bands', params: BANDS_PARAMS, hint: 'letterbox bars: crop the picture to a wide ratio such as 2.39:1 (or a narrow one, with bars at the sides)' },
   { type: 'edgeblur', name: 'Edge blur', kind: 'edge', params: EDGE_PARAMS, hint: 'the edges of the picture bleed out into a large blur' },
 ];
@@ -162,7 +165,10 @@ export interface Picture {
   resample?: Resample;
 }
 
-const MAX_SIDE = 8192, MAX_AREA = 16e6;
+/** the largest side and area of a picture an effect makes (Settings → Machine → Performance; the area keeps today's
+ *  16 Mpx at 8192 px, scaled with the side squared) */
+const maxSide = () => getSetting('perf.maxSide');
+const maxArea = () => 16e6 * (maxSide() / 8192) ** 2;
 
 function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean): Picture {
   switch (s.def.kind) {
@@ -182,7 +188,7 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       const grown = add.l || add.t || add.r || add.b;
       const fullW = p.w + (add.l + add.r) * p.sx, fullH = p.h + (add.t + add.b) * p.sy;
       // a picture that grows is kept no finer than it's shown, and within what the GPU takes comfortably
-      const k = grown ? Math.min(1, p.res / Math.max(p.sx, p.sy), MAX_SIDE / Math.max(fullW, fullH), Math.sqrt(MAX_AREA / (fullW * fullH))) : 1;
+      const k = grown ? Math.min(1, p.res / Math.max(p.sx, p.sy), maxSide() / Math.max(fullW, fullH), Math.sqrt(maxArea() / (fullW * fullH))) : 1;
       const outW = Math.max(2, Math.round(fullW * k)), outH = Math.max(2, Math.round(fullH * k));
       const sx = p.sx * k, sy = p.sy * k;
       const out = scratch(key, outW, outH);
@@ -199,13 +205,18 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       if (!sp) return p;
       // enlarged to the size it is shown at (never shrunk, within what the GPU takes comfortably), then sharpened there
       const want = p.shown ? p.shown / ((p.sx + p.sy) / 2) : 1;
-      const k = want > 1.02 ? Math.min(want, MAX_SIDE / Math.max(p.w, p.h), Math.sqrt(MAX_AREA / (p.w * p.h))) : 1;
+      const k = want > 1.02 ? Math.min(want, maxSide() / Math.max(p.w, p.h), Math.sqrt(maxArea() / (p.w * p.h))) : 1;
       const outW = Math.max(p.w, Math.round(p.w * k)), outH = Math.max(p.h, Math.round(p.h * k));
       const kx = outW / p.w, ky = outH / p.h;
       const sx = p.sx * kx, sy = p.sy * ky;
       const out = scratch(key, outW, outH);
       applySharpen(sp, p.img as TexImageSource, p.w, p.h, outW, outH, sp.radius * (sx + sy) / 2, p.resample ?? 'bicubic', out);
       return { ...p, img: out.canvas, w: outW, h: outH, sx, sy, unit: p.unit * (kx + ky) / 2 };
+    }
+    case 'compress': {
+      const out = scratch(key, p.w, p.h);
+      applyCompress(compressSpec(s.v), p.img as TexImageSource, p.w, p.h, (p.sx + p.sy) / 2, out);
+      return { ...p, img: out.canvas };
     }
     case 'bands': {
       const sp = bandsSpec(s.v, p.w, p.h, (p.sx + p.sy) / 2);

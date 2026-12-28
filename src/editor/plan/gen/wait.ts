@@ -3,19 +3,20 @@
 // is up, with where things stand and how long they are expected to take, so the agent can wait again (plan_wait_generations).
 import { clockProgress, costShown, fmtCost, genRow, sizeText, type GenJob } from '../../../core/gen';
 import { str, type AgentResult, type ToolCtx } from '../../agentTools';
+import { getSetting } from '../../settingsStore';
 import { fetchJobs } from './api';
 import { allTickets, subscribeTickets, ticketCancel, ticketOf, type Ticket } from './outcome';
 import { cardById } from './watch';
 
-export const DEFAULT_WAIT = 120;
-export const MAX_WAIT = 900;
+// Settings → AI → Agents & MCP: how long a call waits when not told, and at most
+const maxWait = () => getSetting('mcp.waitMax');
 
 /** seconds the call may wait: `wait` as given (0 = do not wait), clamped */
 export function waitOf(v: unknown): number {
-  if (v === undefined || v === null || v === '') return DEFAULT_WAIT;
+  if (v === undefined || v === null || v === '') return Math.min(getSetting('mcp.waitDefault'), maxWait());
   const n = Number(v);
   if (!Number.isFinite(n)) throw new Error('wait is a number of seconds (0 = answer at once)');
-  return Math.max(0, Math.min(MAX_WAIT, Math.round(n)));
+  return Math.max(0, Math.min(maxWait(), Math.round(n)));
 }
 
 export const span = (ms: number) => (ms < 90_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 6000) / 10} min`);
@@ -118,7 +119,7 @@ export async function waitForOutcome(ids: string[], waitSecs: number, ctx?: Tool
   }
   const head = L.done
     ? 'FINISHED. Everything you were waiting for has ended (see DONE / FAILED / CANCELLED below).'
-    : `STILL IN PROGRESS after ${waitSecs} s: ${L.status}. Call plan_wait_generations with ids ${JSON.stringify(L.open)} to keep waiting (wait up to ${MAX_WAIT} s per call).`;
+    : `STILL IN PROGRESS after ${waitSecs} s: ${L.status}. Call plan_wait_generations with ids ${JSON.stringify(L.open)} to keep waiting (wait up to ${maxWait()} s per call).`;
   return {
     content: [head, ...L.lines, ...(request.length ? ['', 'THE REQUEST', ...request] : [])].join('\n'),
     images: L.images,

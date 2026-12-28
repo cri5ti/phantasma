@@ -20,6 +20,8 @@ export interface ViewState {
   g?: string;
   /** open composition id */
   c?: string;
+  /** the stem audio open in the DAW stage */
+  st?: string;
 }
 
 let projectKey = '';
@@ -54,6 +56,7 @@ function parseHash(h: string): { p?: string; v: ViewState } {
       res: num(q.get('res')),
       g: q.get('g') ?? undefined,
       c: q.get('c') ?? undefined,
+      st: q.get('st') ?? undefined,
     },
   };
 }
@@ -70,6 +73,7 @@ function toHash(v: ViewState) {
   if (v.res !== undefined) q.set('res', String(v.res));
   if (v.g) q.set('g', v.g);
   if (v.c) q.set('c', v.c);
+  if (v.st) q.set('st', v.st);
   return '#' + q.toString().replace(/%2C/g, ',');
 }
 
@@ -100,7 +104,7 @@ export function applyView(v: ViewState) {
   if (v.z !== undefined) patch.zoom = Math.max(1, Math.min(maxZoom(store.state.project.fps), v.z));
   if (v.s !== undefined) patch.scroll = Math.max(0, Math.min(p.duration, v.s));
   if (v.proxies !== undefined) patch.useProxies = v.proxies;
-  if (v.res !== undefined && [0.25, 0.5, 1].includes(v.res)) patch.previewScale = v.res;
+  if (v.res !== undefined && [0.125, 0.25, 0.5, 1].includes(v.res)) patch.previewScale = v.res;
   // reopen the composition that was open (the way back leads to the main timeline)
   if (v.c !== undefined) {
     const has = !!p.comps?.some((x) => x.id === v.c);
@@ -109,6 +113,7 @@ export function applyView(v: ViewState) {
     const up = has ? (compPath(compTree(p), v.c) ?? [v.c]).slice(0, -1) : [];
     patch.compTrail = up.map((c) => ({ comp: c, t: 0, zoom: patch.zoom ?? store.state.zoom, scroll: 0 }));
   }
+  if (v.st !== undefined) patch.stems = p.stems?.[v.st] ? v.st : null;
   const groups = (patch.comp ? p.comps?.find((x) => x.id === patch.comp)?.groups : p.groups) ?? [];
   if (v.g !== undefined) patch.focusGroup = groups.some((x) => x.id === v.g) ? v.g : null;
   store.set(patch as any);
@@ -129,14 +134,22 @@ function current(): ViewState {
     mode: s.mode, t: store.time, z: s.zoom, s: s.scroll, bv: boardView.current,
     proxies: s.useProxies, res: s.previewScale, g: s.focusGroup ?? undefined,
     c: s.comp ?? undefined,
+    st: s.stems ?? undefined,
   };
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let lastHash = '';
+/** the remembered view was just cleared (Settings → General → Interface → Reset view state): not saved again until a reload */
+let stopped = false;
+export function stopViewSync() {
+  stopped = true;
+  if (timer) clearTimeout(timer);
+  timer = null;
+}
 /** debounced save to localStorage + URL fragment (replaceState: no history spam) */
 export function saveViewSoon() {
-  if (timer) return;
+  if (timer || stopped) return;
   timer = setTimeout(() => {
     timer = null;
     const v = current();
@@ -159,7 +172,7 @@ export function startViewSync() {
     const s = store.state;
     if (s.mode !== prev.mode || s.zoom !== prev.z || s.scroll !== prev.s
       || s.useProxies !== prev.proxies || s.previewScale !== prev.res || (s.focusGroup ?? undefined) !== prev.g
-      || (s.comp ?? undefined) !== prev.c) {
+      || (s.comp ?? undefined) !== prev.c || (s.stems ?? undefined) !== prev.st) {
       prev = current();
       saveViewSoon();
     }
@@ -171,6 +184,7 @@ export function startViewSync() {
     if (!p || p === projectKey) applyView(strip(v));
   });
   window.addEventListener('beforeunload', () => {
+    if (stopped) return;
     try { localStorage.setItem(`mv.view.${projectKey}`, JSON.stringify(current())); } catch { /* storage off */ }
   });
   saveViewSoon();

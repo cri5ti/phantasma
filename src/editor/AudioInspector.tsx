@@ -12,11 +12,14 @@ import type { DawEffect, Layer, Track } from '../core/types';
 import { uid } from '../core/project';
 import { setSoundGain, setStrip } from './clipSoundActions';
 import { FxRack, type FxEdit } from './daw/Fx';
+import { dw } from './daw/state';
 import './daw/daw.css';
 import { ParamField } from './ParamField';
 import { BoolProp, EditName, NumProp, PlainProp, Section } from './Props';
 import { store, useStore } from './store';
 import { openClip } from './wave/state';
+import { stemsOfSrc } from '../core/stems';
+import { openStemsClip } from './daw/stemMix';
 
 const fps = () => store.state.project.fps;
 
@@ -32,6 +35,27 @@ export const LevelAuto: React.FC<{ layer: Layer }> = ({ layer }) => (
   <ParamField id="p.level" def={LEVEL_DEF} raw={layer.params.level} mergeKey={`${layer.id}.level`} layerStart={layer.start} layerEnd={layer.end}
     onChange={(v: ParamValue | undefined, merge?: string) => editClip(layer.id, (l) => { if (v === undefined) delete l.params.level; else l.params.level = v as any; }, merge)} />
 );
+
+/** A clip's own effects (an audio clip, or a video clip playing its sound), before its track's strip. */
+export const ClipFx: React.FC<{ layer: Layer }> = ({ layer }) => {
+  const color = useStore((s) => containerOf(s.project, s.comp).tracks.find((t) => t.id === layer.track)?.color);
+  const edit: FxEdit = (fn, merge) => editClip(layer.id, (l) => {
+    if (!l.sound) return;
+    const d = { fx: (l.sound.fx ?? []) as DawEffect[] };
+    fn(d);
+    if (d.fx.length) l.sound.fx = d.fx; else delete l.sound.fx;
+  }, merge);
+  const add = (type: DawEffect['type']) => {
+    const fx = newEffect(uid('fx'), type);
+    edit((d) => { d.fx.push(fx); });
+    dw.set({ fxOpen: fx.id });
+  };
+  return (
+    <div className="tl-fx">
+      <FxRack t={{ id: layer.id, color: color ?? '#3ddc97', fx: Array.isArray(layer.sound?.fx) ? layer.sound.fx : [] }} host={{ edit, add }} />
+    </div>
+  );
+};
 
 /** an audio track's strip: level, pan, effects */
 export const TrackStrip: React.FC<{ track: Track }> = ({ track }) => {
@@ -88,6 +112,7 @@ export const AudioClipInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
   const len = soundLen(project, layer);
   const speed = typeof layer.params.speed === 'number' ? layer.params.speed : 1;
   const off = typeof layer.params.offset === 'number' ? layer.params.offset : 0;
+  const doc = stemsOfSrc(project, s?.src);
   const edited = !!s?.src?.startsWith('wave:');
   const { minStart, maxEnd } = trimLimits(layer, project, store.state.media);
   const timing = (key: 'start' | 'end' | 'fadeIn' | 'fadeOut', label: string) => {
@@ -114,10 +139,14 @@ export const AudioClipInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         <BoolProp id="a.loop" label="Loop" hint="start the sound over when the clip is longer than it" value={layer.params.loop === true}
           onChange={(v) => editClip(layer.id, (l) => { if (v) l.params.loop = true; else delete l.params.loop; })} />
         <div className="row">
+          {doc ? <button className="accent" onClick={() => openStemsClip(layer)} title="its tracks, blocks, mixer and effects; the clip plays the new mix a moment after you leave the DAW"><L.AudioWaveform /> Open the stems in the DAW</button> : null}
           <button onClick={() => void openClip(layer.id)} title="cuts, copy / paste, levels on a curve, down to the sample — the clip plays the edit until you bake it"><L.AudioLines /> Edit in Wave{edited ? ' (edited)' : ''}</button>
         </div>
-        <PlainProp id="a.src" label="Sound"><span className="mono dim" title={s?.src}>{s?.src?.startsWith('wave:') ? 'a Wave edit (not baked)' : s?.src ?? '—'}</span></PlainProp>
+        <PlainProp id="a.src" label="Sound"><span className="mono dim" title={s?.src}>{s?.src?.startsWith('wave:') ? 'a Wave edit (not baked)' : doc ? `${doc.dir}/ · ${doc.session.tracks.length} stems` : s?.src ?? '—'}</span></PlainProp>
         {len ? <div className="dim">The sound lasts {len.toFixed(2)} s{speed !== 1 ? ` · ${(len / speed).toFixed(2)} s at ${speed}×` : ''}.</div> : null}
+      </Section>
+      <Section title="Clip effects">
+        <ClipFx layer={layer} />
       </Section>
       <Section title="Timing">
         {timing('start', 'Start')}

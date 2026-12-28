@@ -1,7 +1,7 @@
 // DAW effects as Web Audio node graphs. Each one is input → … → output with a set() that applies new params
 // without rebuilding (rebuilds happen only when the chain's shape changes: add / remove / bypass / EQ band on-off).
 // Works on any BaseAudioContext, so an OfflineAudioContext bounce builds the very same graph.
-import { delaySeconds } from '../../core/daw';
+import { delaySeconds, presetParams } from '../../core/daw';
 import type { DawEffect, EqBand } from '../../core/types';
 
 export interface FxInst {
@@ -10,6 +10,10 @@ export interface FxInst {
   set(fx: DawEffect, bpm: number): void;
   /** compressor: current gain reduction (dB, ≤ 0) */
   reduction?: () => number;
+  /** effects with a pattern in time (a bad call's dropouts): at context time `when` the clock shows second `at` */
+  start?(when: number, at: number): void;
+  /** stop what start() runs */
+  dispose?(): void;
 }
 
 export const dbToGain = (db: number) => (db <= -96 ? 0 : Math.pow(10, db / 20));
@@ -25,7 +29,13 @@ function ramp(p: AudioParam, v: number, ctx: BaseAudioContext) {
 export const fxShape = (fx: DawEffect[]) => fx.filter((f) => f.on).map((f) => f.type === 'eq' ? `${f.id}:eq:${(f.bands ?? []).map((b) => +b.on).join('')}` : `${f.id}:${f.type}`).join('|');
 
 export function createFx(ctx: BaseAudioContext, fx: DawEffect, bpm: number): FxInst {
+  // an effect this version doesn't know passes the sound through
+  if (!Object.hasOwn(BUILDERS, fx.type)) { const g = ctx.createGain(); return { input: g, output: g, set: () => undefined }; }
   const inst = BUILDERS[fx.type](ctx);
+  // parameters an older project doesn't have take their defaults
+  const full = (f: DawEffect) => ({ ...f, params: presetParams(f.type, f.params) });
+  const set = inst.set;
+  inst.set = (f, b) => set(full(f), b);
   inst.set(fx, bpm);
   return inst;
 }
@@ -53,26 +63,111 @@ const mulberry = (seed: number) => () => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-/** decaying stereo noise: -60 dB at `size` seconds, a little darker as it fades */
-function impulse(ctx: BaseAudioContext, size: number) {
-  const key = `${ctx.sampleRate}:${size.toFixed(2)}`;
+/** what the room's impulse response is made from */
+const irKey = (p: Record<string, number>) => ['size', 'room', 'early', 'diffusion', 'damp', 'width'].map((k) => p[k].toFixed(2)).join(':');
+
+/**
+ * A room as stereo noise: a few early reflections off walls `room` m apart, then a tail that builds up over the time
+ * sound takes to cross the room, is -60 dB at `size` seconds and gets darker as it fades (`damp`). Low `diffusion`
+ * leaves the tail grainy (separate echoes); `width` is how different left and right are.
+ */
+function impulse(ctx: BaseAudioContext, p: Record<string, number>) {
+  const key = `${ctx.sampleRate}:${irKey(p)}`;
   let b = irCache.get(key);
   if (b && ctx instanceof AudioContext) return b;
-  const len = Math.max(1, Math.round(size * ctx.sampleRate));
-  b = ctx.createBuffer(2, len, ctx.sampleRate);
+  const sr = ctx.sampleRate, size = p.size;
+  const cross = p.room / 343; // seconds for sound to cross the room
+  const len = Math.max(1, Math.round(Math.max(size, cross * 4) * sr));
+  b = ctx.createBuffer(2, len, sr);
+  const seed = Math.round(size * 1000) + Math.round(p.room * 10) * 7919;
   for (let c = 0; c < 2; c++) {
     const d = b.getChannelData(c);
-    const rnd = mulberry(Math.round(size * 1000) * 2 + c);
-    let lp = 0;
+    const rnd = mulberry(seed * 2 + c);
+    let lp = 0, energy = 0;
     for (let i = 0; i < len; i++) {
-      const t = i / ctx.sampleRate;
-      const env = Math.exp((-6.9 * t) / size);
-      const a = 0.2 + 0.8 * (1 - t / size); // one-pole low-pass that closes over time
-      lp += a * ((rnd() * 2 - 1) - lp);
-      d[i] = lp * env;
+      const t = i / sr;
+      const dark = p.damp * (0.4 + 0.58 * Math.min(1, t / size));
+      // sparse at first when diffusion is low, filling in with time
+      const density = Math.min(1, 0.004 + p.diffusion ** 2 + t / size);
+      const hit = rnd() < density, v = rnd() * 2 - 1;
+      lp += (1 - dark) * ((hit ? v / Math.sqrt(density) : 0) - lp);
+      d[i] = lp * Math.exp((-6.9 * t) / size) * Math.min(1, t / (cross * 2));
+      energy += d[i] * d[i];
+    }
+    // early reflections, together about as loud as the tail at 100 %
+    const n = 12, amp = p.early * Math.sqrt((energy || 1) / n) * 1.5;
+    for (let k = 0; k < n; k++) {
+      const far = 0.35 + (k + rnd()) * 0.22; // in room crossings
+      const i = Math.min(len - 1, Math.round(far * cross * sr));
+      d[i] += (rnd() < 0.5 ? -1 : 1) * amp * (0.6 / (0.25 + far)) * (1 - 0.5 * p.damp * (k / n));
     }
   }
+  const l = b.getChannelData(0), r = b.getChannelData(1);
+  for (let i = 0; i < len; i++) {
+    const m = (l[i] + r[i]) / 2, s = ((l[i] - r[i]) / 2) * p.width;
+    l[i] = m + s; r[i] = m - s;
+  }
   if (ctx instanceof AudioContext) { irCache.set(key, b); if (irCache.size > 12) irCache.delete(irCache.keys().next().value!); }
+  return b;
+}
+
+// ---- a call's bad line -----------------------------------------------------------------------------------
+
+/** how long the line's troubles go before they repeat */
+const LINE_LOOP = 23;
+/** the control signals' rate: slow curves, so a fraction of the audio rate is plenty */
+const LINE_RATE = 8000;
+
+/** the telephone codec: soft clipping, then steps on a μ-law scale (as the phone network quantizes), fewer with `crush` */
+function codecCurve(crush: number) {
+  const n = 8193, c = new Float32Array(n), mu = 255, steps = Math.round(Math.pow(2, 9 - 7 * crush));
+  for (let i = 0; i < n; i++) {
+    const x = Math.tanh(((i / (n - 1)) * 2 - 1) * 1.5) / Math.tanh(1.5);
+    const y = Math.round((Math.log1p(mu * Math.abs(x)) / Math.log1p(mu)) * steps) / steps;
+    c[i] = Math.sign(x) * (Math.expm1(y * Math.log1p(mu)) / mu);
+  }
+  return c;
+}
+
+/** the dropouts as a gain to add to 1: 0 = the line is fine, -1 = gone */
+function lossBuffer(ctx: BaseAudioContext, amount: number) {
+  const b = ctx.createBuffer(1, LINE_LOOP * LINE_RATE, LINE_RATE), d = b.getChannelData(0);
+  const rnd = mulberry(4111);
+  const edge = Math.round(0.004 * LINE_RATE);
+  for (let t = 0.3; t < LINE_LOOP - 0.5; ) {
+    const rank = rnd(), dur = (0.03 + rnd() ** 2 * 0.3) * (0.5 + amount), depth = rnd() < 0.75 ? 1 : 0.7;
+    if (rank < amount) {
+      const a = Math.round(t * LINE_RATE), n = Math.round(dur * LINE_RATE);
+      for (let i = 0; i < n && a + i < d.length; i++) d[a + i] = -depth * Math.min(1, i / edge, (n - i) / edge);
+    }
+    t += dur + 0.08 + rnd() * 0.45;
+  }
+  return b;
+}
+
+/** the warble: short bursts where the delay (and with it the pitch) wobbles; ±1 = the full swing */
+function warbleBuffer(ctx: BaseAudioContext) {
+  const b = ctx.createBuffer(1, LINE_LOOP * LINE_RATE, LINE_RATE), d = b.getChannelData(0);
+  const rnd = mulberry(977);
+  for (let t = 0.2; t < LINE_LOOP - 1; ) {
+    const dur = 0.15 + rnd() * 0.6, hz = 3 + rnd() * 14;
+    const a = Math.round(t * LINE_RATE), n = Math.round(dur * LINE_RATE);
+    for (let i = 0; i < n; i++) d[a + i] = Math.sin((Math.PI * i) / n) * Math.sin((2 * Math.PI * hz * i) / LINE_RATE) * Math.min(1, 6 / hz);
+    t += dur + 0.1 + rnd() * 0.9;
+  }
+  return b;
+}
+
+/** hiss with the odd crackle */
+function lineNoise(ctx: BaseAudioContext) {
+  const b = ctx.createBuffer(1, Math.round(LINE_LOOP * ctx.sampleRate), ctx.sampleRate), d = b.getChannelData(0);
+  const rnd = mulberry(31337);
+  let click = 0;
+  for (let i = 0; i < d.length; i++) {
+    if (rnd() < 5 / ctx.sampleRate) click = 4 + rnd() * 10;
+    d[i] = (rnd() * 2 - 1) * (0.12 + click * 0.1);
+    click *= 0.994;
+  }
   return b;
 }
 
@@ -163,25 +258,97 @@ const BUILDERS: Record<DawEffect['type'], (ctx: BaseAudioContext) => FxInst> = {
     };
   },
   reverb(ctx) {
-    const w = wetDry(ctx), pre = ctx.createDelay(1), conv = ctx.createConvolver(), tone = ctx.createBiquadFilter();
+    const w = wetDry(ctx), pre = ctx.createDelay(1), conv = ctx.createConvolver(), lc = ctx.createBiquadFilter(), tone = ctx.createBiquadFilter();
+    lc.type = 'highpass';
     tone.type = 'lowpass';
-    w.input.connect(pre).connect(conv).connect(tone).connect(w.wet);
-    let size = -1;
+    w.input.connect(pre).connect(conv).connect(lc).connect(tone).connect(w.wet);
+    let shape = '';
     let timer: ReturnType<typeof setTimeout> | null = null;
     return {
       input: w.input, output: w.output,
       set(fx) {
         const p = fx.params;
         ramp(pre.delayTime, p.predelay, ctx);
+        ramp(lc.frequency, p.lowcut, ctx);
         ramp(tone.frequency, p.tone, ctx);
         w.mix(p.mix);
-        if (Math.abs(p.size - size) > 0.05) {
-          // a size knob drag regenerates the tail at most every 120 ms
-          const go = () => { size = p.size; conv.buffer = impulse(ctx, p.size); };
-          if (size < 0 || ctx instanceof OfflineAudioContext) go();
-          else { if (timer) clearTimeout(timer); timer = setTimeout(go, 120); }
+        const key = irKey(p);
+        if (key !== shape) {
+          // a knob drag regenerates the room at most every 120 ms
+          const go = () => { shape = key; conv.buffer = impulse(ctx, p); };
+          if (timer) clearTimeout(timer);
+          if (!shape || ctx instanceof OfflineAudioContext) go();
+          else timer = setTimeout(go, 120);
         }
       },
+    };
+  },
+  // band-limited → levelled and overdriven → codec → warble → (+ line noise) → dropouts → band-limited again
+  phone(ctx) {
+    const w = wetDry(ctx), out = ctx.createGain();
+    const biquad = (type: BiquadFilterType) => { const f = ctx.createBiquadFilter(); f.type = type; return f; };
+    const hp = biquad('highpass'), hp2 = biquad('highpass'), lp = biquad('lowpass'), lp2 = biquad('lowpass');
+    const agc = ctx.createDynamicsCompressor(), pre = ctx.createGain(), codec = ctx.createWaveShaper();
+    const warble = ctx.createDelay(0.1), line = ctx.createGain(), loss = ctx.createGain(), trim = ctx.createGain();
+    agc.threshold.value = -30; agc.ratio.value = 4; agc.attack.value = 0.005; agc.release.value = 0.15;
+    warble.delayTime.value = 0.012;
+    w.input.connect(hp).connect(hp2).connect(agc).connect(pre).connect(codec).connect(warble).connect(line).connect(loss).connect(lp).connect(lp2).connect(trim).connect(w.wet);
+    w.output.connect(out);
+    // the noise is there while someone is heard, like a call's voice gate (so it stops with the clip)
+    const rect = ctx.createWaveShaper(), env = biquad('lowpass'), open = ctx.createWaveShaper(), gate = ctx.createGain(), level = ctx.createGain();
+    rect.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.abs(i / 512 - 1));
+    open.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.max(0, Math.min(1, (i / 512 - 1) * 150)));
+    env.frequency.value = 3;
+    env.Q.value = -3;
+    gate.gain.value = 0;
+    w.input.connect(rect).connect(env).connect(open).connect(gate.gain);
+    gate.connect(level).connect(line);
+    // the control signals, looping
+    const swing = ctx.createGain();
+    swing.connect(warble.delayTime);
+    let sources: AudioBufferSourceNode[] = [];
+    let origin = { when: 0, at: 0 };
+    let amount = -1, crush = -1;
+    let wobble: AudioBuffer | null = null, noise: AudioBuffer | null = null;
+    const stop = () => {
+      for (const s of sources) { try { s.stop(); } catch { /* not started */ } s.disconnect(); }
+      sources = [];
+    };
+    const run = () => {
+      stop();
+      const now = Math.max(origin.when, ctx.currentTime);
+      const at = origin.at + (now - origin.when);
+      const feed: [AudioBuffer, AudioNode | AudioParam][] = [
+        [lossBuffer(ctx, amount), loss.gain], [(wobble ??= warbleBuffer(ctx)), swing], [(noise ??= lineNoise(ctx)), gate],
+      ];
+      sources = feed.map(([buf, to]) => {
+        const s = ctx.createBufferSource();
+        s.buffer = buf;
+        s.loop = true;
+        s.connect(to as AudioNode);
+        s.start(now, ((at % buf.duration) + buf.duration) % buf.duration);
+        return s;
+      });
+    };
+    return {
+      input: w.input, output: out,
+      set(fx) {
+        const p = fx.params;
+        ramp(hp.frequency, p.low, ctx); ramp(hp2.frequency, p.low, ctx);
+        ramp(lp.frequency, p.high, ctx); ramp(lp2.frequency, p.high, ctx);
+        ramp(pre.gain, dbToGain(p.drive), ctx);
+        // the levelling and overdrive make it loud: back to about the level that came in
+        ramp(trim.gain, dbToGain(-9 - p.drive * 0.2), ctx);
+        if (p.crush !== crush) { crush = p.crush; codec.curve = codecCurve(crush); }
+        ramp(swing.gain, p.jitter * 0.009, ctx);
+        ramp(level.gain, p.noise ** 2 * 1.5, ctx);
+        w.mix(p.mix);
+        ramp(out.gain, dbToGain(p.out), ctx);
+        const d = Math.round(p.dropouts * 50) / 50;
+        if (d !== amount) { amount = d; run(); }
+      },
+      start(when, at) { origin = { when, at }; run(); },
+      dispose: stop,
     };
   },
 };

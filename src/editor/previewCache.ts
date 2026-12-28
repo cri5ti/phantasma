@@ -22,6 +22,8 @@ import { mixState, subscribeMix } from './daw/mixdown';
 import type { Project } from '../core/types';
 import { heardVolume } from './master';
 import { store, type UIState } from './store';
+import { getSetting, onSettings, setSetting } from './settingsStore';
+import { SETTINGS } from '../core/settings';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
 
@@ -44,7 +46,7 @@ export function sceneProject(p: Project): Project {
 
 /** the preview's render settings: the resolution choice draws everything at that size */
 function settings(s: UIState) {
-  const scale = s.previewScale || 0.5;
+  const scale = s.previewScale || getSetting('preview.scale');
   return { scale, genScale: scale, maskScale: Math.min(0.5, scale * 0.7), useProxies: s.useProxies };
 }
 
@@ -104,9 +106,8 @@ export function cachedRuns(a: number, b: number): [number, number][] {
 
 // ---- the background fill --------------------------------------------------------------------------------------
 
-/** the dropdown's "A/B" choice, as a value of pcacheSecs: the whole A/B range, however long */
+/** the dropdown's "A/B" choice, as a value of cache.fillSecs: the whole A/B range, however long */
 export const CACHE_AB = 0;
-const DEFAULT_SECS = 10;
 const MAX_FRAMES = 5000;
 
 /**
@@ -121,8 +122,9 @@ export function cacheWindow(s: UIState, t: number): { frames: number[]; ranged: 
   let b = s.outPoint === null ? total - 1 : Math.min(total, Math.round(s.outPoint * fps)) - 1;
   const ranged = (s.inPoint !== null || s.outPoint !== null) && a < b;
   if (!ranged) { a = 0; b = total - 1; }
-  const whole = ranged && s.pcacheSecs === CACHE_AB;
-  const n = whole ? MAX_FRAMES : Math.round((s.pcacheSecs || DEFAULT_SECS) * fps);
+  const secs = getSetting('cache.fillSecs');
+  const whole = ranged && secs === CACHE_AB;
+  const n = whole ? MAX_FRAMES : Math.round((secs || SETTINGS['cache.fillSecs'].def) * fps);
   const now = Math.max(0, frameAt(t, fps));
   const f0 = ranged && (now < a || now > b) ? a : now;
   const len = ranged ? b - a + 1 : Math.max(0, total - f0);
@@ -130,37 +132,29 @@ export function cacheWindow(s: UIState, t: number): { frames: number[]; ranged: 
   return { frames: Array.from({ length: count }, (_, i) => (ranged ? a + ((f0 - a + i) % len) : f0 + i)), ranged };
 }
 
+// The fill, the cache sizes and the playback mode are settings (Settings → Playback & render → Preview & cache); the
+// eye menu writes them too. The player follows them in startPreviewCache.
+
 export function setCacheEnabled(on: boolean) {
-  store.set({ pcache: on });
-  try { localStorage.setItem('mv.pcache', on ? '1' : '0'); } catch { /* ignore */ }
-  if (on) player?.idle(200);
+  setSetting('cache.fill', on);
 }
 
 export function setCacheSecs(secs: number) {
-  store.set({ pcacheSecs: secs });
-  try { localStorage.setItem('mv.pcache.secs', String(secs)); } catch { /* ignore */ }
-  player?.idle(200);
+  setSetting('cache.fillSecs', secs);
 }
 
 const GB = 1024 ** 3;
 
 /** how much the frame cache keeps: memory (this tab), disk (each project's folder) */
 export function setCacheSize(o: { memGB?: number; diskGB?: number }) {
-  const s = store.state;
-  store.set({ pcacheMemGB: o.memGB ?? s.pcacheMemGB, pcacheDiskGB: o.diskGB ?? s.pcacheDiskGB });
-  try {
-    if (o.memGB) localStorage.setItem('mv.pcache.mem', String(o.memGB));
-    if (o.diskGB) localStorage.setItem('mv.pcache.disk', String(o.diskGB));
-  } catch { /* ignore */ }
+  if (o.memGB) setSetting('cache.memGB', o.memGB);
+  if (o.diskGB) setSetting('cache.diskGB', o.diskGB);
 }
 
 /** how playback keeps up: drop late frames, or wait while the next `secs` are made */
 export function setPlayMode(mode: 'drop' | 'buffer', secs?: number) {
-  store.set({ playMode: mode, bufferSecs: secs ?? store.state.bufferSecs });
-  try {
-    localStorage.setItem('mv.play.mode', mode);
-    if (secs) localStorage.setItem('mv.play.buffer', String(secs));
-  } catch { /* ignore */ }
+  setSetting('play.mode', mode);
+  if (secs) setSetting('play.bufferSecs', secs);
 }
 
 /** bytes of one preview frame: in memory, and about that as a JPEG on disk */
@@ -171,11 +165,25 @@ export function frameBytes(s: UIState) {
 }
 
 /** what the cache holds now (the view panel) */
-export const cacheStats = () => cache?.stats() ?? { memBytes: 0, memFrames: 0, diskFrames: 0, writing: 0 };
+export const cacheStats = () => cache?.stats() ?? { memBytes: 0, memFrames: 0, diskBytes: -1, diskFrames: 0, writing: 0 };
 
-/** forget every cached frame (memory and disk) */
+/** forget every cached frame (memory and disk; the disk's too when the preview has not started) */
+/** forget the frames in this tab's memory (the disk keeps its own) */
+export function clearMemoryCache() {
+  cache?.clearMemory();
+  bump();
+}
+
+/** forget the frames on disk (memory keeps its own) */
+export async function clearDiskCache() {
+  if (cache) await cache.clearDisk();
+  else await fetch('api/fcache/clear', { method: 'POST' }).catch(() => undefined);
+  bump();
+}
+
 export async function clearCache() {
-  await cache?.clear();
+  if (cache) await cache.clear();
+  else await fetch('api/fcache/clear', { method: 'POST' }).catch(() => undefined);
   bump();
 }
 
@@ -226,7 +234,7 @@ export function getPlayer(): Player {
     onProblem: (msg) => { if (msg !== (store.state.previewProblem ?? null)) store.set({ previewProblem: msg }); },
     onBuffer: (b) => store.set({ buffering: b }),
   });
-  player.fillFrames = () => (store.state.pcache && store.state.mode !== 'lyrics' ? cacheWindow(store.state, store.time).frames : []);
+  player.fillFrames = () => (getSetting('cache.fill') && store.state.mode !== 'lyrics' ? cacheWindow(store.state, store.time).frames : []);
   player.onFill = (st) => store.set({ pcacheStatus: st ? { phase: 'rendering', done: st.done, total: st.total, error: '' } : null });
   player.song.volume = heardVolume();
   (window as unknown as { __player: Player }).__player = player;
@@ -265,14 +273,24 @@ export function startPreviewCache() {
   let prev: UIState | null = null;
   let prevScene: Project | null = null;
   let mix = mixState().hash;
+  let fill = { on: getSetting('cache.fill'), secs: getSetting('cache.fillSecs') };
   const sync = () => {
     const s = store.state;
     if (cache) {
-      if (cache.budget !== s.pcacheMemGB * GB) cache.budget = s.pcacheMemGB * GB;
-      cache.diskBudget = s.pcacheDiskGB * GB;
+      const mem = getSetting('cache.memGB') * GB;
+      if (cache.budget !== mem) cache.budget = mem;
+      cache.diskBudget = getSetting('cache.diskGB') * GB;
+      cache.quality = getSetting('cache.jpegQuality') / 100;
     }
-    p.mode = s.playMode;
-    p.bufferSecs = s.bufferSecs;
+    p.mode = getSetting('play.mode');
+    p.bufferSecs = getSetting('play.bufferSecs');
+    // (Settings → Playback & render: Preview & cache, Audio)
+    p.engine.patience = getSetting('preview.patience') * 1000;
+    p.song.avOffset = getSetting('audio.avOffsetMs') / 1000;
+    p.song.setOutput(getSetting('audio.latency'), getSetting('audio.device'));
+    const f = { on: getSetting('cache.fill'), secs: getSetting('cache.fillSecs') };
+    const fillChanged = f.on !== fill.on || f.secs !== fill.secs;
+    fill = f;
     const m = mixState().hash;
     const scene = sceneProject(s.project);
     if (!prev || scene !== prevScene || s.media !== prev.media || s.comp !== prev.comp || s.useProxies !== prev.useProxies || s.previewScale !== prev.previewScale
@@ -283,7 +301,8 @@ export function startPreviewCache() {
     if (!prev || s.project.fps !== prev.project.fps || s.inPoint !== prev.inPoint || s.outPoint !== prev.outPoint || s.loop !== prev.loop || s.comp !== prev.comp || s.project.duration !== prev.project.duration) {
       p.setTiming(timingOf(s));
     }
-    if (prev && (s.pcacheSecs !== prev.pcacheSecs || s.inPoint !== prev.inPoint || s.outPoint !== prev.outPoint || scene !== prevScene)) p.idle();
+    if (fillChanged && f.on) p.idle(200);
+    else if (prev && (fillChanged || s.inPoint !== prev.inPoint || s.outPoint !== prev.outPoint || scene !== prevScene)) p.idle();
     mix = m;
     prev = s;
     prevScene = scene;
@@ -291,6 +310,7 @@ export function startPreviewCache() {
   sync();
   store.subscribe(sync);
   subscribeMix(sync);
+  onSettings(sync);
   // seeks from the timeline, the keyboard, anything (store.seek): the player follows; the playhead moves at once
   store.seekHandler = (t) => p.seekTo(Math.round(t * store.state.project.fps));
   p.seekTo(frameAt(store.time, store.state.project.fps));

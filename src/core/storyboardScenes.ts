@@ -11,7 +11,7 @@
 // (a picture) belongs to the scene its start is in: that is all that ties it to a scene, so a picture moved into another scene
 // goes to that scene's comp. All pure.
 import { isAnimated } from './params';
-import { isSceneClip, SB_TRACK, sceneAt, sceneClipsOf, sortTracks } from './storyboardTracks';
+import { isSceneClip, labelsOnTracks, SB_TRACK, sceneAt, sceneClipsOf, sortTracks } from './storyboardTracks';
 export { isSceneClip, sceneAt, sceneClipsOf };
 import type { Comp, Layer, ParamMap, Project, Track } from './types';
 
@@ -26,6 +26,11 @@ const uid = (p: string) => `${p}${Math.random().toString(36).slice(2, 8)}`;
 export const SEQ_TRACK = 'sb_seq';
 /** the track a new storyboard starts with for its pictures */
 export const FIRST_PIC_TRACK: Track = { id: 'sb_pic', name: 'Pictures' };
+
+/** a clip of the master that stands for a scene (the sync places these). Every other clip of the master, and its other tracks, is
+ *  the person's own (a sound under the whole storyboard, a picture over it) and is left as it is */
+const isSeqClip = (l: Layer, scenes: Set<string>): boolean =>
+  l.kind === 'comp' && (l.track === SEQ_TRACK ? l.locked === true || scenes.has(l.comp!) : !l.track && scenes.has(l.comp!));
 
 export const isSceneComp = (c: Pick<Comp, 'kind' | 'storyboard'> | null | undefined): boolean => c?.kind === 'storyboard' && typeof c.storyboard?.scene === 'string';
 export const isMasterComp = (c: Pick<Comp, 'kind' | 'storyboard'> | null | undefined): boolean => c?.kind === 'storyboard' && typeof c.storyboard?.scene !== 'string';
@@ -83,7 +88,7 @@ function ordered(master: Comp | undefined, scenes: Comp[]): Comp[] {
   const out: Comp[] = [];
   const seen = new Set<string>();
   for (const l of [...(master?.layers ?? [])].sort((a, b) => a.start - b.start)) {
-    if (l.kind !== 'comp' || !l.comp || !byId.has(l.comp) || seen.has(l.comp)) continue;
+    if (l.kind !== 'comp' || !l.comp || !byId.has(l.comp) || seen.has(l.comp) || (l.track && l.track !== SEQ_TRACK)) continue;
     seen.add(l.comp);
     out.push(byId.get(l.comp)!);
   }
@@ -103,7 +108,7 @@ function sceneClip(c: Comp, start: number, dur: number): Layer {
 }
 
 /** a storyboard written before scenes had comps of their own: the master holds the script's clips itself */
-export const isOldStoryboard = (master: Comp | undefined): boolean => !!master && master.layers.some((l) => !!l.script);
+export const isOldStoryboard = (master: Comp | undefined): boolean => !!master && master.layers.some((l) => !!l.script) && !master.layers.some((l) => l.track === SEQ_TRACK);
 
 let memo: { comps: Comp[] | undefined; out: Comp | undefined } | null = null;
 
@@ -156,7 +161,10 @@ export function homes(c: Comp): Map<string, Layer> {
   return out;
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** times are kept to 6 decimals here (r6): a stored one with more (a frame's 449/30) is the same time, not a change — else every
+ *  write would rewrite comps that did not change, and the writes that follow a change would answer each other for ever */
+const r6json = (_k: string, v: unknown) => (typeof v === 'number' ? Math.round(v * 1e6) / 1e6 : v);
+const same = (a: unknown, b: unknown) => JSON.stringify(a, r6json) === JSON.stringify(b, r6json);
 const tidy = <T extends object>(o: T): T => { for (const k of Object.keys(o) as (keyof T)[]) if (o[k] === undefined) delete o[k]; return o; };
 
 /**
@@ -188,7 +196,12 @@ export function split(combined: Comp, comps: Comp[]): Comp[] {
     return was && same(was, next) ? was : next;
   });
   const old = comps.find((c) => c.id === combined.id) ?? masterOf(comps);
-  const byScene = new Map((old && !isOldStoryboard(old) ? old.layers : []).filter((l) => l.kind === 'comp' && l.comp).map((l) => [l.comp!, l]));
+  const kept = old && !isOldStoryboard(old) ? old : undefined;
+  const sceneIds = new Set([...sceneComps.map((c) => c.id), ...comps.filter(isSceneComp).map((c) => c.id)]);
+  const byScene = new Map((kept?.layers ?? []).filter((l) => isSeqClip(l, sceneIds)).map((l) => [l.comp!, l]));
+  const own = (kept?.layers ?? []).filter((l) => !isSeqClip(l, sceneIds));
+  const seqTrack: Track = { id: SEQ_TRACK, name: 'Scenes' };
+  const masterTracks = !kept?.tracks.length ? [seqTrack] : kept.tracks.some((x) => x.id === SEQ_TRACK) ? kept.tracks : [seqTrack, ...kept.tracks];
   let t = 0;
   const seq: Layer[] = sceneComps.map((sc) => {
     const was = byScene.get(sc.id);
@@ -201,7 +214,7 @@ export function split(combined: Comp, comps: Comp[]): Comp[] {
   const master: Comp = tidy({
     ...(old && !isOldStoryboard(old) ? old : {}),
     id: combined.id, name: combined.name || 'Storyboard', kind: 'storyboard' as const, background: combined.background,
-    storyboard: settings, tracks: [{ id: SEQ_TRACK, name: 'Scenes' }], layers: seq, duration: Math.max(1, t),
+    storyboard: settings, tracks: masterTracks, layers: [...seq, ...own], duration: Math.max(1, t),
   });
   const masterOut = old && same(old, master) ? old : master;
   const out: Comp[] = [];
@@ -214,12 +227,20 @@ export function split(combined: Comp, comps: Comp[]): Comp[] {
   return out;
 }
 
-/** a project whose storyboard is still one comp (before scenes had comps of their own) cut into scenes: read once when the project is
- *  opened (editor/main.tsx), written in the new shape with the next save. Anything that fails leaves the project as it was. */
+/** a storyboard in an older shape brought up to date, once when the project is opened (editor/main.tsx; written with the next save):
+ *  one comp (before scenes had comps of their own) cut into scenes, and labels still on the Action track (before they lay on a picture
+ *  track) put on the Text track. Anything that fails leaves the project as it was. */
 export function sceneStoryboards<P extends Pick<Project, 'comps'>>(p: P): P {
   const m = masterOf(p.comps);
-  if (!m || !isOldStoryboard(m)) return p;
-  try { return { ...p, comps: split(m, p.comps ?? []) }; } catch (e) { console.error('storyboard: could not cut it into scenes', e); return p; }
+  if (!m) return p;
+  try {
+    let comps = p.comps ?? [];
+    if (isOldStoryboard(m)) comps = split(m, comps);
+    const c = combine(comps);
+    const moved = c ? labelsOnTracks(c) : c;
+    if (c && moved && moved !== c) comps = applyCombined(comps, moved);
+    return comps === p.comps ? p : { ...p, comps };
+  } catch (e) { console.error('storyboard: could not bring it up to date', e); return p; }
 }
 
 /** the comps after the storyboard became `combined`: the same array when nothing changed */
@@ -237,17 +258,19 @@ export function sceneSpan(c: Comp, sceneId: string): { start: number; end: numbe
 /** the master's clips as they should be: one per scene comp in its order, each as long as the comp is now (null: they already are) */
 function packedSeq(master: Comp, scenes: Comp[]): Layer[] | null {
   const list = ordered(master, scenes);
-  const byScene = new Map(master.layers.filter((l) => l.kind === 'comp' && l.comp).map((l) => [l.comp!, l]));
-  let t = 0, same = master.layers.length === list.length;
+  const sceneIds = new Set(scenes.map((c) => c.id));
+  const now = master.layers.filter((l) => isSeqClip(l, sceneIds));
+  const byScene = new Map(now.map((l) => [l.comp!, l]));
+  let t = 0, same = now.length === list.length;
   const seq = list.map((sc, i) => {
     const was = byScene.get(sc.id);
     const start = r6(t), end = r6(t + Math.max(0, sc.duration));
     t = end;
-    if (was && was.start === start && was.end === end && was.name === sc.name && master.layers[i] === was) return was;
+    if (was && was.start === start && was.end === end && was.name === sc.name && now[i] === was) return was;
     same = false;
     return { ...(was ?? newCompLayer(sc, 0)), name: sc.name, start, end, track: SEQ_TRACK, locked: true };
   });
-  return same ? null : seq;
+  return same ? null : [...seq, ...master.layers.filter((l) => !isSeqClip(l, sceneIds))];
 }
 
 /** an edit rule (editor/store.ts RULES): after any edit the master places the scene comps one after another, each as long as its comp
@@ -258,6 +281,7 @@ export function syncMaster(before: Project, after: Project): Project {
   if (!master || isOldStoryboard(master)) return after;
   const seq = packedSeq(master, after.comps.filter(isSceneComp));
   if (!seq) return after;
-  const duration = Math.max(1, seq.reduce((m, l) => Math.max(m, l.end), 0));
+  const sceneIds = new Set(after.comps.filter(isSceneComp).map((c) => c.id));
+  const duration = Math.max(1, seq.reduce((m, l) => (isSeqClip(l, sceneIds) || l.track === SEQ_TRACK ? Math.max(m, l.end) : m), 0));
   return { ...after, comps: after.comps.map((c) => (c === master ? { ...master, layers: seq, duration } : c)) };
 }

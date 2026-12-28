@@ -55,12 +55,13 @@ export async function syncSem(s: LyricSheet) {
 }
 
 /** run the AI meaning analysis for changed blocks (cached ones are free) */
-export async function runMeaning(provider: 'claude' | 'openai', force = false) {
+/** `llm`: the analysis' model (Settings → AI → Models → Per screen) */
+export async function runMeaning(llm: { provider: 'claude' | 'openai'; model?: string }, force = false) {
   if (meaningBusy.get()) return;
   meaningBusy.set(true);
   toast('analysing meaning…');
   try {
-    const r = await fetch('api/sheet/analyze', { method: 'POST', body: JSON.stringify({ sheet: sheet(), provider, force }) });
+    const r = await fetch('api/sheet/analyze', { method: 'POST', body: JSON.stringify({ sheet: sheet(), provider: llm.provider, model: llm.model, force }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error ?? r.statusText);
     sem.set({ ...sem.get(), ...j.sem });

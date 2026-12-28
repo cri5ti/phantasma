@@ -11,6 +11,7 @@ import { clock, issueKey } from '../core/analyzers/types';
 import { Tempo } from '../core/tempo';
 import { anchorOf, Popover, type Anchor } from './PickMenu';
 import { store, useStore } from './store';
+import { useSetting } from './settingsStore';
 import { exitComp, openComp } from './tracks';
 
 const OFF_KEY = 'mv.analyzers.off';
@@ -40,14 +41,16 @@ function useAnalysisRunner() {
   const media = useStore((s) => s.media);
   const audio = useStore((s) => s.audio);
   const off = useSyncExternalStore(subscribe, () => offSet);
+  // thresholds: Settings → Stages → Analyzers
+  const cps = useSetting('an.cps'), dip = useSetting('an.crossfadeDip'), loopLong = useSetting('an.loopLong'), loopTail = useSetting('an.loopTail');
   useEffect(() => {
     const h = setTimeout(() => {
       const tempo = new Tempo(project.tempo ?? [], audio?.meta.beats ?? [], project.duration);
-      results = runAnalyzers({ project, media, audio, tempo }, (id) => !off.has(id));
+      results = runAnalyzers({ project, media, audio, tempo, opts: { cps, crossfadeDip: dip / 100, loopLong, loopTail } }, (id) => !off.has(id));
       publish();
     }, SETTLE);
     return () => clearTimeout(h);
-  }, [project, media, audio, off]);
+  }, [project, media, audio, off, cps, dip, loopLong, loopTail]);
 }
 
 interface Shown { analyzer: Analyzer; issues: Issue[]; error?: string }

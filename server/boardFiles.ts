@@ -1,10 +1,10 @@
 // The Plan's boards as folders: <project>/boards/<name>/board.json, with the board's pictures, clips and sounds beside it, and a page (a
 // board a card opens) in a folder inside the board that holds it — boards/ideas/board.json, boards/ideas/shot-list/board.json — so the
-// folders are the Plan's tree. A board file is { id, name, board: cards, nested?, global?, layout? }: the board as it is in the Project,
+// folders are the Plan's tree. A board file is { id, name, board: cards, nested?, global?, local?, layout?, mediaDir? }: the board as it is in the Project,
 // its id inside, so a rename or a move of its folder never loses whose it is.
-// The Project in the editor is unchanged: this module cuts the boards out of mv.project.json when it is written (`save`) and puts them
-// back when it is read (`join`). mv.project.json keeps `plan.boards: [{id}]` (the order), `plan.main: {}` and the rest of the plan
-// (order, flow, the timeline's sections). A board file it does not list is a board all the same (added by hand, restored from .trash/);
+// The Project in the editor is unchanged: this module cuts the boards out of phantasma.json when it is written (`save`) and puts them
+// back when it is read (`join`). phantasma.json keeps `plan.boards: [{id}]` (the order), `plan.main: {}` and the rest of the plan
+// (order, flow, the timeline's sections). A board file it does not list is a board all the same (added by hand, restored from _backup/boards/deleted/);
 // a project that still holds its boards inline is read as it is and cut into folders by the next write.
 //
 // Pictures: an upload or a result lands in ideas/ (the inbox: the editor puts its path on a card). The next write FILES every picture a
@@ -12,14 +12,17 @@
 // A picture that something outside the boards names (a clip, the lyrics…) stays where it is. A renamed board (or a page whose card was
 // renamed or moved) has its folder renamed, pictures with it. Every path that moved is rewritten in the cards, and remembered
 // (_phantasma/board-moves.json) so an old path still finds its file (`moved`): an editor page that has not heard yet, a saved plan
-// version, the AI chat. Nothing is deleted for good: a board that is gone moves to boards/.trash/ (its pictures stay in its folder), a file
-// about to be overwritten is copied to _phantasma/backups/boards/ first (at most one per file per minute, 300 kept).
+// version, the AI chat. Nothing is deleted for good: a board that is gone moves to _backup/boards/deleted/ (its pictures stay in its folder), a
+// file about to be overwritten is copied to _backup/boards/ first (at most one per file per minute, 300 kept). How many backups, and how
+// long deleted boards are kept: Settings → Project → Storage → Keep (server/retention.ts).
 // Layout of what a board is: design/plan.md
 import fs from 'node:fs';
 import path from 'node:path';
 import { assetPathsIn, rewriteAssetsIn } from '../src/core/assets';
 import { boardsOf, MAIN } from '../src/core/plan';
 import { slugOf } from '../src/core/script';
+import { BACKUP_DIR, WORK_DIR } from './layout';
+import { always, dropDeleted, keepBoardBackups } from './retention';
 
 export const BOARDS_DIR = 'boards';
 export const SHARED = `${BOARDS_DIR}/_shared`;
@@ -64,8 +67,8 @@ export function split(project: Json): { rest: Json; boards: Map<string, Json> } 
   if (!pl || typeof pl !== 'object') return { rest: project, boards };
   const plan: Json = { ...pl };
   if (isBoard({ id: MAIN, board: pl.main?.board })) {
-    const { mainName, mainGlobal, mainLayout, ...keep } = plan;
-    boards.set(MAIN, { id: MAIN, name: typeof mainName === 'string' && mainName ? mainName : 'Ideas', ...(mainGlobal ? { global: true } : {}), ...(mainLayout ? { layout: mainLayout } : {}), board: pl.main.board });
+    const { mainName, mainGlobal, mainLocal, mainLayout, mainMediaDir, ...keep } = plan;
+    boards.set(MAIN, { id: MAIN, name: typeof mainName === 'string' && mainName ? mainName : 'Ideas', ...(mainGlobal ? { global: true } : {}), ...(mainLocal ? { local: true } : {}), ...(mainLayout ? { layout: mainLayout } : {}), ...(mainMediaDir ? { mediaDir: mainMediaDir } : {}), board: pl.main.board });
     Object.keys(plan).forEach((k) => delete plan[k]);
     Object.assign(plan, keep, { main: {} });
   }
@@ -85,14 +88,16 @@ export function join(rest: Json, files: Map<string, Json>): Json {
     plan.main = { board: main.board };
     if (main.name && main.name !== 'Ideas') plan.mainName = main.name;
     if (main.global) plan.mainGlobal = true;
+    if (main.local) plan.mainLocal = true;
     if (main.layout) plan.mainLayout = main.layout;
+    if (main.mediaDir) plan.mainMediaDir = main.mediaDir;
   } else if (pl.main && !Array.isArray(pl.main.board)) plan.main = { board: [] }; // listed, but its file is gone
   const listed: Json[] = Array.isArray(pl.boards) ? pl.boards : [];
   const boards: Json[] = [];
   for (const b of listed) {
     if (isBoard(b)) { boards.push(b); continue; } // inline: not cut out yet
     const f = b && typeof b.id === 'string' ? files.get(b.id) : undefined;
-    if (f) { used.add(b.id); boards.push(f); } // else: the file is gone, and so is the board (it is in .trash/ if the app moved it)
+    if (f) { used.add(b.id); boards.push(f); } // else: the file is gone, and so is the board (it is in _backup/boards/deleted/ if the app moved it)
   }
   for (const [id, f] of files) if (!used.has(id) && id !== MAIN && !listed.some((b) => b?.id === id)) boards.push(f); // a file nobody lists
   plan.boards = boards;
@@ -106,9 +111,9 @@ const baseOf = (rel: string) => rel.slice(rel.lastIndexOf('/') + 1);
 
 export function boardFiles(project: string) {
   const dir = path.join(project, BOARDS_DIR);
-  const trash = path.join(dir, '.trash');
-  const backups = path.join(project, '_phantasma', 'backups', 'boards');
-  const movesFile = path.join(project, '_phantasma', 'board-moves.json');
+  const backups = path.join(project, BACKUP_DIR, 'boards');
+  const trash = path.join(backups, 'deleted');
+  const movesFile = path.join(project, WORK_DIR, 'board-moves.json');
   const abs = (rel: string) => path.join(project, rel);
 
   // ---- where things went -------------------------------------------------------------------------------------------
@@ -164,13 +169,13 @@ export function boardFiles(project: string) {
     fs.mkdirSync(backups, { recursive: true });
     const b = path.join(backups, `${tidy(rel)}-${stamp()}.json`);
     if (!fs.existsSync(b)) fs.writeFileSync(b, old);
-    const all = fs.readdirSync(backups).map((x) => ({ x, t: fs.statSync(path.join(backups, x)).mtimeMs })).sort((a, b2) => a.t - b2.t);
-    for (const o of all.slice(0, Math.max(0, all.length - 300))) fs.unlinkSync(path.join(backups, o.x));
+    keepBoardBackups(project); // the newest kept (files only: deleted/ is a folder in there)
   }
   function toTrash(rel: string) {
     if (!fs.existsSync(abs(rel))) return;
     fs.mkdirSync(trash, { recursive: true });
     fs.renameSync(abs(rel), path.join(trash, `${tidy(rel)}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`));
+    always(project, 'deleted', dropDeleted);
   }
   /** folders with nothing left in them go (a .DS_Store does not count) */
   function prune(rel = BOARDS_DIR) {
@@ -229,7 +234,7 @@ export function boardFiles(project: string) {
           if (from !== into) dirMoves.push([`${from}/`, `${into}/`]);
         }
       }
-      for (const m of mv) if (baseOf(m.to) === FILE && fs.existsSync(abs(m.to)) && !mv.some((x) => x.from === m.to)) toTrash(m.to); // a board file nobody listed is in the way: kept in .trash/
+      for (const m of mv) if (baseOf(m.to) === FILE && fs.existsSync(abs(m.to)) && !mv.some((x) => x.from === m.to)) toTrash(m.to); // a board file nobody listed is in the way: kept in _backup/boards/deleted/
       relocate(mv);
 
       // the paths the boards (and the rest of the project) name: the ones that moved are followed
@@ -282,7 +287,7 @@ export function boardFiles(project: string) {
 /** where a project path is now when it moved (a picture filed in its board's folder…); the path itself when nothing says so */
 export const movedPath = (project: string, rel: string) => boardFiles(project).moved(rel.replace(/^\/+/, '')) ?? rel;
 
-/** the project file as the editor will see it: boards joined (for what reads mv.project.json outside the editor's own load) */
+/** the project file as the editor will see it: boards joined (for what reads phantasma.json outside the editor's own load) */
 export function readProjectFile(project: string, file: string): Json | null {
   let raw: Json;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }

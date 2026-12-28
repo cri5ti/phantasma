@@ -55,7 +55,7 @@ export function editPtsOf(layerId: string, maskId: string, shapeIds: string[], f
 }
 
 /** every stored path of a shape: its own points and each key */
-function mapPaths(m: Mask, s: MaskShape, fn: (pts: MaskPoint[]) => MaskPoint[]) {
+export function mapPaths(m: Mask, s: MaskShape, fn: (pts: MaskPoint[]) => MaskPoint[]) {
   s.pts = fn(cleanPts(s.pts));
   const raw = m.params[pathKey(s.id)];
   if (isAnimated(raw) && raw.$k?.length) raw.$k = raw.$k.map((k) => { const pts = decodePts(k.v); return pts ? { ...k, v: encodePts(fn(pts)) } : k; });

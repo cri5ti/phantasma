@@ -12,13 +12,13 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   marks, chat context) uses it. Projects made before the old storyboard was removed are carried over on open
   (`core/legacy.ts`): its board becomes `plan.main`, the director brief and look become two note cards, stock cards
   become notes, its lyrics text becomes the lyric sheet if the project had none; the AI shot list is dropped. The first
-  save keeps the old file whole as `_phantasma/mv.project.before-storyboard-removal.json`.
+  save keeps the old file whole as `_backup/project/mv.project.before-storyboard-removal.json`.
 - `Project.plan.boards[]` — every other board `{ id, name, board: BoardItem[] }` (the array is called `board` so one
   editor, `editBoard(id, fn)`, serves both kinds). `plan.mainName` renames the default board, `plan.order` sets the order.
 - **On disk** every board, page and sub-page is a folder: `boards/<name>/board.json` with the board's pictures, clips and sounds beside
   it, a page in a folder inside the board that holds it (`boards/ideas/shot-list/board.json`, `boards/ideas/shot-list/closeup.png`), and
-  `boards/_shared/` for what several boards show. `board.json` is `{ id, name, board, nested?, global?, layout? }` (`server/boardFiles.ts`). The
-  editor's `Project` is unchanged: the server cuts the boards out of `mv.project.json` when it is written (that keeps `plan.boards:
+  `boards/_shared/` for what several boards show. `board.json` is `{ id, name, board, nested?, global?, local?, layout? }` (`server/boardFiles.ts`). The
+  editor's `Project` is unchanged: the server cuts the boards out of `phantasma.json` when it is written (that keeps `plan.boards:
   [{ id }]` for the order, `plan.main: {}`, `order`, `flow`, the timeline) and puts them back when it is read.
   - **Pictures** land in `ideas/` first (the inbox: uploads, generation results, chat attachments — the path goes on a card). The next write
     **files** every picture a board shows: into that board's folder when one board shows it, into `boards/_shared/` when cards on several
@@ -28,10 +28,10 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
     moved is rewritten in the cards (and the editor, and its undo steps, follow: the save's answer lists `remap`). The moves are remembered in
     `_phantasma/board-moves.json`, so an old path still finds its file (`/<old path>` is served from where the file is now; the generator
     and footage endpoints resolve it too): a plan version saved before, the AI chat thread.
-  - A board that is gone moves its `board.json` to `boards/.trash/` (its pictures stay in its folder); a file about to change is copied to
-    `_phantasma/backups/boards/` (one per file per minute, 300 kept). A `board.json` nobody lists is a board all the same (added by hand,
-    restored from `.trash/`). A project that still holds its boards inline, or the flat `boards/<name>.json` of an earlier version, is cut
-    into folders when it is first opened (the old file is kept as `_phantasma/mv.project.before-board-files.json`).
+  - A board that is gone moves its `board.json` to `_backup/boards/deleted/` (its pictures stay in its folder); a file about to change is
+    copied to `_backup/boards/` (one per file per minute, 300 kept). A `board.json` nobody lists is a board all the same (added by hand,
+    restored from `_backup/boards/deleted/`). A project that still holds its boards inline, or the flat `boards/<name>.json` of an earlier version, is cut
+    into folders when it is first opened (the old file is kept as `_backup/project/mv.project.before-board-files.json`).
 - **Nested pages**: a card with `page: <board id>` opens that board (its `PlanBoard.nested` is true). The card stays where
   it is on its board, with a counter of the cards on the page; opened, it is the page's heading and the page's own cards
   go below it. Which board a page sits on comes from the card that owns it (`pageOwners`, `pageChain`), so the sidebar
@@ -49,8 +49,11 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   the card's own frame (its cards, then those of frames inside it), each frame around that one, the whole page, then the
   same on the page above, starting at the frames around the card that opens the page, and so on up; last, the boards and
   pages elsewhere that have **global references** on (`PlanBoard.global`, `plan.mainGlobal`; off by default; set in the
-  side panel, the board's right-click menu or the inspector; not inherited by the pages under them). A name that is only
-  elsewhere is not seen: it is red like any unknown name, and says where it is. The first step with a match decides;
+  side panel, the board's right-click menu or the inspector; not inherited by the pages under them). The names of a **local only** board (`PlanBoard.local`, `plan.mainLocal`; never with
+  global: `setReach`) are seen on that board alone, not from its pages, nor through a reference card elsewhere. A name that is only
+  elsewhere is not seen: it is red like any unknown name, and says where it is. A **reference card** counts as its card
+  put where the reference is (`Handle.via`): the name is found from there, its words and files are the card's, a click
+  goes to the card, and a card plus references to it in one step is one card, not a clash. The first step with a match decides;
   **two or more cards in that step are ambiguous**: highlighted (hover: where they are), left as written in prompts and reported with the
   references that point nowhere. A prompt box reads from the frame of the selection (`promptPlace`). A used card's names
   read from its own scope unless it was pulled into generation from a frame, timeline block, or page inside that scope.
@@ -62,6 +65,12 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   `@words` that stand for nothing follow, once each, in red (`unresolvedRefs`). Clicking one (`RenameRef.tsx`) offers the
   names that can be seen from the card, or a typed new one (**Rename**), to write in place of every occurrence on that
   card (other cards are not touched). One undo step; code and pictures are left alone.
+- **Bad references** (`core/boardCheck.ts`, `checkBoards`): per board, the cards whose references stand for nothing — exactly what
+  the cards show in red: unseen or ambiguous `@names`, `[[titles]]` not on the board, a reference or block whose target is gone;
+  and names or titles of a rejected card (keys `rejected:…`), unless the card is a result or rejected itself.
+  Shown as a row badge in the side panel (`Side.tsx`) and a list on the toolbar (`BadRefs.tsx`), and to agents by
+  `plan_validate_board` and a line of `plan_get_board`. A dismissal is kept on the card (`BoardItem.refsOk`: the keys of what was
+  bad then), so a new bad reference warns again. Worked out once per `Names` (`plan/check.ts`), so moving cards costs nothing.
 - **Spring-loaded drag** (`carry.ts`): cards held for a second over a page card, or over a board in the side panel,
   open it with the cards still in hand; drop them on the canvas or a board, Esc / elsewhere leaves them where they were.
   `moveCards` keeps ids, slots and pages, and references follow.
@@ -90,6 +99,10 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   as the content needs, or more, snaps back to automatic; *Auto height* in the right-click menu toggles it. A corner
   dragged sideways leaves the height alone. Picture cards keep their shape: dragging top or bottom scales the width.
   Resizing one of several selected cards scales the others and the spacing between them.
+- **Status** (`BoardItem.status`: `todo` / `done`, unset: none; `Status.tsx`, `statusOf` / `nextStatus` in core/plan.ts): a mark on
+  a card, frame or group, separate from the verdict. Ctrl/⌘+T cycles the selected items themselves (`markable`), not what a
+  frame holds; a reference shown as its card marks the source. A done one fades (`.st-done`), once: not again inside a done frame.
+  Agents read it and set it (`plan_update_cards`: `status`).
 - **Text size** (`textSize`, px): + / −, or the slider in the right-click menu. On a picture-only card + / − scales
   the card. A reference has its own height and text size.
 - **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `media` / `group` are carriers, not kinds). Anything can be linked; a card's prompt is its text + camera + the cards it links to.
@@ -154,7 +167,7 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   links among them kept. Dropping image files does the same. Cards travel between boards by copy/paste, by dragging a
   card onto a board in the side panel (Alt = copy), or *Send to board* in the right-click menu.
 - Side panel (`Side.tsx`): the tree of boards with their frames and pages (`planTree`; an icon tells them apart, a
-  globe marks global references),
+  globe marks global references, a lock local only ones),
   rows with something under them expand / collapse (remembered in the browser; opening a board unfolds the way to it).
   Click a board or page to open it, a frame to show it. **Drag a row to reorder** it among the rows with the same
   parent (top-level boards: `plan.order`; frames and pages: the order of their cards on the board). Double-click renames

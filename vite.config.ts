@@ -37,8 +37,9 @@ export default defineConfig({
   // no html fallback: the pages (manager, project editors) are served by server/app.ts
   appType: 'custom',
   plugins: [react(), phantasma()],
-  // every network adapter (LAN, Tailscale…): there is no login, so only on networks you trust
-  server: { host: true, port: Number(process.env.MV_PORT ?? 5170), strictPort: false },
+  // every network adapter (LAN, Tailscale…) unless Settings → Server says this computer only (scripts/start.mjs sets
+  // MV_LAN): there is no login, so only on networks you trust
+  server: { host: process.env.MV_LAN === '0' ? 'localhost' : true, port: Number(process.env.MV_PORT ?? 5170), strictPort: false },
   // the Script stage's editor is loaded when the stage opens: pre-bundled here so that first open does not reload the page
   optimizeDeps: { include: ['react', 'react-dom', 'immer', 'mediabunny', '@codemirror/state', '@codemirror/view', '@codemirror/commands', '@codemirror/language', '@codemirror/autocomplete', '@codemirror/search'] },
 });

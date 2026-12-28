@@ -4,17 +4,16 @@
 import { clipLoops, sourceLen } from '../timeline';
 import { clock, frames, places, showing, type Analyzer, type Issue } from './types';
 
-/** a repeat of a loop this long (s) or longer is "a few extra frames" while it is under MAX_TAIL … */
-const LONG_LOOP = 5;
-const MAX_TAIL = 2;
-/** … and a shorter loop's tail is "a few frames" while it is under this share of the loop */
+/** a repeat of a loop `opts.loopLong` s or longer is "a few extra frames" while it is under `opts.loopTail` s, and a
+ *  shorter loop's tail while it is under this share of the loop */
 const SHORT_SHARE = 0.05;
 
 export const loopTail: Analyzer = {
   id: 'loop-tail',
   name: 'Loop restarts at the end',
-  hint: 'looping clips that end a few frames into a repeat: under 2 s past a whole number of plays (loops of 5 s or more), or under 5% of the loop',
-  run({ project: p, media }) {
+  hint: 'looping clips that end a few frames into a repeat: a little past a whole number of plays (for long loops, how little is set in Settings → Stages → Analyzers), or under 5% of a short loop',
+  run({ project: p, media, opts }) {
+    const LONG_LOOP = opts.loopLong, MAX_TAIL = opts.loopTail;
     const out: Issue[] = [];
     const half = 0.5 / p.fps;
     for (const { id, c } of places(p)) {

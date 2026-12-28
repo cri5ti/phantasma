@@ -13,6 +13,7 @@ import { loadStarted } from '../core/loading';
 import { lookOf, Scene3D, THICKNESS, type Look } from '../render/scene3d';
 import { readBlend } from '../render/sceneFiles';
 import { bumpLoaded } from './assets';
+import { getSetting } from '../editor/settingsStore';
 import type { FrameCtx, GenDef } from './types';
 
 interface Slot {
@@ -48,7 +49,7 @@ export function sceneSlot(file: string): Slot {
       const { scene, base } = await readBlend(file);
       const cv = document.createElement('canvas');
       cv.width = 16; cv.height = 16;
-      const gpu = new Scene3D(cv);
+      const gpu = new Scene3D(cv, { shadowMap: getSetting('3d.shadowMap'), ao: getSetting('3d.ao') }); // Settings → Stages → 3D
       await gpu.load(scene, base);
       slot.scene = scene; slot.gpu = gpu; slot.ready = true;
     } catch (e: any) {
@@ -130,7 +131,7 @@ export const scene3dGen: GenDef = {
     const slot = sceneSlot(file);
     if (!slot.ready) { note(ctx, f, slot.error ?? 'reading the 3D scene…', !!slot.error); return; }
     const a = Number(p.in), b = Math.max(a + 1, Number(p.out));
-    const fr = Math.min(b - 1, Math.floor(a + Math.max(0, f.layerT) * Number(p.fps || 24) + 1e-6));
+    const fr = Math.min(b - 1, Math.floor(a + Math.max(0, f.layerT) * (Number(p.fps) || f.fps) + 1e-6));
     const ar = aspectOf(slot.scene!.meta.scene);
     let dw = f.W, dh = f.W / ar;
     if ((dh > f.H) === (p.fit !== 'cover')) { dh = f.H; dw = f.H * ar; }
@@ -151,12 +152,13 @@ export function sceneThumb(l: Layer): string | undefined {
   const slot = sceneSlot(file);
   if (!slot.ready) return undefined;
   const a = Number(l.params.in), cam = String(l.params.camera ?? ''), look = lookOf(l.params);
-  const key = `${file}|${a}|${cam}|${JSON.stringify(look)}|${slot.scene!.meta.objects.length}`;
+  const px = getSetting('3d.thumbSize'), q = getSetting('3d.thumbQuality'); // Settings → Stages → 3D
+  const key = `${file}|${a}|${cam}|${JSON.stringify(look)}|${slot.scene!.meta.objects.length}|${px}|${q}`;
   let t = thumbs.get(key);
   if (t) return t;
   try {
-    const cv = render(slot, a, cam, 256, look);
-    if (cv) { t = cv.toDataURL('image/jpeg', 0.7); thumbs.set(key, t); if (thumbs.size > 200) thumbs.delete(thumbs.keys().next().value!); }
+    const cv = render(slot, a, cam, px, look);
+    if (cv) { t = cv.toDataURL('image/jpeg', q / 100); thumbs.set(key, t); if (thumbs.size > 200) thumbs.delete(thumbs.keys().next().value!); }
   } catch { /* no picture */ }
   return t;
 }

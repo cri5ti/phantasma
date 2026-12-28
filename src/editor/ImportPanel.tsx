@@ -1,12 +1,14 @@
 // The + button at the start of the top bar: what can be imported, a place to drop or pick files, and the queue of what was
 // taken in with its progress and result (importer.ts does the work). Files dropped anywhere in the editor land here too;
 // audio and zips ask what they are first.
+import { useSetting } from './settingsStore';
 import * as L from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import {
-  AUDIO_EXT, PICKER_ACCEPT, VIDEO_EXT, choose, chooseAll, clearFinished, importFiles, importsActive, importsAsking, removeItem, retry,
+  AUDIO_EXT, PICKER_ACCEPT, VIDEO_EXT, choose, chooseAll, chooseOne, clearFinished, importDrop, importFiles, importsActive, importsAsking, removeItem, retry,
   setImportOpen, useImports, type ImportItem,
 } from './importer';
+import { openSongDaw } from './daw/stemMix';
 import { store, useStore } from './store';
 
 const bytes = (n: number) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`);
@@ -17,16 +19,18 @@ const SUPPORTED: { icon: React.ReactNode; title: string; formats: string; text: 
   { icon: <L.Image />, title: 'Pictures', formats: 'png jpg webp gif · bmp tiff avif svg', text: 'Footage in the Media (the others are converted to PNG). Dropped on the timeline, they also become clips there.' },
   { icon: <L.Film />, title: 'Videos', formats: VIDEO_EXT.join(' '), text: 'Footage in the Media, with a proxy and thumbnails built for smooth editing.' },
   { icon: <L.Music />, title: 'Song or stem', formats: AUDIO_EXT.join(' '), text: 'You are asked: the main song is analysed (loudness, bands, beats, sections) and sets the project’s length and tempo. A stem becomes a track in the DAW; a sound becomes an audio clip on the timeline (dropped on the timeline, every sound file does).' },
-  { icon: <L.FileArchive />, title: 'Zip of stems', formats: 'zip', text: 'Unpacked: audio into stems/ as DAW tracks, pictures and videos into the Media. You are asked whether their mix is the main song.' },
+  { icon: <L.FileArchive />, title: 'Zip of stems', formats: 'zip', text: 'Unpacked: audio into stems/ as DAW tracks, pictures and videos into the Media. You are asked whether their mix is the main song, or the stems become one audio clip on the timeline that opens in the DAW.' },
+  { icon: <L.FolderOpen />, title: 'Folder of stems', formats: AUDIO_EXT.join(' '), text: 'A dropped folder with several sound files becomes one stem audio, in a sub-folder of the Media folder you have open: one item there, one clip on the timeline (placed when dropped on it), stems edited in the DAW.' },
 ];
 
 const icon = (i: ImportItem) => {
   const e = ext(i.name);
-  return i.kind === 'audio' ? <L.Music /> : i.kind === 'zip' ? <L.FileArchive /> : i.kind === 'footage' ? (VIDEO_EXT.includes(e) ? <L.Film /> : <L.Image />) : <L.FileQuestion />;
+  return i.kind === 'audio' ? <L.Music /> : i.kind === 'zip' ? <L.FileArchive /> : i.kind === 'folder' ? <L.FolderOpen /> : i.kind === 'footage' ? (VIDEO_EXT.includes(e) ? <L.Film /> : <L.Image />) : <L.FileQuestion />;
 };
 
 const Row: React.FC<{ it: ImportItem }> = ({ it }) => {
   const song = useStore((s) => s.project.audio);
+  const mv = useSetting('audio.mainSong');
   const goto = it.goto && it.phase === 'done' ? it.goto : null;
   const busy = it.phase !== 'ask' && it.phase !== 'done' && it.phase !== 'error';
   return (
@@ -40,20 +44,21 @@ const Row: React.FC<{ it: ImportItem }> = ({ it }) => {
         </div>
         {it.phase === 'ask' && it.kind === 'audio' ? (
           <div className="imp-ask">
-            <span>Is this the main song?</span>
+            <span>{mv ? 'Is this the main song?' : 'What is it?'}</span>
             <div className="imp-btns">
-              <button className={!song ? 'accent' : ''} onClick={() => choose(it.id, 'song')} title={song ? `becomes the project’s song (now ${song}); that file stays in the folder` : 'the song of this project: analysed for beats, sections and loudness'}><L.Disc3 /> Main song{song ? ' (replace)' : ''}</button>
-              <button className={song ? 'accent' : ''} onClick={() => choose(it.id, 'stem')} title="one instrument or part: a track in the DAW, saved in stems/"><L.AudioLines /> A stem</button>
+              {mv ? <button className={!song ? 'accent' : ''} onClick={() => choose(it.id, 'song')} title={song ? `becomes the project’s song (now ${song}); that file stays in the folder` : 'the song of this project: analysed for beats, sections and loudness'}><L.Disc3 /> Main song{song ? ' (replace)' : ''}</button> : null}
+              <button className={song || !mv ? 'accent' : ''} onClick={() => choose(it.id, 'stem')} title="one instrument or part: a track in the DAW, saved in stems/"><L.AudioLines /> A stem</button>
               <button onClick={() => choose(it.id, 'sound')} title="a sound effect, voice, ambience…: an audio clip on the timeline at the playhead, saved in audio/"><L.Volume2 /> A sound</button>
             </div>
           </div>
         ) : null}
         {it.phase === 'ask' && it.kind === 'zip' ? (
           <div className="imp-ask">
-            <span>Their mix is the main song?</span>
+            <span>{mv ? 'Their mix is the main song?' : 'Import the stems as'}</span>
             <div className="imp-btns">
-              <button className={!song ? 'accent' : ''} onClick={() => choose(it.id, 'stems+song')} title={`the stems go into the DAW and their mix is bounced and analysed as the video’s song${song ? ` (instead of ${song})` : ''}`}><L.Disc3 /> Yes, mix → song</button>
-              <button className={song ? 'accent' : ''} onClick={() => choose(it.id, 'stems')} title="the stems only go into the DAW"><L.AudioLines /> No, just stems</button>
+              {mv ? <button className={!song && !it.placed ? 'accent' : ''} onClick={() => choose(it.id, 'stems+song')} title={`the stems go into the DAW and their mix is bounced and analysed as the video’s song${song ? ` (instead of ${song})` : ''}`}><L.Disc3 /> Yes, mix → song</button> : null}
+              <button className={song && !it.placed ? 'accent' : ''} onClick={() => choose(it.id, 'stems')} title="the stems only go into the DAW"><L.AudioLines /> {mv ? 'No, just stems' : 'DAW stems'}</button>
+              <button className={it.placed ? 'accent' : ''} onClick={() => choose(it.id, 'one')} title={`the stems stay together as one sound: a folder in the Media and one audio clip on the timeline${it.placed ? ' where you dropped it' : ' at the playhead'}. Double-click the clip to edit the stems in the DAW`}><L.Layers /> One audio clip</button>
             </div>
           </div>
         ) : null}
@@ -66,7 +71,7 @@ const Row: React.FC<{ it: ImportItem }> = ({ it }) => {
         {it.phase === 'done' ? (
           <div className="imp-st">
             <span className="ok">{it.result}</span>
-            {goto ? <button className="link" onClick={() => { store.set({ mode: goto }); setImportOpen(false); }}>open {goto === 'daw' ? 'DAW' : goto === 'media' ? 'Media' : 'Edit'} →</button> : null}
+            {goto ? <button className="link" onClick={() => { if (goto === 'daw') openSongDaw(); else store.set({ mode: goto }); setImportOpen(false); }}>open {goto === 'daw' ? 'DAW' : goto === 'media' ? 'Media' : 'Edit'} →</button> : null}
           </div>
         ) : null}
         {it.phase === 'error' ? (
@@ -100,10 +105,10 @@ const Panel: React.FC<{ opener: Element | null; pick: () => void }> = ({ opener,
         className={`imp-drop ${dragOver ? 'over' : ''}`}
         onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; setDragOver(true); } }}
         onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setDragOver(false); importFiles([...e.dataTransfer.files]); }}>
+        onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setDragOver(false); importDrop(e.dataTransfer); }}>
         <L.Upload />
         <div>
-          <b>Drop files anywhere in the editor</b>
+          <b>Drop files or folders anywhere in the editor</b>
           <div className="dim">or <button className="link" onClick={pick}>choose files…</button> — the type is detected</div>
         </div>
       </div>
@@ -113,6 +118,7 @@ const Panel: React.FC<{ opener: Element | null; pick: () => void }> = ({ opener,
             <div className="imp-all">
               <span>{asking} audio files:</span>
               <button onClick={() => chooseAll('stem')} title="every one a track in the DAW"><L.AudioLines /> all stems</button>
+              <button onClick={() => chooseOne()} title="they stay together as one sound: a folder in the Media and one audio clip on the timeline at the playhead. Double-click the clip to edit them in the DAW"><L.Layers /> one audio clip</button>
             </div>
           ) : null}
           {items.map((it) => <Row key={it.id} it={it} />)}

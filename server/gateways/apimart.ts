@@ -14,6 +14,8 @@ import path from 'node:path';
 import type { Cost, GatewayId, GenSpec, GenWhat, JobOutput, ModelInfo, ParamSpec, RefSlot } from '../../src/core/gen';
 import type { PriceInfo } from '../../src/core/genPrice';
 import { checkParams, dataUrl, kb, MIME, placeRefs, refFile, sleep, typedParams, type Built, type Gateway, type ModelList, type RunCtx, type RunResult, type TextRequest } from './types';
+import { setting, tool } from '../settings';
+import { manualErrors, withManual } from './apimartManual';
 
 export interface ApimartOpts {
   id: GatewayId;
@@ -50,14 +52,14 @@ const UPLOAD_OK = new Set(['.png', '.jpg', '.jpeg']);
 /** A picture the upload does not take, as JPEG (PNG if it has transparency): decoded and written again by ffmpeg.
  *  JPEG at high quality keeps a 2560×1440 picture near 1 MB, well inside the models' total size limits. */
 async function convertedPicture(file: string, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: string; ext: string }> {
-  const fmt = (await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', file], signal)).trim();
+  const fmt = (await run(tool('ffprobe'), ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', file], signal)).trim();
   // pixel formats with an alpha channel (a palette may have one too)
   const alpha = /yuva|rgba|bgra|argb|abgr|gbrap|^ya\d|^pal8/.test(fmt);
   const ext = alpha ? 'png' : 'jpg';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-ref-'));
   const out = path.join(dir, `ref.${ext}`);
   try {
-    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-frames:v', '1', ...(alpha ? [] : ['-q:v', '2', '-pix_fmt', 'yuvj420p']), out], signal);
+    await run(tool('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-frames:v', '1', ...(alpha ? [] : ['-q:v', '2', '-pix_fmt', 'yuvj420p']), out], signal);
     return { bytes: fs.readFileSync(out), mime: alpha ? 'image/png' : 'image/jpeg', ext };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -171,13 +173,13 @@ export function modelFrom(item: any, what: GenWhat): ModelInfo {
   const rank = (k: string) => { const i = MAIN_PARAMS.indexOf(k); return i < 0 ? MAIN_PARAMS.length : i; };
   params.sort((a, b) => rank(a.key) - rank(b.key));
   const bare = !schema;
-  return {
+  return withManual({
     ...base,
     endpoint: item.parameters?.endpoint,
     params: [...params, EXTRA],
     slots: bare ? [{ role: 'reference', media: 'image', field: 'image_urls', list: true, max: 8 }] : slots,
     note: bare ? 'the gateway publishes no parameter list for this model: set what it needs under “extra fields”' : undefined,
-  };
+  }, params);
 }
 
 // ---- list prices ------------------------------------------------------------------------------------------------
@@ -267,7 +269,7 @@ export function createApimart(o: ApimartOpts): Gateway {
     const params = typedParams(model, spec.params);
     const extra = params._extra;
     delete params._extra;
-    const errors = checkParams(model, spec.params);
+    const errors = [...checkParams(model, spec.params), ...manualErrors(model.id, params)];
     if (extra !== undefined && (typeof extra !== 'object' || extra === null || Array.isArray(extra))) errors.push('extra fields: a JSON object, like {"watermark": false}');
     const more = (typeof extra === 'object' && extra && !Array.isArray(extra) ? extra : {}) as Record<string, unknown>;
     if (text) {
@@ -445,7 +447,8 @@ export function createApimart(o: ApimartOpts): Gateway {
   }
 
   async function wait(id: string, what: GenWhat, ctx: RunCtx, report: (stage: string, p: number) => void): Promise<any> {
-    const until = Date.now() + 60 * 60_000;
+    const giveUp = setting('gen.giveUpMin'); // Settings → AI → Generation → Waiting
+    const until = Date.now() + giveUp * 60_000;
     let fails = 0;
     for (;;) {
       let d: any;
@@ -463,7 +466,7 @@ export function createApimart(o: ApimartOpts): Gateway {
       if (d.status === 'completed') return d;
       if (d.status === 'failed' || d.status === 'cancelled') throw new Error(d.error?.message ?? `the task ${d.status}`);
       report(d.status === 'pending' || d.status === 'submitted' ? 'queued at the gateway' : 'generating', Math.max(0, Math.min(1, (d.progress ?? 0) / 100)));
-      if (Date.now() > until) throw new Error(`task ${id} is still not done after an hour`);
+      if (Date.now() > until) throw new Error(`task ${id} is still not done after ${giveUp === 60 ? 'an hour' : `${giveUp} min`}`);
       await sleep(o.pollMs(what), ctx.signal);
     }
   }

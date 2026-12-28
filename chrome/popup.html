@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { width: 250px; margin: 0; padding: 12px; font: 13px system-ui, sans-serif; background: #17181d; color: #e6e8ee; }
+  label { display: block; margin: 12px 0 4px; color: #9aa0b0; font-size: 12px; }
+  input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #3a3d49; border-radius: 6px; background: #0f1014; color: inherit; font: inherit; }
+  button { margin-top: 10px; padding: 6px 12px; border: 0; border-radius: 6px; background: #7c5cff; color: #fff; font: inherit; cursor: pointer; }
+</style>
+<div id="state">Looking for phantasma…</div>
+<button id="open">Open ChatGPT</button>
+<form id="form">
+  <label for="server">phantasma’s address</label>
+  <input id="server" spellcheck="false" placeholder="http://localhost:5170">
+</form>
+<script src="popup.js"></script>

@@ -7,6 +7,7 @@
 import { classify, NOTE_RE, startsNode, type Line } from './fountain';
 import { alignTokens } from './lyrics';
 import { splitNodes, type ScriptNode } from './script';
+import { projectLyrics as S } from './settings/project';
 
 // ---- pace ----------------------------------------------------------------------------------------------------------
 
@@ -15,10 +16,16 @@ export interface Pace {
   speech: number;
   /** words per second a reader takes in an action paragraph */
   reading: number;
+  /** the pauses and least lengths (default: DEFAULT_TIMING). Not stored with a storyboard: the editor passes the project's */
+  timing?: Timing;
 }
-/** ≈ 155 words a minute spoken, about 240 read */
-export const DEFAULT_PACE: Pace = { speech: 2.6, reading: 4 };
-export const PACE_LIMITS = { speech: [1, 6], reading: [1.5, 10] } as const;
+/** the project's pace (Settings → Project → Lyrics → Script pace); its defaults, ≈ 155 words a minute spoken, about 240 read */
+export const DEFAULT_PACE: Pace = { speech: S['script.paceSpeech'].def, reading: S['script.paceReading'].def };
+export const PACE_LIMITS = {
+  speech: [S['script.paceSpeech'].min!, S['script.paceSpeech'].max!] as const,
+  reading: [S['script.paceReading'].min!, S['script.paceReading'].max!] as const,
+};
+/** speech and reading kept in their limits (the timing is left out: it is the project's, never stored) */
 export const cleanPace = (p: Partial<Pace> | null | undefined): Pace => {
   const n = (v: unknown, d: number, [lo, hi]: readonly [number, number]) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
   return { speech: n(p?.speech, DEFAULT_PACE.speech, PACE_LIMITS.speech), reading: n(p?.reading, DEFAULT_PACE.reading, PACE_LIMITS.reading) };
@@ -27,15 +34,23 @@ export const cleanPace = (p: Partial<Pace> | null | undefined): Pace => {
 /** time units an average word is worth (`letters + 2` for 4.5 letters): the pace is stated for that word */
 const AVG_WEIGHT = 6.5;
 const PAUSE = { comma: 0.25, stop: 0.4, long: 0.5, paren: 0.4 };
-/** the quiet between two lines of dialogue by the same voice / by another */
-export const GAP_SAME = 0.4;
-export const GAP_OTHER = 0.6;
-/** between two lines of one speech */
-export const GAP_LINE = 0.2;
-export const MIN_LINE = 1;
-export const MIN_ACTION = 2;
-/** a scene with nothing in it yet */
-export const EMPTY_SCENE = 3;
+/** the pauses and least lengths of the estimate (Settings → Project → Lyrics → Script timing) */
+export interface Timing {
+  /** the quiet between two lines of dialogue by the same voice / by another */
+  gapSame: number;
+  gapOther: number;
+  /** between two lines of one speech */
+  gapLine: number;
+  minLine: number;
+  minAction: number;
+  /** a scene with nothing in it yet */
+  emptyScene: number;
+}
+export const DEFAULT_TIMING: Timing = {
+  gapSame: S['script.gapSame'].def, gapOther: S['script.gapOther'].def, gapLine: S['script.gapLine'].def,
+  minLine: S['script.minLine'].def, minAction: S['script.minAction'].def, emptyScene: S['script.emptyScene'].def,
+};
+const timingOf = (pace: Pace | undefined): Timing => pace?.timing ?? DEFAULT_TIMING;
 /** the least an action block gives up when dialogue eats into it */
 export const MIN_BLOCK = 0.5;
 
@@ -71,11 +86,12 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000;
  *  parenthetical (a beat), and never under a second */
 export function speechSeconds(text: string, pace: Pace = DEFAULT_PACE, parens = 0): number {
   const w = weightOfText(text);
-  if (!w && !parens) return MIN_LINE;
-  return r3(Math.max(MIN_LINE, w / (AVG_WEIGHT * pace.speech) + pausesOf(text) + parens * PAUSE.paren));
+  const min = timingOf(pace).minLine;
+  if (!w && !parens) return min;
+  return r3(Math.max(min, w / (AVG_WEIGHT * pace.speech) + pausesOf(text) + parens * PAUSE.paren));
 }
 /** how long an action paragraph takes to read: at least two seconds */
-export const readingSeconds = (text: string, pace: Pace = DEFAULT_PACE): number => r3(Math.max(MIN_ACTION, weightOfText(text) / (AVG_WEIGHT * pace.reading)));
+export const readingSeconds = (text: string, pace: Pace = DEFAULT_PACE): number => r3(Math.max(timingOf(pace).minAction, weightOfText(text) / (AVG_WEIGHT * pace.reading)));
 
 // ---- the script as scenes, dialogue and action ---------------------------------------------------------------------
 
@@ -203,7 +219,7 @@ export interface Layout { scenes: SceneLayout[]; total: number }
 /** how long an item takes by the estimate */
 export const estimateItem = (it: Item, pace: Pace = DEFAULT_PACE): number => (isOverlay(it.kind) ? readingSeconds(it.text, pace) : speechSeconds(it.text, pace, it.parens));
 /** the quiet that goes between two lines of dialogue: longer when the voice changes */
-export const gapBetween = (a: Item | undefined, b: Item): number => (a && !isOverlay(a.kind) && !isOverlay(b.kind) ? (b.cont ? GAP_LINE : a.speaker === b.speaker ? GAP_SAME : GAP_OTHER) : 0);
+export const gapBetween = (a: Item | undefined, b: Item, tm: Timing = DEFAULT_TIMING): number => (a && !isOverlay(a.kind) && !isOverlay(b.kind) ? (b.cont ? tm.gapLine : a.speaker === b.speaker ? tm.gapSame : tm.gapOther) : 0);
 
 /** every scene laid out one after another: dialogue by the estimate with a pause between lines; a label is laid over the
  *  line it follows (it takes no time of its own); an action paragraph has no time until one is given (it is left out);
@@ -223,7 +239,7 @@ export function seed(scenes: Scene[], pace: Pace = DEFAULT_PACE): Layout {
         items.push(p);
         continue;
       }
-      c += gapBetween(prev, item);
+      c += gapBetween(prev, item, timingOf(pace));
       const p: Placed = { item, start: r3(t + c), dur: estimateItem(item, pace), estimated: true };
       c += p.dur;
       prev = item;
@@ -231,7 +247,7 @@ export function seed(scenes: Scene[], pace: Pace = DEFAULT_PACE): Layout {
     }
     c = Math.max(c, over);
     // a scene with nothing in it yet gets a few seconds; a chapter heading alone carries no time
-    const dur = items.length ? r3(c) : scene.kind === 'chapter' ? 0 : EMPTY_SCENE;
+    const dur = items.length ? r3(c) : scene.kind === 'chapter' ? 0 : timingOf(pace).emptyScene;
     const s: SceneLayout = { scene, start: r3(t), dur, items, estimated: true };
     t += dur;
     return s;
@@ -415,11 +431,11 @@ export function insertItem(layout: Layout, si: number, after: number, item: Item
   const s = l.scenes[si];
   if (!s) return layout;
   const prev = s.items[after];
-  const start = prev ? r3(prev.start + prev.dur + gapBetween(prev.item, item)) : s.start;
+  const start = prev ? r3(prev.start + prev.dur + gapBetween(prev.item, item, timingOf(pace))) : s.start;
   const d = dur ?? estimateItem(item, pace);
   const next = s.items[after + 1];
   // the later items move only as far as the new one needs: dead space after the one before it takes it in first
-  const need = next && !isOverlay(item.kind) ? Math.max(0, r3(start + d + gapBetween(item, next.item) - next.start)) : 0;
+  const need = next && !isOverlay(item.kind) ? Math.max(0, r3(start + d + gapBetween(item, next.item, timingOf(pace)) - next.start)) : 0;
   s.items.splice(after + 1, 0, { item, start, dur: d, estimated: dur === undefined });
   if (r.on && !isOverlay(item.kind)) push(l, si, after + 2, need, r.minBlock ?? MIN_BLOCK);
   if (endOf(s) > s.start + s.dur) grow(l, si, r3(endOf(s) - (s.start + s.dur)));

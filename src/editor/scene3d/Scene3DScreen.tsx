@@ -13,9 +13,11 @@ import { FreeOverlay, FreePanel, useFreeInput } from './FreeCam';
 import { attachFreeKeys, freeKey, toggleFree } from './free';
 import { from3d } from '../script/from3d';
 import { store, useStore } from '../store';
+import { useSetting } from '../settingsStore';
 import { tip } from '../Tooltip';
 import { setLook, toggleLook, closeScene, commitRange, copyRange, enter, jumpMarker, lookingCamera, markerFrames, openFile, pickCamera, refreshFiles, s3, setFrame, setRange, shotRange, snapFrames, step, stop, togglePlay, useS3 } from './state';
 import './scene3d.css';
+import { wheelZoom } from '../wheelZoom';
 
 const cssVar = (n: string, d: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || d;
 const fileName = (f: string) => f.split('/').pop() ?? f;
@@ -38,6 +40,9 @@ const Viewport: React.FC<{ scene: BlenderScene }> = ({ scene }) => {
   const [ready, setReady] = useState(0);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [fail, setFail] = useState<string | null>(null);
+  // the depth maps' quality (Settings → Stages → 3D): a change makes a new renderer, which loads the scene again
+  const shadowMap = useSetting('3d.shadowMap'), ao = useSetting('3d.ao');
+  const [made, setMade] = useState(0);
   const info = scene.meta.scene;
   const aspect = aspectOf(info);
   useFreeInput(wrap, holder, aspect);
@@ -47,11 +52,13 @@ const Viewport: React.FC<{ scene: BlenderScene }> = ({ scene }) => {
     const cv = document.createElement('canvas');
     cv.className = 's3-canvas';
     holder.current!.appendChild(cv);
-    try { gpu.current = new Scene3D(cv); setFail(null); } catch (e: any) { setFail(String(e?.message ?? e)); }
+    try { gpu.current = new Scene3D(cv, { shadowMap, ao }); setFail(null); } catch (e: any) { setFail(String(e?.message ?? e)); }
+    setReady(0);
+    setMade((n) => n + 1);
     const lost = (e: Event) => { e.preventDefault(); setFail('The graphics context was lost. Reload the page.'); };
     cv.addEventListener('webglcontextlost', lost);
     return () => { cv.removeEventListener('webglcontextlost', lost); gpu.current?.dispose(); gpu.current = null; cv.remove(); };
-  }, []);
+  }, [shadowMap, ao]);
 
   useEffect(() => {
     const el = wrap.current!;
@@ -67,7 +74,7 @@ const Viewport: React.FC<{ scene: BlenderScene }> = ({ scene }) => {
     const ac = new AbortController();
     g.load(scene, base, ac.signal).then(() => { if (!ac.signal.aborted) setReady((n) => n + 1); }, (e) => { if (!ac.signal.aborted) setFail(String(e?.message ?? e)); });
     return () => ac.abort();
-  }, [scene, base]);
+  }, [scene, base, made]);
 
   // the picture fits the camera's frame inside the box
   const fit = (() => {
@@ -548,7 +555,7 @@ const Timeline: React.FC<{ scene: BlenderScene }> = ({ scene }) => {
       if (e.ctrlKey || e.metaKey) {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left, f = u.scroll + x / u.ppf;
-        const ppf = Math.max(0.02, Math.min(80, u.ppf * Math.exp(-e.deltaY * 0.01)));
+        const ppf = Math.max(0.02, Math.min(80, u.ppf * wheelZoom(e.deltaY, 0.01)));
         s3.set({ ppf, scroll: f - x / ppf });
       } else s3.set({ scroll: u.scroll + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / u.ppf });
     };
@@ -630,7 +637,7 @@ const Empty: React.FC = () => {
           <L.Box />
           <h3>3D</h3>
           {error ? <p className="s3-error"><L.TriangleAlert /> {error}</p> : null}
-          {!blender ? <p className="s3-error"><L.TriangleAlert /> Blender was not found on this computer. Install it, or put the path of its program in .env as <code>BLENDER=…</code>, then restart.</p> : null}
+          {!blender ? <p className="s3-error"><L.TriangleAlert /> Blender was not found on this computer. Install it, or give the path of its program in Settings → Machine → Tools.</p> : null}
           {files.length ? (
             <>
               <p className="dim">Pick a Blender file to look at through its cameras.</p>

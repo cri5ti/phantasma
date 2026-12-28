@@ -1,4 +1,5 @@
 // Top bar: project switcher · import (+) and the stages (centred; a ▾ picks which optional ones show) · view menu | history | log (jobs, with the AI log inside) | shortcuts | settings | properties | full screen.
+import { openSongDaw } from './daw/stemMix';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { closeAiLog } from './AiLog';
@@ -21,7 +22,7 @@ export function openStageHistory() {
   const m = store.state.mode;
   closeAiLog();
   if (m === 'lyrics') return lx.set({ panel: lx.get().panel === 'library' ? null : 'library' });
-  toggleHistory(m === 'daw' ? 'daw' : m === 'wave' ? 'wave' : m === 'plan' ? 'plan' : 'timeline');
+  toggleHistory(m === 'daw' ? (store.state.stems ? 'stems' : 'daw') : m === 'wave' ? 'wave' : m === 'poc' ? 'poc' : m === 'plan' ? 'plan' : 'timeline');
 }
 
 /** properties (right) panel docked or hidden — persisted per browser */
@@ -38,13 +39,14 @@ const STAGES: { mode: Mode; label: string; icon: React.ReactNode; tip: string }[
   { mode: 'daw', label: 'DAW', icon: <L.AudioWaveform />, tip: 'DAW: the song’s stems as tracks — blocks, grid, mixer, effects' },
   { mode: 'wave', label: 'Wave', icon: <L.AudioLines />, tip: 'Wave: one piece of audio (a DAW block, or the song) edited down to the sample — cuts, copy / paste, levels on a curve, fades — until you bake it' },
   { mode: '3d', label: '3D', icon: <L.Box />, tip: '3D: a Blender scene from the project, seen through its cameras, with a timeline to scrub through it' },
+  { mode: 'poc', label: 'POC', icon: <L.Ruler />, tip: 'POC: a 3D scene worked out from reference pictures — mark planes, cubes and lengths, get the cameras, then block with shapes and set new angles' },
   { mode: 'media', label: 'Media', icon: <L.Images />, tip: 'Media: the project’s footage' },
   { mode: 'edit', label: 'Edit', icon: <L.Film />, tip: 'Edit: the video timeline and player' },
   { mode: 'render', label: 'Render', icon: <L.Clapperboard />, tip: 'render settings, progress and outputs' },
 ];
 
 /** the stages that can be hidden from the bar (Media, Edit and Render are always there); Plan is on by default, the others off */
-const OPTIONAL: Mode[] = ['plan', 'lyrics', 'script', 'storyboard', 'daw', 'wave', '3d'];
+const OPTIONAL: Mode[] = ['plan', 'lyrics', 'script', 'storyboard', 'daw', 'wave', '3d', 'poc'];
 /** before projects kept their own: the one choice of this browser, still the start for a project that has none */
 const SHOWN_KEY = 'mv.stages.shown';
 const fromLocal = (): Mode[] => {
@@ -95,7 +97,7 @@ const Stages: React.FC = () => {
     <nav className="stages">
       <ImportButton />
       {STAGES.filter((s) => !OPTIONAL.includes(s.mode) || on.includes(s.mode) || s.mode === mode).map((s) => (
-        <button key={s.mode} className={`stage-tab s-${s.mode} ${mode === s.mode ? 'on' : ''}`} onClick={() => (s.mode === 'render' ? openRender() : store.set({ mode: s.mode }))} title={s.tip}>
+        <button key={s.mode} className={`stage-tab s-${s.mode} ${mode === s.mode ? 'on' : ''}`} onClick={() => (s.mode === 'render' ? openRender() : s.mode === 'daw' ? openSongDaw() : store.set({ mode: s.mode }))} title={s.tip}>
           {s.icon}<span>{s.label}</span>
         </button>
       ))}
@@ -110,7 +112,7 @@ const PropsToggle: React.FC = () => {
   const sideOff = useStore((s) => s.sideOff);
   const insp = usePlan((s) => s.inspector);
   const plan = mode === 'plan';
-  const has = plan || mode === 'edit' || mode === 'daw' || mode === 'wave' || mode === '3d';
+  const has = plan || mode === 'edit' || mode === 'daw' || mode === 'wave' || mode === '3d' || mode === 'poc';
   const on = has && (plan ? insp : !sideOff);
   const label = !has ? 'no properties panel on this page' : on ? 'hide the properties panel (F4)' : 'show the properties panel (F4)';
   const toggle = () => (plan ? pl.set({ inspector: !insp }) : setSideOff(!sideOff));

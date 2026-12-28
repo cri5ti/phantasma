@@ -5,6 +5,12 @@ import type { SoundSeg } from '../core/clipSound';
 import { segsKey } from '../core/clipSound';
 import { scheduleSegs, type Scheduled } from './clipSound';
 
+/** send a context's sound to an output device ('' = the system's), where the browser can (AudioContext.setSinkId) */
+export function applySink(ctx: AudioContext, id: string) {
+  const c = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+  c.setSinkId?.(id).catch((e) => console.warn('[phantasma] audio output device not available', id, e));
+}
+
 export class SongPlayer {
   private segs: SoundSeg[] = [];
   private segKey = '';
@@ -27,10 +33,28 @@ export class SongPlayer {
   private wallStart = 0;
   private running = false;
   private vol = 1;
+  /** the picture never goes back before the second play started at */
+  private floor = 0;
+  /** sound against picture, seconds: positive = the sound is heard later (Settings → Playback & render → Audio) */
+  avOffset = 0;
+  /** the output: latency hint and device ('' = the system's); see setOutput */
+  private out: { latency: AudioContextLatencyCategory; sinkId: string } = { latency: 'interactive', sinkId: '' };
+  /** the latency changed: a new context when it next starts */
+  private stale = false;
+
+  /** how the sound goes out: the latency (a new context at the next play) and the device (at once, where the browser can) */
+  setOutput(latency: AudioContextLatencyCategory, sinkId: string) {
+    if (latency !== this.out.latency && this.ctx) this.stale = true;
+    const moved = sinkId !== this.out.sinkId;
+    this.out = { latency, sinkId };
+    if (moved && this.ctx) applySink(this.ctx, sinkId);
+  }
 
   private context(): AudioContext {
     if (!this.ctx) {
-      this.ctx = new AudioContext({ latencyHint: 'interactive' });
+      this.stale = false;
+      this.ctx = new AudioContext({ latencyHint: this.out.latency });
+      if (this.out.sinkId) applySink(this.ctx, this.out.sinkId);
       this.gain = this.ctx.createGain();
       this.gain.gain.value = this.vol;
       this.gain.connect(this.ctx.destination);
@@ -58,7 +82,7 @@ export class SongPlayer {
       if (this.url !== url) return;
       this.buffer = b;
       // arrived while playing: join in where the clock is
-      if (this.running && b) this.startNode(this.time());
+      if (this.running && b) this.startNode();
     });
   }
 
@@ -100,10 +124,10 @@ export class SongPlayer {
       void load(s).then((b) => {
         if (!this.segBufs.has(s.key)) return;
         this.segBufs.set(s.key, b);
-        if (b && this.running) this.startSounds(this.time());
+        if (b && this.running) this.startSounds();
       });
     }
-    if (this.running) this.startSounds(this.time());
+    if (this.running) this.startSounds();
   }
 
   private stopSounds() {
@@ -111,40 +135,60 @@ export class SongPlayer {
     this.voices = null;
   }
 
-  private startSounds(at: number) {
-    this.stopSounds();
-    if (!this.segs.length) return;
-    const ctx = this.context();
-    const now = ctx.currentTime;
-    this.voices = scheduleSegs(ctx, this.gain!, this.segs, this.segBufs, at, (t) => now + (t - at), this.bpm);
+  /**
+   * The sound follows the schedule play() set: song second `from` at context time `startedAt` (later than now while a
+   * positive sound offset holds it back). Started late (decoded while playing), it joins in where the schedule is.
+   */
+  private schedule() {
+    const now = this.ctx!.currentTime;
+    return now < this.startedAt ? { when: this.startedAt, at: this.from } : { when: now, at: this.from + (now - this.startedAt) };
   }
 
-  private startNode(at: number) {
-    const ctx = this.context();
+  private startSounds() {
+    this.stopSounds();
+    if (!this.segs.length) return;
+    this.context();
+    const { when, at } = this.schedule();
+    this.voices = scheduleSegs(this.ctx!, this.gain!, this.segs, this.segBufs, at, (t) => when + (t - at), this.bpm);
+  }
+
+  private startNode() {
+    this.context();
     this.node?.stop();
     this.node?.disconnect();
     this.node = null;
+    const { when, at } = this.schedule();
     if (!this.buffer || at >= this.buffer.duration) return;
-    const n = ctx.createBufferSource();
+    const n = this.ctx!.createBufferSource();
     n.buffer = this.buffer;
     n.connect(this.gain!);
-    n.start(0, Math.max(0, at));
+    n.start(when, Math.max(0, at));
     this.node = n;
-    this.from = at;
-    this.startedAt = ctx.currentTime;
   }
 
   /** play from song second `at` */
   play(at: number) {
+    if (this.stale && this.ctx && !this.running) {
+      // a new latency: a new context (decoded songs and sounds carry over)
+      this.stopSounds();
+      this.ctx.close().catch(() => undefined);
+      this.ctx = null;
+      this.taps = [];
+      this.tapBuf = null;
+    }
     const ctx = this.context();
     if (ctx.state === 'suspended') ctx.resume().catch(() => undefined);
     this.running = true;
     this.wallStart = performance.now();
     this.from = at;
-    this.startedAt = ctx.currentTime;
-    this.startNode(at);
-    this.startSounds(at);
+    this.floor = at;
+    // a sound offset longer than the output's latency holds the sound back, so the picture can start at once
+    this.startedAt = ctx.currentTime + Math.max(0, this.avOffset - this.latency(ctx));
+    this.startNode();
+    this.startSounds();
   }
+
+  private latency(ctx: AudioContext) { return (ctx.outputLatency || 0) + (ctx.baseLatency || 0); }
 
   stop() {
     this.running = false;
@@ -154,13 +198,12 @@ export class SongPlayer {
     this.node = null;
   }
 
-  /** song seconds now (what is being heard: the output latency taken off) */
+  /** song seconds now: what is being heard (the output latency taken off), moved by the sound offset — the picture's clock */
   time(): number {
     if (!this.running) return this.from;
     const ctx = this.ctx;
     if (this.node && ctx && ctx.state === 'running') {
-      const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-      return this.from + Math.max(0, ctx.currentTime - this.startedAt - lat);
+      return Math.max(this.floor, this.from + ctx.currentTime - this.startedAt - this.latency(ctx) + this.avOffset);
     }
     return this.from + (performance.now() - this.wallStart) / 1000;
   }

@@ -240,6 +240,19 @@ const dawScope: Scope<DawSession> = {
   },
 };
 
+/** the stem audios' sessions: labelled like the DAW's, after the audio they are in */
+const stemsScope: Scope = {
+  id: 'stems', label: 'Stem audio', keys: ['stems'],
+  describe(a, b, merge) {
+    for (const [id, y] of Object.entries(b.stems ?? {})) {
+      const x = a.stems?.[id];
+      if (!x || x === y) continue;
+      return `${y.name}: ${dawScope.describe!({ daw: x.session } as Project, { daw: y.session } as Project, merge) ?? 'Edit'}`;
+    }
+    return null;
+  },
+};
+
 // ---- the rest (labels only) -----------------------------------------------------------------------------
 
 /** what changed between two versions of a board's cards, as an action label */
@@ -301,8 +314,11 @@ const projectScope: Scope = {
 /** the Wave stage's edits (they label themselves: "Wave · …") */
 const waveScope: Scope = { id: 'wave', label: 'Wave', keys: ['waves'] };
 
+/** the POC stage's scenes (they label themselves: "POC · …") */
+const pocScope: Scope = { id: 'poc', label: 'POC', keys: ['poc'] };
+
 /** in priority order: an edit touching several is labelled by the first */
-export const SCOPES: Scope[] = [sheetScope, waveScope, dawScope, timelineScope, planScope, projectScope];
+export const SCOPES: Scope[] = [sheetScope, waveScope, dawScope, stemsScope, timelineScope, planScope, pocScope, projectScope];
 export const scopeById = (id: string) => SCOPES.find((s) => s.id === id);
 
 /** which scopes an edit touched and what to call it */

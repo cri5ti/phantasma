@@ -108,7 +108,8 @@ const Row: React.FC<PropProps> = ({ id, label, hint, className = '', side, wide,
     <div className={`field iprop ${wide ? 'wide' : ''} ${cur ? 'cur' : ''} ${armed ? 'armed' : ''} ${picked ? 'picked' : ''} ${className}`} data-prop={id} data-anchor={`p:${id}`}
       onMouseDownCapture={(e) => pressRow(e, id, layer)}
       onContextMenu={(e) => { if (e.ctrlKey) e.preventDefault(); /* macOS: Ctrl-click */ }}>
-      {tag ? <label className="tagged" title={hint}><span>{label}</span>{tag}</label> : <label title={hint}>{label}</label>}
+      {/* htmlFor="": a label otherwise passes a click on the name to the first button inside it (the graph one) */}
+      {tag ? <label className="tagged" htmlFor="" title={hint}><span>{label}</span>{tag}</label> : <label title={hint}>{label}</label>}
       <div className="control">{children}</div>
       {wide ? null : <div className="kf">{side}</div>}
       {extra}

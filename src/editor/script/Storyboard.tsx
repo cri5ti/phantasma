@@ -9,12 +9,12 @@ import type { EditorView } from '@codemirror/view';
 import * as L from 'lucide-react';
 import { createPortal } from 'react-dom';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { clock, MIN_ACTION } from '../../core/storyboard';
+import { clock } from '../../core/storyboard';
 import { boardCards, cardImages } from '../../core/plan';
 import { rowAtLine, rowsOf, timeAtLine, SB_TRACK, type Row } from '../../core/storyboardComp';
 import { addLabel, deleteItems, holdPictures, moveItems, parseTime, resetTimes, scaleItems, setSceneEnd, splitItem, settleFixed, sweep, sweepLimit, textEdits, trimItem, wordOp, wordsOfClip, type ResetPart, type TextAction, type WordOp } from '../../core/storyboardOps';
 import {
-  addCompPictures, addPicTrack, addPictures, addScenePictures, canTrimPic, clipsOnTrack, deletePicTrack, deletePictures, fitIntoScenes, isCropped, isPicture, isScriptTrackId, movePictures, movePicTrack,
+  addCompPictures, addPicTrack, addPictures, addScenePictures, canTrimPic, clipsOnTrack, deletePicTrack, deletePictures, fitIntoScenes, isCropped, isLabel, isPicture, isScriptTrackId, movePictures, movePicTrack,
   picTracks, picturesToNewTrack, renamePicTrack, resetSceneRanges, scalePictures, sceneOfPic, setPicturesTrack, trimPicture, type NewPicture,
 } from '../../core/storyboardPics';
 import { layerColor } from '../clipColor';
@@ -29,7 +29,7 @@ import { openGenerate } from '../plan/gen/popup';
 import { addToFootage } from '../plan/gen/verdict';
 import { pl } from '../plan/state';
 import { clipboardMedia, importMediaFiles, isFileDrag } from '../pasteMedia';
-import { getPlayer } from '../previewCache';
+import { cachedRuns, cacheVersion, getPlayer, subscribeCache } from '../previewCache';
 import { fmtTime, store, useStore, useTime } from '../store';
 import { ViewMenu } from '../ViewMenu';
 import { mediaById, showComp } from '../tracks';
@@ -37,6 +37,7 @@ import { from3d } from './from3d';
 import * as doc from './doc';
 import { ensureBoard } from './notes';
 import * as sb from './sbSync';
+import { wheelZoom } from '../wheelZoom';
 
 const ls = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -104,14 +105,14 @@ const TimeBox: React.FC<{ value: number; label: string; onCommit: (t: number) =>
   );
 };
 
-/** a label's words, typed where it is: Enter applies (nothing typed: no label), Esc leaves it as it was */
+/** a text's words (a label: the script's centered line), typed where it is: Enter applies (nothing typed: no text), Esc leaves it as it was */
 const LabelInput: React.FC<{ value: string; onCommit: (t: string) => void; onCancel: () => void }> = ({ value, onCommit, onCancel }) => {
   const el = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   useEffect(() => { el.current?.focus(); el.current?.select(); }, []);
   const finish = (v: string | null) => { if (done.current) return; done.current = true; if (v === null || v.trim() === value) onCancel(); else onCommit(v.trim()); };
   return (
-    <input ref={el} className="sb-lin" defaultValue={value} placeholder="a cue: hallway scene, he stands up…" spellCheck={false}
+    <input ref={el} className="sb-lin" defaultValue={value} placeholder="a text: SIX DAYS LATER, he stands up…" spellCheck={false}
       onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(e.currentTarget.value); } else if (e.key === 'Escape') { e.preventDefault(); finish(null); } }}
       onBlur={(e) => finish(e.currentTarget.value)} />
@@ -168,7 +169,7 @@ export const PreviewDock: React.FC<{ tools: HTMLElement | null; height?: number 
       <canvas ref={view} className="sb-pv-c" width={W / 2} height={H / 2}
         onClick={() => getPlayer().toggle()} onDoubleClick={() => { const p = getPlayer(); if (p.isFullscreen()) p.exitFullscreen(); else p.requestFullscreen(); }} />
       {boxW >= 200 ? <div className="sb-pv-ts" style={{ fontSize: Math.round(Math.max(10, Math.min(32, boxW / 32))) }}>{fmtTime(t)} <small>/ {fmtTime(dur)}</small></div> : null}
-      {buffering ? <div className="sb-pv-b">caching ahead {Math.min(buffering.done, buffering.total)}/{buffering.total}</div> : null}
+      {buffering ? <div className="sb-pv-b">Caching ahead {Math.min(buffering.done, buffering.total)}/{buffering.total}</div> : null}
       {problem ? <div className="sb-pv-p" title={problem}><L.TriangleAlert /> {problem.split('\n')[0]}</div> : null}
       {tools ? createPortal(
         <>
@@ -180,6 +181,33 @@ export const PreviewDock: React.FC<{ tools: HTMLElement | null; height?: number 
         </>, tools) : null}
     </div>
   );
+};
+
+/** the frames of the storyboard cached for the preview, green as on Edit's ruler: along the time column's right edge, for the
+ *  part in view (its own component: it redraws as the cache fills and as the timeline scrolls) */
+const CacheStrip: React.FC<{ compId: string; y: (t: number) => number; t0: number; pps: number; scroll: React.RefObject<HTMLDivElement | null> }> = ({ compId, y, t0, pps, scroll }) => {
+  useSyncExternalStore(subscribeCache, cacheVersion);
+  // (the cache's keys are the open composition's: nothing to show while another one is open)
+  const open = useStore((s) => s.comp === compId);
+  const fps = useStore((s) => s.project.fps);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    let raf = 0;
+    const on = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => redraw((n) => n + 1)); };
+    el.addEventListener('scroll', on, { passive: true });
+    const ro = new ResizeObserver(on);
+    ro.observe(el);
+    return () => { el.removeEventListener('scroll', on); ro.disconnect(); cancelAnimationFrame(raf); };
+  }, [scroll]);
+  const el = scroll.current;
+  if (!open || !el) return null;
+  // the seconds in view, and a screen's worth either side
+  const a = t0 + (el.scrollTop - el.clientHeight - TOP) / pps, b = t0 + (el.scrollTop + 2 * el.clientHeight) / pps;
+  return <>{cachedRuns(Math.max(0, Math.floor(a * fps)), Math.ceil(b * fps)).map(([f0, f1]) => (
+    <i key={f0} className="sb-cache" style={{ top: y(f0 / fps), height: Math.max(1, ((f1 + 1 - f0) / fps) * pps) }} />
+  ))}</>;
 };
 
 /** the playhead across the timeline (its own component: it redraws with every frame played) */
@@ -209,7 +237,8 @@ const Playhead: React.FC<{ y: (t: number) => number; scroll: React.RefObject<HTM
   );
 };
 
-export const Storyboard: React.FC<{
+/** memoised: the stage renders at every key typed, and the clips are far too many to draw again each time (its props must stay the same) */
+export const Storyboard = React.memo<{
   comp: Comp;
   view: React.MutableRefObject<EditorView | null>;
   /** hand the editor's text over to the script now */
@@ -226,7 +255,7 @@ export const Storyboard: React.FC<{
   scope?: { title: string; ids: string[] } | null;
   /** no text is on screen (the Storyboard stage): `view` only holds the script's text for edits, so nothing follows its scroll or caret */
   headless?: boolean;
-}> = ({ comp, view, push, follow, replaced, pvOn, tools, say, scope = null, headless = false }) => {
+}>(({ comp, view, push, follow, replaced, pvOn, tools, say, scope = null, headless = false }) => {
   const [pps, setPpsState] = useState(() => Math.max(PPS_MIN, Math.min(PPS_MAX, Number(ls.get('mv.script.sb.pps')) || 26)));
   const ppsRef = useRef(pps);
   ppsRef.current = pps;
@@ -251,8 +280,8 @@ export const Storyboard: React.FC<{
   const [dlg, setDlg] = useState<{ kind: 'scene3d' | 'comp'; t: number; track?: string } | null>(null);
   const [cur, setCur] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
-  /** the Action column: a label being made (its time range, the words typed once the range is set) or one being edited */
-  const [ghost, setGhost] = useState<{ a: number; b: number; typing: boolean } | null>(null);
+  /** a text (a label) being made on a picture track: its time range, the words typed once the range is set; or one being edited */
+  const [ghost, setGhost] = useState<{ a: number; b: number; typing: boolean; track: string } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   /** the time a drag has snapped to (a thin guide line across the tracks) */
   const [snapLine, setSnapLine] = useState<number | null>(null);
@@ -273,7 +302,7 @@ export const Storyboard: React.FC<{
   const scroll = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const hover = useRef<{ t: number; id: string } | null>(null);
-  /** the small + at the right edge of the Action and Pictures columns (quick insert): moved by hand on pointer moves, not through state */
+  /** the small + at the right edge of a picture track (quick insert): moved by hand on pointer moves, not through state */
   const plus = useRef<Record<string, HTMLButtonElement | null>>({});
   const ripple = comp.storyboard?.ripple !== false;
   const c = draft ?? comp;
@@ -310,7 +339,7 @@ export const Storyboard: React.FC<{
   useSyncExternalStore(onAssets, assetsVersion); // (a 3D picture's thumbnail appears once its scene has loaded)
 
   // ---- what the text holds: the lines and the clips that follow them
-  useEffect(() => { let t: ReturnType<typeof setTimeout> | undefined; const off = doc.onChange(() => { clearTimeout(t); t = setTimeout(() => setRev((r) => r + 1), 300); }); return () => { off(); clearTimeout(t); }; }, []);
+  useEffect(() => sb.onSync(() => setRev((r) => r + 1)), []);
   const rows = useMemo(() => rowsOf(comp, doc.toData().nodes), [comp, rev, replaced]); // eslint-disable-line react-hooks/exhaustive-deps
   const rowOf = useMemo(() => new Map(rows.map((r) => [r.layer, r])), [rows]);
 
@@ -469,7 +498,7 @@ export const Storyboard: React.FC<{
     for (const { id, r } of rs) if (x >= r.left && x <= r.right) return { kind: 'track', id };
     return null;
   };
-  /** pictures dragged sideways onto other tracks: each moves as many columns as the one grabbed did */
+  /** pictures (and texts) dragged sideways onto other tracks: each moves as many columns as the one grabbed did */
   const shiftTracks = (base: Comp, ids: string[], primary: string, to: string): Comp => {
     const p0 = base.layers.find((l) => l.id === primary);
     const from = p0 ? picOrder.indexOf(p0.track ?? '') : -1, dk = picOrder.indexOf(to) - from;
@@ -508,14 +537,15 @@ export const Storyboard: React.FC<{
         const db = b === l.end + dt ? Infinity : Math.abs(b - (l.end + dt));
         const want = da === Infinity && db === Infinity ? dt : da <= db ? a - l.start : b - l.end;
         hit.current = snapOff || want === dt ? null : da <= db ? a : b;
-        if (isPicture(l)) {
-          // sideways: onto another track, or onto the edge between two for a new one (a few pixels first, so a drag in time stays on its track)
+        if (isPicture(l) || isLabel(l)) {
+          // sideways: onto another track, or onto the edge between two for a new one (a few pixels first, so a drag in time stays on its track).
+          // A text (a label) moves in time as the script's clip it is: inside its paragraph, else its scene (Alt: out of it)
           const z = Math.abs(e.clientX - dr.x0) >= 6 ? zoneAt(e.clientX) : null;
-          let next = movePictures(dr.base, dr.ids, want, alt);
+          let next = isPicture(l) ? movePictures(dr.base, dr.ids, want, alt) : moveItems(dr.base, dr.ids, want, {}, { on: rip }, alt);
           if (z?.kind === 'track') next = shiftTracks(next, dr.ids, dr.primary, z.id);
           const r = scroll.current?.getBoundingClientRect();
           setGap(z?.kind === 'gap' && r ? { x: z.x, at: z.at, top: r.top, h: r.height } : null);
-          setDraft(alt ? holdPictures(next, sb.sbOpts()) : next);
+          setDraft(alt && isPicture(l) ? holdPictures(next, sb.sbOpts()) : next);
         } else setDraft(moveItems(dr.base, dr.ids, want, {}, { on: rip }, alt));
       } else if (dr.k === 'sweep') {
         const d = Math.max(dt, dr.lo);
@@ -575,18 +605,35 @@ export const Storyboard: React.FC<{
     window.addEventListener('keyup', keys);
   };
 
-  const pick = (id: string, e: React.MouseEvent) => {
-    setSel((s) => (e.shiftKey || e.metaKey || e.ctrlKey ? (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]) : [id]));
+  /** the clip a Shift-click selects from: the last one clicked without Shift */
+  const anchor = useRef<string | null>(null);
+  /** a click on a clip: it alone is selected; ⌘ / Ctrl toggles it; Shift selects the range from the last clicked one, when that one is
+   *  still selected and in the same column: every clip of the column that starts between the two (else it is like a plain click) */
+  const pick = (id: string, e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    if (e.metaKey || e.ctrlKey) { anchor.current = id; setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id])); return; }
+    if (e.shiftKey) {
+      const a = anchor.current ? c.layers.find((l) => l.id === anchor.current) : undefined;
+      const b = c.layers.find((l) => l.id === id);
+      if (a && b && a.track === b.track && sel.includes(a.id)) {
+        const lo = Math.min(a.start, b.start), hi = Math.max(a.start, b.start);
+        setSel(c.layers.filter((l) => l.track === b.track && inScope(l) && l.start >= lo - 1e-6 && l.start <= hi + 1e-6).map((l) => l.id));
+        return;
+      }
+    }
+    anchor.current = id;
+    setSel([id]);
   };
   const clipDown = (e: React.PointerEvent, l: Layer, zone: 'body' | 'top' | 'bottom') => {
     if (e.button !== 0) return;
     e.stopPropagation();
     setMenu(null);
     if (zone === 'body' && e.shiftKey && !e.metaKey && !e.ctrlKey) {
-      // Shift + press on a clip: a click toggles it in the selection, a drag draws a rectangle that adds to it
+      // Shift + press on a clip: a click selects the range from the last clicked one (same column), a drag draws a rectangle that adds to it
       const col = (e.currentTarget as HTMLElement).closest('.sb-col') as HTMLElement | null;
       if (col) { marquee(e, col, true, () => pick(l.id, e)); return; }
     }
+    // ⌘ / Ctrl + press on a selected clip: it leaves the selection (and is not dragged)
+    if (zone === 'body' && (e.metaKey || e.ctrlKey) && sel.includes(l.id)) { pick(l.id, e); return; }
     if (zone === 'body') {
       // pictures and the script's clips are moved separately: a drag takes the selected ones of the kind grabbed
       const kind = (id: string) => { const x = comp.layers.find((q) => q.id === id); return !!x && isPicture(x) === isPicture(l); };
@@ -605,6 +652,7 @@ export const Storyboard: React.FC<{
     e.stopPropagation();
     setMenu(null);
     setSel([l.id]);
+    anchor.current = l.id;
     setSelWord({ id: l.id, wi });
     goTo(rowOf.get(l.id));
     if (!l.locked) begin({ k: 'word', id: l.id, wi, mode, y0: e.clientY, base: comp });
@@ -662,10 +710,14 @@ export const Storyboard: React.FC<{
   const newTrack = (at: number) => { const r = addPicTrack(comp, at); commit(r.comp, 'new track'); };
   const dropTrack = (id: string) => {
     const t = comp.tracks.find((x) => x.id === id);
-    const n = clipsOnTrack(comp, id).length;
+    const on = clipsOnTrack(comp, id);
+    const n = on.length, texts = on.filter(isLabel);
     if (!t || picTracks(comp).length <= 1) return;
-    if (n && !confirm(`Delete the track “${t.name}” and its ${n} clip${n === 1 ? '' : 's'}?`)) return;
-    commit(deletePicTrack(comp, id), 'delete track');
+    if (n && !confirm(`Delete the track “${t.name}” and its ${n} clip${n === 1 ? '' : 's'}?${texts.length ? ` ${texts.length === 1 ? 'Its text is a line' : `${texts.length} of them are lines`} of the script: ${texts.length === 1 ? 'it goes' : 'they go'} from the script too.` : ''}`)) return;
+    // its texts are the script's lines: they go from the script as a deleted label does (with no ripple: nothing else moves)
+    const r = texts.length ? deleteItems(comp, texts.map((l) => l.id), { on: false }) : { comp, actions: [] };
+    commit(deletePicTrack(r.comp, id), 'delete track');
+    writeText(r.actions);
     setSel((s) => s.filter((x) => comp.layers.some((l) => l.id === x && l.track !== id)));
   };
   const nameTrack = (id: string, name: string) => { setRenaming(null); const next = renamePicTrack(comp, id, name); if (next !== comp) commit(next, 'rename track'); };
@@ -880,23 +932,25 @@ export const Storyboard: React.FC<{
       },
     });
   };
-  /** a click on the empty part of a picture track: a small menu there */
+  /** a click on the empty part of a picture track: a small menu there (not after a ⌘ / Ctrl-drag: that drew a text's time) */
   const pictureAt = (e: React.MouseEvent, track: string) => {
-    if (e.target !== e.currentTarget || e.button !== 0 || marqMoved.current) return;
+    if (e.target !== e.currentTarget || e.button !== 0 || marqMoved.current || drewText.current) return;
     setSel([]);
     setMenu({ x: e.clientX, y: e.clientY, t: timeAtY(e.clientY), id: '', kind: 'add', track });
   };
 
-  // ---- labels: a plain line of text over the picture, from a time to a time (the Action column)
-  /** the label's line goes into the script, its clip into the comp */
-  const makeLabel = (text: string, a: number, b: number) => {
+  // ---- texts (labels): a plain line of text over the picture, from a time to a time, on a picture track
+  /** the text's line goes into the script (a centered line, `> words <`), its clip onto `track` */
+  const makeLabel = (text: string, a: number, b: number, track: string) => {
     setGhost(null);
     push();
-    const r = addLabel(sb.storyboard() ?? comp, doc.toData().nodes, text, a, b, sb.sbOpts());
-    if (!r) { say('A label needs some words'); return; }
-    commit(r.comp, 'add label');
+    const r = addLabel(sb.storyboard() ?? comp, doc.toData().nodes, text, a, b, sb.sbOpts(), track);
+    if (!r) { say('A text needs some words'); return; }
+    commit(r.comp, 'add text');
     writeText(r.actions);
   };
+  /** a new text on `track` from time `t`, typed where it will lie */
+  const textAt = (t: number, track: string) => { setSel([]); setMenu(null); setGhost({ a: t, b: t + sb.scriptTiming().minAction, typing: true, track }); };
   /** a label's words changed in the timeline: the script's line follows; no words: the label goes */
   const retext = (l: Layer, text: string) => {
     setEditing(null);
@@ -948,13 +1002,16 @@ export const Storyboard: React.FC<{
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
   };
-  /** press on the empty part of a column: a rectangle (⌘ / Ctrl in the Action column: a new label instead) */
-  const colDown = (e: React.PointerEvent, colId: string) => {
+  /** press on the empty part of a column: a rectangle (⌘ / Ctrl on a picture track: drag out the time of a new text instead) */
+  const colDown = (e: React.PointerEvent, colId: string, pic: boolean) => {
     if (e.button !== 0 || e.target !== e.currentTarget) return;
-    if (colId === SB_TRACK.action && (e.metaKey || e.ctrlKey)) { labelDown(e); return; }
+    drewText.current = false;
+    if (pic && (e.metaKey || e.ctrlKey)) { labelDown(e, colId); return; }
     marquee(e, e.currentTarget as HTMLElement, false);
   };
-  const labelDown = (e: React.PointerEvent) => {
+  /** a ⌘ / Ctrl-drag was just made on a picture track: the click that follows it opens no menu */
+  const drewText = useRef(false);
+  const labelDown = (e: React.PointerEvent, track: string) => {
     if (e.button !== 0 || e.target !== e.currentTarget) return;
     const y0 = e.clientY, t0 = timeAtY(y0);
     const pts = snapPoints(new Set());
@@ -967,7 +1024,7 @@ export const Storyboard: React.FC<{
       if (!moved && Math.abs(ev.clientY - y0) < 5) return;
       moved = true;
       document.body.style.cursor = 'ns-resize';
-      setGhost({ ...range(ev.clientY, ev.altKey), typing: false });
+      setGhost({ ...range(ev.clientY, ev.altKey), typing: false, track });
       setSnapLine(hit.current);
     };
     const up = (ev: PointerEvent) => {
@@ -975,16 +1032,17 @@ export const Storyboard: React.FC<{
       window.removeEventListener('pointerup', up);
       document.body.style.cursor = '';
       if (!moved) return;
+      drewText.current = true;
+      setTimeout(() => { drewText.current = false; }, 0);
       const r = range(ev.clientY, ev.altKey);
       setSnapLine(null);
-      setGhost({ a: r.a, b: Math.max(r.b, r.a + 0.5), typing: true });
+      setGhost({ a: r.a, b: Math.max(r.b, r.a + 0.5), typing: true, track });
     };
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
   };
   const hidePlus = (colId?: string) => { for (const [k, el] of Object.entries(plus.current)) if (el && (!colId || k === colId)) { el.style.display = 'none'; delete el.dataset.t; } };
-  /** the + follows the pointer down an Action or Pictures column. Action: where no label is (a paragraph is fine). Pictures: where no
-   *  picture is, or at the end of one (a picture appended after it). */
+  /** the + follows the pointer down a picture track: where nothing is, or at the end of a clip (appended after it) */
   const showPlus = (e: React.PointerEvent, colId: string) => {
     const el = plus.current[colId];
     if (!el || e.target === el) return;
@@ -992,16 +1050,12 @@ export const Storyboard: React.FC<{
     const t = Math.max(t0, timeAtY(e.clientY));
     const list = byTrack.get(colId) ?? [];
     let at: number | null = null;
-    if (colId === SB_TRACK.action) {
-      at = list.some((l) => l.params.kind === 'label' && l.start <= t + 1e-6 && t < l.end - 1e-6) ? null : t;
-    } else {
-      const here = list.filter((l) => l.start <= t + 1e-6 && t < l.end - 1e-6);
-      if (!here.length) at = t;
-      else {
-        // within reach of the end of one: append after it (the nearest end, when several are in view together)
-        const ends = here.map((l) => l.end).filter((en) => (en - t) * pps <= 22).sort((a, b) => b - a);
-        at = ends.length ? ends[0] : null;
-      }
+    const here = list.filter((l) => l.start <= t + 1e-6 && t < l.end - 1e-6);
+    if (!here.length) at = t;
+    else {
+      // within reach of the end of one: append after it (the nearest end, when several are in view together)
+      const ends = here.map((l) => l.end).filter((en) => (en - t) * pps <= 22).sort((a, b) => b - a);
+      at = ends.length ? ends[0] : null;
     }
     if (at === null) { hidePlus(colId); return; }
     // right-aligned in the part of the column that is on screen (the columns can be wider than the panel)
@@ -1019,23 +1073,8 @@ export const Storyboard: React.FC<{
     if (!Number.isFinite(t)) return;
     const r = el.getBoundingClientRect(); // (before it is hidden: a hidden button has no place)
     hidePlus(colId);
-    if (colId === SB_TRACK.action) { setSel([]); setMenu(null); setGhost({ a: t, b: t + MIN_ACTION, typing: true }); return; }
     setSel([]);
     setMenu({ x: r.left, y: r.bottom, t, id: '', kind: 'add', track: colId });
-  };
-  /** a double-click on the empty column: a label of the usual length from there */
-  const labelAt = (e: React.MouseEvent) => {
-    if (e.target !== e.currentTarget) return;
-    const t = timeAtY(e.clientY);
-    setSel([]);
-    setGhost({ a: t, b: t + MIN_ACTION, typing: true });
-  };
-  /** a label over a paragraph (or another label) of the Action column, from time `t` inside it: typed where it will lie. It goes into the
-   *  script after the paragraph (the last line that starts before `t` in its scene) and shows in the preview over the picture */
-  const labelIn = (l: Layer, t: number) => {
-    const a = Math.max(l.start, Math.min(t, l.end - MIN_ACTION));
-    setSel([]); setMenu(null);
-    setGhost({ a, b: a + MIN_ACTION, typing: true });
   };
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -1115,7 +1154,7 @@ export const Storyboard: React.FC<{
       if (!g) return;
       const shown = drawnPps.current; // the scale the clips are drawn at now
       const cur = z.target ?? shown;
-      const n = Math.max(PPS_MIN, Math.min(PPS_MAX, cur * Math.exp(-e.deltaY * 0.01)));
+      const n = Math.max(PPS_MIN, Math.min(PPS_MAX, cur * wheelZoom(e.deltaY, 0.01)));
       if (n === cur) return;
       // the time under the pointer, measured from the grid itself (the column heads above it are not part of the time axis)
       z.t = Math.max(0, (e.clientY - g.getBoundingClientRect().top - TOP) / shown);
@@ -1290,21 +1329,23 @@ export const Storyboard: React.FC<{
     const est = l.params.estimated === true;
     const named = dlg && speaker && !l.params.cont;
     const label = !dlg && l.params.kind === 'label';
+    // a text on a track too narrow for its words: its icon on the colour Edit gives it
+    const icon = label && narrow;
     const rowsFit = Math.max(1, Math.floor((h - (named ? 16 : 6)) / 15));
     return (
       <div key={l.id} data-id={l.id}
-        className={`sb-clip k-${dlg ? 'dialogue' : label ? 'label' : 'action'} ${isSel ? 'sel' : ''} ${cur === l.id ? 'cur' : ''} ${est ? 'est' : ''} ${l.locked ? 'locked' : ''}`}
-        style={{ top: y(l.start), height: h, left: `${(ln.lane / ln.of) * 100}%`, width: `${100 / ln.of}%`, ...(dlg && color ? { ['--sp' as string]: color } : {}) }}
-        title={`${label ? 'label · ' : ''}${r ? `line ${r.line + 1} · ` : ''}${fmt(l.start)} – ${fmt(l.end)} (${(l.end - l.start).toFixed(1)} s)${label ? ' · double-click to change its words · it stays inside its paragraph: Alt-drag to take it out' : dlg ? '' : ' · it stays inside its scene: Alt-drag past it (the scene grows)'}${est ? ' · the script\'s estimate: drag or type a time to set it' : ''}`}
+        className={`sb-clip k-${dlg ? 'dialogue' : label ? 'label' : 'action'} ${icon ? 'icon' : ''} ${isSel ? 'sel' : ''} ${cur === l.id ? 'cur' : ''} ${est ? 'est' : ''} ${l.locked ? 'locked' : ''}`}
+        style={{ top: y(l.start), height: h, left: `${(ln.lane / ln.of) * 100}%`, width: `${100 / ln.of}%`, ...(dlg && color ? { ['--sp' as string]: color } : {}), ...(icon ? { ['--pc' as string]: layerColor(l) } : {}) }}
+        title={`${label ? `text · “${String(l.params.text ?? '')}” · ` : ''}${r ? `line ${r.line + 1} · ` : ''}${fmt(l.start)} – ${fmt(l.end)} (${(l.end - l.start).toFixed(1)} s)${label ? ' · double-click to change its words · it stays inside the paragraph it starts in (else its scene): Alt-drag to take it out · drag sideways to another track' : dlg ? '' : ' · it stays inside its scene: Alt-drag past it (the scene grows)'}${est ? ' · the script\'s estimate: drag or type a time to set it' : ''}`}
         onPointerDown={(e) => clipDown(e, l, 'body')}
         onPointerMove={(e) => { const rc = e.currentTarget.getBoundingClientRect(); hover.current = { id: l.id, t: l.start + ((e.clientY - rc.top) / rc.height) * (l.end - l.start) }; }}
         onPointerLeave={() => { hover.current = null; }}
-        onDoubleClick={(e) => { if (dlg) fitClip(l); else if (label && !l.locked) setEditing(l.id); else labelIn(l, timeAtY(e.clientY)); }}
+        onDoubleClick={() => { if (dlg) fitClip(l); else if (label) { if (!l.locked) setEditing(l.id); } else goTo(r, true); }}
         onContextMenu={(e) => clipMenu(e, l, r?.kind ?? 'dialogue')}>
         <i className="sb-h top" onPointerDown={(e) => clipDown(e, l, 'top')} />
         {editing === l.id ? <LabelInput value={String(l.params.text ?? '')} onCommit={(t) => retext(l, t)} onCancel={() => setEditing(null)} /> : null}
         {named ? <b className="sb-who">{speaker}{l.params.ext ? <small> ({String(l.params.ext)})</small> : null}</b> : null}
-        {editing === l.id ? null : <span className="sb-text" style={{ WebkitLineClamp: rowsFit }}>{String(l.params.text ?? l.params.title ?? '')}</span>}
+        {editing === l.id ? null : icon ? <L.Type className="sb-pic-ico" /> : <span className="sb-text" style={{ WebkitLineClamp: rowsFit }}>{String(l.params.text ?? l.params.title ?? '')}</span>}
         {l.locked ? <L.Lock className="sb-lk" /> : null}
         <i className="sb-h bottom" onPointerDown={(e) => clipDown(e, l, 'bottom')} />
       </div>
@@ -1444,11 +1485,12 @@ export const Storyboard: React.FC<{
                   onPointerDown={(e) => { if (e.button === 0 && !pvOn) { pick(s.id, e); goTo(rowOf.get(s.id)); } }}
                   onContextMenu={(e) => sceneMenu(e, s)}>
                   <button className="sb-clock" title={`${String(s.params.title || s.name)} — the scene's start: click to select it`} onPointerDown={(e) => e.stopPropagation()} onClick={() => { setSel([s.id]); goTo(rowOf.get(s.id)); }}>{fmt(s.start)}</button>
-                  <i className={`sb-se ${dragging ? 'on' : ''}`} title="drag to make the scene longer or shorter: its action paragraphs, labels and pictures keep their place in proportion (Shift: its spoken lines too)"
+                  <i className={`sb-se ${dragging ? 'on' : ''}`} title="drag to make the scene longer or shorter: its action paragraphs, texts and pictures keep their place in proportion (Shift: its spoken lines too)"
                     onPointerDown={(e) => { if (e.button !== 0) return; e.stopPropagation(); e.preventDefault(); setSel([s.id]); begin({ k: 'scene', node: s.script!.node, y0: e.clientY, base: comp, end0: s.end }); }} />
                 </div>
               );
             })}
+            <CacheStrip compId={comp.id} y={y} t0={t0} pps={pps} scroll={scroll} />
           </div>
           {sorted.map((s) => <div key={s.id} className="sb-sep" style={{ top: y(s.start), left: RULER }} />)}
           {sw ? <div className="sb-sweep" style={{ top: y(sw.t0) }}><b>{sw.d > 0 ? '+' : sw.d < 0 ? '−' : ''}{Math.abs(sw.d).toFixed(1)} s</b></div> : null}
@@ -1457,14 +1499,13 @@ export const Storyboard: React.FC<{
           {cols.map((col) => {
             const w = shownW(col.id);
             const narrow = w < (col.pic ? PIC_NARROW : NARROW);
-            const plusHere = col.id === SB_TRACK.action || col.pic;
+            const plusHere = col.pic;
             return (
             <div key={col.id} className={`sb-col ${col.pic ? 't-pic' : `t-${col.id.replace('sb_', '')}`} ${narrow ? 'narrow' : ''}`} style={{ width: w }}
               data-track={col.pic ? col.id : undefined}
-              {...(col.pic ? { onClick: (e: React.MouseEvent) => pictureAt(e, col.id), title: 'click on an empty spot to insert there: generate, a 3D scene, a composition' } : {})}
-              {...(col.id !== SB_TRACK.scene ? { onPointerDown: (e: React.PointerEvent) => colDown(e, col.id) } : {})}
-              {...(plusHere ? { onPointerMove: (e: React.PointerEvent) => showPlus(e, col.id), onPointerLeave: () => hidePlus(col.id) } : {})}
-              {...(col.id === SB_TRACK.action ? { onDoubleClick: labelAt } : {})}>
+              {...(col.pic ? { onClick: (e: React.MouseEvent) => pictureAt(e, col.id), title: 'click on an empty spot to insert there: generate, a text, a composition, a 3D scene (⌘ / Ctrl-drag: a text from a time to a time)' } : {})}
+              {...(col.id !== SB_TRACK.scene ? { onPointerDown: (e: React.PointerEvent) => colDown(e, col.id, !!col.pic) } : {})}
+              {...(plusHere ? { onPointerMove: (e: React.PointerEvent) => showPlus(e, col.id), onPointerLeave: () => hidePlus(col.id) } : {})}>
               {col.id === SB_TRACK.scene
                 ? sorted.map((s) => (
                   <div key={s.id} className={`sb-clip k-scene ${sel.includes(s.id) ? 'sel' : ''} ${s.params.estimated === true ? 'est' : ''}`} style={{ top: y(s.start), height: Math.max(6, (s.end - s.start) * pps) }}
@@ -1483,12 +1524,12 @@ export const Storyboard: React.FC<{
                 </div>
               ) : null}
               {plusHere ? (
-                <button className="sb-plus" style={{ display: 'none' }} ref={(el) => { plus.current[col.id] = el; }} aria-label={col.id === SB_TRACK.action ? 'add a label here' : 'insert here'}
-                  title={col.id === SB_TRACK.action ? 'add a label here' : 'insert here: generate, a 3D scene, a composition'} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => clickPlus(e, col.id)}><L.Plus /></button>
+                <button className="sb-plus" style={{ display: 'none' }} ref={(el) => { plus.current[col.id] = el; }} aria-label="insert here"
+                  title="insert here: generate, a text, a composition, a 3D scene" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => clickPlus(e, col.id)}><L.Plus /></button>
               ) : null}
-              {col.id === SB_TRACK.action && ghost ? (
+              {ghost && ghost.track === col.id ? (
                 <div className="sb-clip k-label ghost" style={{ top: y(ghost.a), height: Math.max(18, (ghost.b - ghost.a) * pps), left: 0, width: '100%' }}>
-                  {ghost.typing ? <LabelInput value="" onCommit={(t) => makeLabel(t, ghost.a, ghost.b)} onCancel={() => setGhost(null)} /> : null}
+                  {ghost.typing ? <LabelInput value="" onCommit={(t) => makeLabel(t, ghost.a, ghost.b, ghost.track)} onCancel={() => setGhost(null)} /> : null}
                 </div>
               ) : null}
             </div>
@@ -1522,8 +1563,9 @@ export const Storyboard: React.FC<{
               <>
                 <div className="sb-menu-h">Insert <small>at {fmt(menu.t)}</small></div>
                 <button onClick={() => { const { t, track } = menu; setMenu(null); generateAt(t, track); }}><L.Sparkles /> Generate</button>
-                <button onClick={() => { const { t, track } = menu; setMenu(null); setDlg({ kind: 'scene3d', t, track }); }}><L.Box /> 3D Scene…</button>
+                {menu.track ? <button onClick={() => { const { t, track } = menu; textAt(t, track!); }}><L.Type /> Text <small>a line of the script</small></button> : null}
                 <button onClick={() => { const { t, track } = menu; setMenu(null); setDlg({ kind: 'comp', t, track }); }}><L.Layers /> Composition…</button>
+                <button onClick={() => { const { t, track } = menu; setMenu(null); setDlg({ kind: 'scene3d', t, track }); }}><L.Box /> 3D Scene…</button>
               </>
             ) : null}
             {menu.kind === 'picture' ? (
@@ -1587,13 +1629,21 @@ export const Storyboard: React.FC<{
               const l = comp.layers.find((x) => x.id === menu.id);
               if (!l?.script) return null;
               const ids = sel.length && sel.includes(menu.id) ? sel.filter((id) => comp.layers.some((q) => q.id === id && !!q.script)) : [menu.id];
-              const what = ids.length > 1 ? 'their timings' : l.params.kind === 'label' ? 'its timing' : l.track === SB_TRACK.action ? 'its timing (and its labels’)' : 'its timing (and its words’)';
+              const what = ids.length > 1 ? 'their timings' : l.params.kind === 'label' ? 'its timing' : l.track === SB_TRACK.action ? 'its timing (and its texts’)' : 'its timing (and its words’)';
               return <>{resetItems(ids, what)}<div className="sb-sepl" /></>;
             })()}
-            {(() => { const l = comp.layers.find((x) => x.id === menu.id); return l && l.track === SB_TRACK.action ? <button onClick={() => labelIn(l, menu.t)}><L.Tag /> Add a label here <small>{fmt(menu.t)} · double-click</small></button> : null; })()}
-            {comp.layers.find((l) => l.id === menu.id)?.gen === 'dialogue' ? <button onClick={() => { word(menu.id, 0, { k: 'even' }); setMenu(null); }}><L.AlignJustify /> Spread the words again</button> : null}
-            <button onClick={() => { split(menu.id, menu.t); setMenu(null); }}><L.Scissors /> Split here <small>{fmt(menu.t)} · S</small></button>
-            <button onClick={() => { const l = comp.layers.find((x) => x.id === menu.id); if (l?.gen === 'dialogue') fitClip(l); setMenu(null); }}><L.ScanSearch /> Zoom in on its words</button>
+            {(() => {
+              const l = comp.layers.find((x) => x.id === menu.id);
+              if (!l) return null;
+              if (isLabel(l)) return <button disabled={!!l.locked} onClick={() => { setEditing(l.id); setMenu(null); }}><L.Pencil /> Change its words <small>double-click</small></button>;
+              return (
+                <>
+                  {l.gen === 'dialogue' ? <button onClick={() => { word(menu.id, 0, { k: 'even' }); setMenu(null); }}><L.AlignJustify /> Spread the words again</button> : null}
+                  <button onClick={() => { split(menu.id, menu.t); setMenu(null); }}><L.Scissors /> Split here <small>{fmt(menu.t)} · S</small></button>
+                  {l.gen === 'dialogue' ? <button onClick={() => { fitClip(l); setMenu(null); }}><L.ScanSearch /> Zoom in on its words</button> : null}
+                </>
+              );
+            })()}
             <button onClick={() => { goTo(rowOf.get(menu.id), true); setMenu(null); }}><L.TextCursor /> Go to the line</button>
             <button onClick={() => { toggleLock(sel.length ? sel : [menu.id]); setMenu(null); }}><L.Lock /> Lock / unlock <small>L</small></button>
             <div className="sb-sepl" />
@@ -1605,7 +1655,7 @@ export const Storyboard: React.FC<{
       ) : null}
     </div>
   );
-};
+});
 
 /** the storyboard's own comp for the stage (made on first use) */
 export const storyboardComp = () => sb.storyboard();

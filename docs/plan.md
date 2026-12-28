@@ -33,9 +33,17 @@ A card holds text and, optionally, pictures. Cards have no type. Meaning comes f
   shared card from a surrounding scope, references in its text use the scope that pulled it in. Cards on other boards and pages are searched
   only when they have [global references](#boards-and-pages) enabled. Two cards with the same name at the same level are
   marked ambiguous.
+  - A reference card works as if its card were there: put a reference to `@maya` in a frame and the cards around it can
+    use `@maya`, even when the original is on another page.
   - A card lists the cards it refers to at its top. Clicking one scrolls to it.
   - Names that match no card are listed in red. Clicking one offers an existing `@name` to replace it, or a new name
     under **Rename**, applied to every occurrence on that card.
+  - A board with bad references shows a red warning badge in the boards list, with the number of cards; clicking it goes to them in
+    turn. The warning icon on the board's toolbar lists the cards: click one to go to it, **✕** to dismiss its warning, or
+    **Dismiss all**. **x dismissed** at the bottom of the list shows the dismissed ones, each with a button to bring it back. Bad references are names that match no card or several, `[[titles]]` with no card, and reference cards or blocks
+    whose original is gone. A dismissed card warns again when another reference on it goes bad.
+  - Names and `[[titles]]` of a card you [rejected](generate.md#results) are red too. They count as bad references, unless the card
+    naming them is a generated result or was rejected itself.
   - Names are shown with a thumbnail of the card they refer to.
 - Pictures are added by pasting or dropping onto the canvas or into a card's text. They are stored in the board's own folder (`boards/<board>/`; a picture that cards on several boards show is in `boards/_shared/`). A card with
   only pictures displays as the picture. With one card selected, pasted or dropped pictures are added to that card.
@@ -58,6 +66,17 @@ Editing:
 - Drag any edge to resize. **+** and **−** change the text size (nothing selected: zoom).
 - Pasting cards asks whether to paste a copy, a reference (a numbered dot that shows and edits the source card) or a link.
 - Copying a card that contains only pictures puts the displayed image on the system clipboard as a PNG.
+
+### Status
+
+Any card, frame or group can be marked **to do** or **done**: **Ctrl/⌘ + T** moves the selected ones on (to do → done → none), or
+right-click → **Status**. The icon is in the card's corner, or on the frame's label; clicking it moves that one on. What is
+done fades (a done frame with everything in it) until the pointer is on it or it is selected.
+
+- Several selected together get the same status: the one least far along moves on, and the rest join it.
+- Selecting a frame marks the frame, not the cards in it. A reference shown as its card marks the original.
+- Chrome keeps **⌘T** (**Ctrl+T** on Windows and Linux) for a new tab in a normal browser window. On a Mac press **Ctrl+T**.
+- AI agents see the status, and can set it.
 
 ## Auto layout
 
@@ -122,7 +141,12 @@ Boards and frames place what is in them by themselves, so cards never need to be
   moves them there (**Alt** copies). Double-click renames.
 - A board or page with the globe icon has **global references**: its `@names` are visible from other boards. The setting is
   off by default.
-- Below the tree is the tag filter, with an all/any switch.
+- A board or page with the lock icon is **local only**: its `@names` work on that board and nowhere else, not even on its own pages or
+  through a reference card on another board, and its voice cards are not used elsewhere. Use it for a board of rejects. It replaces global references: a board is one or the
+  other, or neither. Both are in the board's right-click menu, the canvas menu and the inspector.
+- Right-click a board → **Media folder** sets where its pictures and clips go when they are
+  [added to the footage](generate.md#results).
+- Below the tree are the filters: cards by [verdict](generate.md#results) (approved, rejected, not judged), and tags, with an all/any switch.
 
 ## Menus
 
@@ -135,7 +159,7 @@ Duplicate (**Ctrl+D**), Duplicate as reference (**Ctrl+Shift+D**), Zoom to selec
 ![Canvas menu](screenshots/plan-canvasmenu.webp)
 
 The canvas menu (right-click on empty space) contains: New card here, Add images…, Select all, Fit all in view, Global
-references and Skills….
+references, Local only references and Skills….
 
 ## Timeline
 
@@ -225,7 +249,7 @@ and blocks, make pages, add references, and choose the picture or clip a block p
 The Edit stage has its own tools too: place, move, trim and split clips, set properties, parameters and keyframes, add
 effects and transitions, edit tracks and compositions (see [Edit](edit.md#outside-agents-mcp)).
 
-**Settings** (the gear in the top bar) → **AI agents · Planner (MCP)** shows the address and a ready-made command:
+**Settings** (the gear in the top bar) → **MCP** shows the address and a ready-made command:
 
 ```sh
 claude mcp add --transport http phantasma http://localhost:5170/mcp

@@ -6,10 +6,11 @@
 // Until then the space inside it is like the board's own.
 import * as L from 'lucide-react';
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { fmt, FRAME_H, FRAME_W, type Flow } from '../../core/plan';
+import { fmt, FRAME_H, FRAME_W, statusOf, type Flow } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { Handles, type Edge } from './Card';
 import { scrolls } from './frames';
+import { StatusMark } from './Status';
 
 const PAD = 10;
 
@@ -33,6 +34,8 @@ const EDGES = ['n', 's', 'w', 'e'];
 
 export const FrameView: React.FC<{
   b: BoardItem;
+  /** the board it is on */
+  board: string;
   selected: boolean;
   editing: boolean;
   /** cards are held over it */
@@ -57,8 +60,10 @@ export const FrameView: React.FC<{
   flowKids?: React.ReactNode;
   /** placed by the auto layout of the board or frame it is in (not by its own x / y) */
   placed?: boolean;
-}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block, flow, flowKids, placed }) => {
+}> = ({ b, board, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block, flow, flowKids, placed }) => {
   const w = b.w ?? FRAME_W, h = b.h ?? FRAME_H;
+  const status = statusOf(b);
+  const mark = status ? <StatusMark b={b} at={{ board, id: b.id }} /> : null;
   const view = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   /** whether the content reaches past the bounds; `nx`, `ny`: how far left of / above them; `sw`, `sh`: the scrolled
@@ -111,7 +116,7 @@ export const FrameView: React.FC<{
   return (
     <div
       data-id={b.id}
-      className={`bframe ${flow ? `bflow l-${flow} ${b.w ? 'fixed' : 'hug'}` : ''} ${placed ? 'placed' : ''} ${b.title || block ? 'labelled' : ''} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
+      className={`bframe ${flow ? `bflow l-${flow} ${b.w ? 'fixed' : 'hug'}` : ''} ${placed ? 'placed' : ''} ${b.title || block || status ? 'labelled' : ''} ${status === 'done' ? 'st-done' : ''} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
       style={{ left: placed ? undefined : b.x, top: placed ? undefined : b.y, ...size, '--blk': block?.color } as React.CSSProperties}
       onMouseDown={(e) => { if (!own(e)) return; if (onScrollbar(e)) { e.stopPropagation(); return; } onDown(e); }}
       onContextMenu={(e) => { const t = e.target as HTMLElement; if (own(e)) onContext(e, false); else if (t.parentElement === e.currentTarget && t.classList.contains('bc-resize')) onContext(e, true); }}
@@ -126,6 +131,7 @@ export const FrameView: React.FC<{
         <div className="bf-label bf-block" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); if (block.span) onEdit(true); }}
           title={block.span ? `the section “${block.name}” of the plan timeline: what is put in it is planned for this part of the song\n${selected ? 'drag to move the block' : 'click to select the block'} · double-click to rename the section` : 'the section this block stood for is gone from the plan timeline'}>
           <i className="dot" />
+          {mark}
           <b>{block.name}</b>
           {block.span ? <span className="t">{fmt(block.span.start)} → {fmt(block.span.end)} · {(block.span.end - block.span.start).toFixed(1)} s</span> : null}
           {block.total ? <span className={`n ${block.marked ? 'on' : ''}`} title={`${block.marked} of the ${block.total} picture(s) / clip(s) in it ${block.marked === 1 ? 'is' : 'are'} on the editor timeline in this section`}><L.Film />{block.marked}/{block.total}</span> : null}
@@ -136,8 +142,8 @@ export const FrameView: React.FC<{
             </button>
           ) : null}
         </div>
-      ) : b.title ? (
-        <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{b.title}</div>
+      ) : b.title || mark ? (
+        <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{mark}{b.title}</div>
       ) : null}
       {flow ? <>
         {flowKids}

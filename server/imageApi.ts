@@ -10,8 +10,11 @@ import crypto from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mediaName } from '../src/core/gen';
 import { movedPath } from './boardFiles';
+import { namedFile } from './genFiles';
 import { jobs, killTree, type Tracked } from './jobs';
+import { childEnv, setting, venvPython } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -27,7 +30,8 @@ export const IMAGE_SIZES = [
   { id: '9:16', w: 576, h: 1024, label: '576×1024 (9:16)' },
   { id: '1280', w: 1280, h: 768, label: '1280×768' },
 ];
-const IDLE_MS = 10 * 60_000;
+/** the model goes after this long without pictures (Settings → Machine → Performance) */
+const idleMs = () => setting('perf.idleUnloadMin') * 60_000;
 const NO_ENV = 'no .venv-mflux yet: see the setup at the top of analyze/imgworker.py';
 
 interface Worker {
@@ -46,7 +50,7 @@ const SECS = (G.__mvImgSecs ??= new Map<string, number>());
 
 export function imageApi(root: string, project: string) {
   const dir = path.join(project, 'ideas');
-  const py = () => [path.join(root, '.venv-mflux', 'bin', 'python'), path.join(root, '.venv-mflux', 'Scripts', 'python.exe')].find((f) => fs.existsSync(f));
+  const py = () => { const f = venvPython(root, 'mflux'); return fs.existsSync(f) ? f : undefined; }; // Settings → Machine → Python & models
   let seq = 0;
   const reqs = new Map<string, Req>();
 
@@ -54,7 +58,7 @@ export function imageApi(root: string, project: string) {
     if (G.__mvImgWorker) return G.__mvImgWorker;
     const exe = py();
     if (!exe) throw new Error(NO_ENV);
-    const proc = spawn(exe, [path.join(root, 'analyze', 'imgworker.py')], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const proc = spawn(exe, [path.join(root, 'analyze', 'imgworker.py')], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: childEnv() });
     const w: Worker = { proc, ready: null as any, pending: new Map(), idle: null, busy: 0, chain: Promise.resolve() };
     const tail: string[] = [];
     let readyOk!: () => void, readyFail!: (e: Error) => void;
@@ -118,7 +122,7 @@ export function imageApi(root: string, project: string) {
           w.proc.stdin!.write(JSON.stringify({ ...req, id }) + '\n');
         });
       } finally {
-        if (--w.busy === 0) w.idle = setTimeout(stopWorker, IDLE_MS);
+        if (--w.busy === 0) w.idle = setTimeout(stopWorker, idleMs());
       }
     };
     const p = w.chain.then(run, run);
@@ -160,7 +164,7 @@ export function imageApi(root: string, project: string) {
     const width = clamp(o.width, 1024), height = clamp(o.height, 1024);
     // an edit with no size asked for keeps the source picture's size
     const match = !!o.ref && !o.width && !o.height;
-    const steps = Math.max(1, Math.min(12, Math.round(Number(o.steps)) || 4));
+    const steps = Math.max(1, Math.min(12, Math.round(Number(o.steps)) || setting('gen.localSteps'))); // none asked: Settings → AI → Generation
     const seed = Number.isFinite(Number(o.seed)) ? Math.abs(Math.round(Number(o.seed))) % 2 ** 31 : Math.floor(Math.random() * 2 ** 31);
     // a reference image makes it an edit (DreamLite takes one source image; the result has its size)
     let ref: string | null = null;
@@ -195,6 +199,18 @@ export function imageApi(root: string, project: string) {
     }
     if (p === '/api/plan/generate/status' && req.method === 'GET') {
       send(res, 200, statusOf(String(url.searchParams.get('out') ?? '')));
+      return true;
+    }
+    if (p === '/api/plan/generate/name' && req.method === 'POST') {
+      // a finished picture under a name of its own (`keep`: it was made before and may be shown somewhere: a copy)
+      const o = await body();
+      const out = String(o.out ?? ''), name = mediaName(o.name);
+      const file = path.join(project, out);
+      if (!/^ideas\/gen-[\w-]+\.png$/.test(out) || !name || !fs.existsSync(file)) { send(res, 400, { error: `can't name ${out}` }); return true; }
+      const to = `ideas/${namedFile(project, name, 'png', fs.readFileSync(file))}`;
+      fs.copyFileSync(file, path.join(project, to));
+      if (!o.keep) fs.rmSync(file, { force: true });
+      send(res, 200, { path: to });
       return true;
     }
     if (p === '/api/plan/generate/cancel' && req.method === 'POST') {

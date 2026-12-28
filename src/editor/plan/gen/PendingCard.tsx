@@ -2,16 +2,17 @@
 // and, if it ended badly, why, with what can be done about it.
 import * as L from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import { clockProgress, fmtCost, mediaOf } from '../../../core/gen';
+import { clockProgress, fmtCost, hasPrice, mediaName, mediaOf } from '../../../core/gen';
 import { imageUrl } from '../../../core/plan';
 import type { BoardItem } from '../../../core/types';
 import { editBoard } from '../actions';
 import { pl } from '../state';
 import { showJob } from './Dialogs';
 import { discardProposal, reviewProposals } from './proposal';
+import { isRejectedRef, RejectedLines, useRejected } from './Rejected';
 import { boardOfCard, checkAgain, runAgain, sendProposal, stopJob, useJob } from './watch';
 
-const ICON = { text: L.Type, image: L.Image, video: L.Film };
+const ICON = { text: L.Type, image: L.Image, video: L.Film, audio: L.AudioLines };
 
 function remove(id: string) {
   const board = boardOfCard(id);
@@ -27,7 +28,7 @@ export const PendingBody: React.FC<{ b: BoardItem }> = ({ b }) => {
   const act = (e: React.SyntheticEvent) => e.stopPropagation();
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(g.at)) / 1000));
   const clock = job?.expect ? clockProgress(job.expect, Date.now() - (job.at ?? Date.parse(g.at))) : null;
-  const price = job?.estimate && (job.estimate.usd !== undefined || job.estimate.credits !== undefined) ? fmtCost(job.estimate) : '';
+  const price = hasPrice(job?.estimate) ? fmtCost(job!.estimate) : '';
   if (g.error) {
     return (
       <div className="gc gc-failed">
@@ -44,7 +45,7 @@ export const PendingBody: React.FC<{ b: BoardItem }> = ({ b }) => {
   }
   return (
     <div className="gc">
-      <div className="gc-box" style={g.what === 'text' ? undefined : { aspectRatio: g.aspect ?? 16 / 9 }}>
+      <div className="gc-box" style={g.what === 'text' ? undefined : { aspectRatio: g.aspect ?? (g.what === 'audio' ? 4 : 16 / 9) }}>
         <Icon className="gc-icon" />
         <L.Loader className="spin" />
         <span className="gc-stage">{job?.stage ?? 'waiting'}{job?.progressDetail && <><br />{job.progressDetail}</>}</span>
@@ -71,6 +72,7 @@ export async function sendFromCard(id: string) {
 export const ProposalBody: React.FC<{ b: BoardItem }> = ({ b }) => {
   const p = b.proposal!;
   const [busy, setBusy] = useState(false);
+  const rejected = useRejected(p.spec);
   const Icon = ICON[p.spec.what] ?? L.Sparkles;
   const act = (e: React.SyntheticEvent) => e.stopPropagation();
   const refs = p.spec.refs.filter((r) => r.role !== 'off' && mediaOf(r.src) === 'image').slice(0, 6);
@@ -78,14 +80,16 @@ export const ProposalBody: React.FC<{ b: BoardItem }> = ({ b }) => {
   const review = () => { const board = boardOfCard(b.id); if (board) void reviewProposals(board, [b.id]); };
   return (
     <div className="gc gc-proposal">
-      <div className="gc-box" style={p.spec.what === 'text' ? undefined : { aspectRatio: p.aspect ?? 16 / 9 }}>
+      <div className="gc-box" style={p.spec.what === 'text' ? undefined : { aspectRatio: p.aspect ?? (p.spec.what === 'audio' ? 4 : 16 / 9) }}>
         <Icon className="gc-icon" />
         <L.Bot />
         <span className="gc-stage">proposed by an agent · not sent</span>
       </div>
       <div className="gc-label" title={`${p.gateway} · ${p.spec.model}`}>{p.gateway} · {p.spec.model}{p.count > 1 ? ` ×${p.count}` : ''}{p.cost ? ` · ${p.cost}` : ''}{p.paid ? '' : ' · free'}</div>
+      {mediaName(p.spec.name) ? <div className="gb-note" title="what the result's file will be called"><L.FileImage /> <b>{mediaName(p.spec.name)}</b></div> : null}
       <div className="gc-prompt" title={p.spec.template}>{p.spec.template || '(references only)'}</div>
-      {refs.length ? <div className="gc-refs">{refs.map((r) => <img key={r.src} src={imageUrl(r.src)} alt="" loading="lazy" draggable={false} title={`${r.src} (${r.role.replace('_', ' ')})`} />)}</div> : null}
+      {refs.length ? <div className="gc-refs">{refs.map((r) => <img key={r.src} className={isRejectedRef(rejected, r.src) ? 'rejected' : undefined} src={imageUrl(r.src)} alt="" loading="lazy" draggable={false} title={`${r.src} (${r.role.replace('_', ' ')})`} />)}</div> : null}
+      <RejectedLines list={rejected} />
       <div className="gc-acts" onMouseDown={act} onDoubleClick={act}>
         <button className="accent" disabled={busy} onClick={() => void send()} title={p.paid ? `send it: this is paid for${p.cost ? ` (${p.cost})` : ''}` : 'send it'}><L.Sparkles /> {busy ? 'sending…' : 'Generate'}</button>
         <button onClick={review} title="the whole request: the prompt as sent, references, parameters, size, price"><L.Eye /> Review</button>

@@ -18,6 +18,7 @@ import type { AudioData } from '../../core/audio';
 import { loudness } from './sound';
 import { useLLM } from '../usePersist';
 import { densityColor, runMeaning, useAnalysis, useMeaningBusy, valenceColor } from './analysis';
+import { wheelZoom } from '../wheelZoom';
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 const W = { link: 26, ruler: 50, wave: 56, blocks: 126, bpm: 46, song: 20, track: 92, energy: 72, add: 30, lane: 16, emotion: 44 };
@@ -67,7 +68,7 @@ export const VTimeline: React.FC = () => {
   const lanes = useLx((x) => x.lanes);
   const an = useAnalysis();
   const meaningBusy = useMeaningBusy();
-  const [llm] = useLLM();
+  const [llm] = useLLM('analysis'); // the meaning analysis' model (Settings → AI → Models)
   const vpRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
@@ -137,7 +138,7 @@ export const VTimeline: React.FC = () => {
       const r = vpRef.current!.getBoundingClientRect();
       const cy = e.clientY - r.top;
       const under = st.center + (cy - H / 2) / st.zoom;
-      const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, st.zoom * Math.exp(-e.deltaY * 0.004)));
+      const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, st.zoom * wheelZoom(e.deltaY, 0.004)));
       lx.set({ zoom: z, center: Math.max(-8, under - (cy - H / 2) / z), driver: 'timeline' });
     } else lx.set({ center: Math.max(-8, Math.min(end, st.center + e.deltaY / st.zoom)), driver: 'timeline' });
   };
@@ -395,7 +396,7 @@ export const VTimeline: React.FC = () => {
     const l = LANES.find((x) => x.id === id)!;
     openMenu(e.clientX, e.clientY, [
       { head: l.label },
-      ...(id === 'emotion' ? [{ label: meaningBusy ? 'Analysing…' : 'Analyse meaning (AI)', disabled: meaningBusy, on: () => runMeaning(llm.provider) }] : []),
+      ...(id === 'emotion' ? [{ label: meaningBusy ? 'Analysing…' : 'Analyse meaning (AI)', disabled: meaningBusy, on: () => runMeaning(llm) }] : []),
       { label: 'Hide lane', on: () => toggleLane(id) },
     ]);
   };
@@ -563,7 +564,7 @@ export const VTimeline: React.FC = () => {
                   return <div key={`${b.id}-${sl.i}`} className="vt-emo" style={{ top: m.at * z, height: Math.max(2, m.len * z - 1), width: w, left: (W.emotion - w) / 2, background: valenceColor(sl.valence) }} title={`${b.sem!.emotions.join(', ')} · valence ${sl.valence.toFixed(2)} · intensity ${sl.intensity.toFixed(2)}\n${m.text}`} />;
                 })) : null}
               </div>
-              {!an.blocks.some((b) => b.sem) ? <button className="vt-analyse" disabled={meaningBusy} onClick={() => runMeaning(llm.provider)} title="AI meaning analysis: emotion, imagery, narrative, clichés (cached per block)">{meaningBusy ? '…' : 'analyse'}</button> : null}
+              {!an.blocks.some((b) => b.sem) ? <button className="vt-analyse" disabled={meaningBusy} onClick={() => runMeaning(llm)} title="AI meaning analysis: emotion, imagery, narrative, clichés (cached per block)">{meaningBusy ? '…' : 'analyse'}</button> : null}
             </div>
           ) : null}
 

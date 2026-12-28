@@ -9,7 +9,8 @@ import { handlesAt, type Handle } from '../core/curve';
 import { isAnimated, paramLabel, setKey, type ParamDef } from '../core/params';
 import { COMP_PARAMS } from '../comp/common';
 import { effectDef } from '../comp/effects';
-import { effectsOf } from '../core/effects';
+import { effectRowIds, effectsOf } from '../core/effects';
+import { pathKey } from '../core/maskPath';
 import { isRemapped, timeDef } from '../core/remap';
 import { containerOf } from '../core/timeline';
 import type { Easing, Keyframe, Layer, ParamMap, Project } from '../core/types';
@@ -66,6 +67,20 @@ export function layerTracks(l: Layer): KeyTrack[] {
   return out;
 }
 
+/** the clip's path for a Properties panel row id ("p.x", "m0.feather", "m0.s1.path", "fx.<type>[#n].<key>"), if it is a param */
+export function rowPath(l: Layer, id: string): string | undefined {
+  if (id.startsWith('p.')) return id.replace(/#\d+$/, '');
+  const shape = id.match(/^m(\d+)\.s(\d+)\.path$/);
+  if (shape) {
+    const m = l.masks[+shape[1]], s = m?.shapes?.[+shape[2]];
+    return s && `m.${m.id}.${pathKey(s.id)}`;
+  }
+  const mask = id.match(/^m(\d+)\.(.+)$/);
+  if (mask) { const m = l.masks[+mask[1]]; return m && `m.${m.id}.${mask[2]}`; }
+  const fx = effectsOf(l), at = effectRowIds(fx).findIndex((r) => id.startsWith(`${r}.`));
+  return at < 0 ? undefined : `e.${fx[at].id}.${id.slice(id.lastIndexOf('.') + 1)}`;
+}
+
 /** the param map a path points into: the clip's own, a mask's or an effect's */
 export function paramMap<L extends Layer | Draft<Layer>>(l: L, path: string): L['params'] | undefined {
   if (path.startsWith('p.')) return l.params;
@@ -114,7 +129,9 @@ export function keyDrag(refs: KeyRef[], dup: boolean, merge: string): (dt: numbe
     const j = l.keys.findIndex((k) => Math.abs(k.t - r.t) < EPS);
     if (j >= 0) l.at.add(j);
   }
-  return (dt) => {
+  const first = Math.min(...refs.map((r) => r.t));
+  return (by) => {
+    const dt = Math.max(by, -first); // the earliest key stops at 0, and the others keep their distance to it
     const fps = store.state.project.fps;
     const to = (t: number) => Math.max(0, onFrame(t + dt, fps));
     writeKeys([...lists.values()].map((l) => {

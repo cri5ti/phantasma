@@ -5,9 +5,10 @@ import { stemName } from '../../core/daw';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { parseLRC } from '../../core/lyrics';
-import { applyRawText, applyTemplate, blocksFromTimed, compileExport, diffLines, lineTimes, lyricWords, sheetToText, sid, structureText, TEMPLATES, EXPORT_DEFAULTS } from '../../core/sheet';
+import { applyRawText, applyTemplate, blocksFromTimed, compileExport, diffLines, lineTimes, lyricWords, sheetToText, sid, structureText, TEMPLATES, exportOptsOf } from '../../core/sheet';
 import type { LyricSheet, WordTag } from '../../core/types';
 import { store, useStore } from '../store';
+import { useSetting } from '../settingsStore';
 import { useDismiss } from '../useDismiss';
 import { adoptSongTiming, alignSheet, seedFromSong, takeSongTempo, transcript } from './actions';
 import { focusChat } from './Chat';
@@ -104,11 +105,14 @@ async function copy(text: string, what: string) {
 
 export const ExportPanel: React.FC = () => {
   const s = useSheet();
-  const out = useMemo(() => compileExport(s), [s]);
-  const o = { ...EXPORT_DEFAULTS, ...s.exportOpts };
+  // the limits a sheet has not set are the project's (Settings → Project → Lyrics → Lyric sheet)
+  const styleLimit = useSetting('sheet.styleLimit'), lyricsLimit = useSetting('sheet.lyricsLimit');
+  const out = useMemo(() => compileExport(s, { styleLimit, lyricsLimit }), [s, styleLimit, lyricsLimit]);
+  const o = exportOptsOf(s, { styleLimit, lyricsLimit });
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, () => lx.set({ panel: null }));
-  const setO = (p: Partial<typeof o>) => editSheet((d) => { d.exportOpts = { ...o, ...p }; });
+  // only what is changed becomes the sheet's own (a limit left alone keeps following the project)
+  const setO = (p: Partial<typeof o>) => editSheet((d) => { d.exportOpts = { layers: o.layers, gaps: o.gaps, energy: o.energy, styleLimit: s.exportOpts?.styleLimit, lyricsLimit: s.exportOpts?.lyricsLimit, ...p }; });
   const over = (n: number, lim: number) => (lim && n > lim ? 'over' : '');
   return (
     <div className="lx-modal-bg">

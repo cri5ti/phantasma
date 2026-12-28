@@ -64,15 +64,22 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_get_board',
-    description: 'The cards on a board, as a tree in layout order: frames with what they hold indented under them; ids, titles, text, tags, metadata, picture descriptions, links, references (with the section or card they stand for). Boards and frames lay out what is in them by themselves (a row, a column, or rows that wrap): order is what you control, not positions.',
+    description: 'The cards on a board, as a tree in layout order: frames with what they hold indented under them; ids, titles, text, tags, metadata, picture descriptions, links, references (with the section or card they stand for). Boards and frames lay out what is in them by themselves (a row, a column, or rows that wrap): order is what you control, not positions. Its "Validation" line says whether cards on it have bad references (plan_validate_board: which, and why).',
+    params: { board: BOARD },
+    readOnly: true,
+  },
+  {
+    name: 'plan_validate_board',
+    description: 'What is wrong on a board: each card with bad references and why each stands for nothing — an @name no card has, that is not seen from there, or that several cards share; a [[Title]] with no card on the board; a reference card or block whose card or section is gone — and each card whose words name a card the person rejected. Those the person dismissed are listed apart: leave them unless asked. plan_get_board already says whether there is anything to look up here.',
     params: { board: BOARD },
     readOnly: true,
   },
   {
     name: 'plan_find_cards',
-    description: 'Search cards on every board (or one): by words in their title, text, metadata or picture descriptions (all words must match, any case), by #tags (all must match), and/or only cards with pictures. Returns one line per card with its board.',
+    description: 'Search cards on every board (or one): by words in their title, text, metadata or picture descriptions (all words must match, any case), by #tags (all must match), by the person\'s verdict, and/or only cards with pictures. Returns one line per card with its board.',
     params: {
       query: { type: 'string' }, tags: IDS, board: { type: 'string', description: 'only this board (id or name)' },
+      verdict: { type: 'string', enum: ['approved', 'rejected', 'open'], description: 'only cards the person approved / rejected, or generated ones not judged yet (open)' },
       pictures: { type: 'boolean', description: 'only cards with pictures' }, limit: { type: 'integer', description: 'at most this many (default 60)' },
     },
     readOnly: true,
@@ -168,10 +175,12 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
 
   {
     name: 'plan_add_to_footage',
-    description: 'Add the pictures / clips of cards to the footage (so edit_add_clips can place them; they show in Media; this cannot be undone). Generated ones are linked into footage/generated/ (the card keeps its file). Pictures the person put on the board themselves (ideas/…) are MOVED there: the file leaves ideas/ and the cards showing it follow. A separate step from approving: approving (the person\'s mark, #approved) does not do this, and you cannot approve for the person. Generated cards that are not approved are not added until the person has said so: the call fails naming them, you ask, and only after a yes you repeat it with use_unapproved: true. Returns the media id of each file.',
+    description: 'Add the pictures / clips of cards to the footage (so edit_add_clips can place them; they show in Media; this cannot be undone). They go to the folder of the media folders the board is set to (plan_set_media_folder; none set: media/generated/) unless you name another, under the name the file has unless you give one. Generated ones are linked there (the card keeps its file). Pictures the person put on the board themselves are MOVED there: the file leaves the board\'s folder and the cards showing it follow. A separate step from approving: approving (the person\'s mark on the card) does not do this, and you cannot approve for the person. Generated cards that are not approved are not added until the person has said so: the call fails naming them, you ask, and only after a yes you repeat it with use_unapproved: true. Returns the media id of each file.',
     params: {
       board: BOARD, ids: { ...IDS, description: 'the cards (all their pictures / clips that are not footage yet are added)' },
       image: { type: 'string', description: 'with one card: only this picture / clip (path)' },
+      name: { type: 'string', description: 'what to call the file in the footage, without extension (default: the name it has; several files are numbered; a name that is taken gets a few random characters)' },
+      folder: { type: 'string', description: 'the folder in the media folders, e.g. "scene 2" (made if it is not there; default: the board\'s)' },
       use_unapproved: { type: 'boolean', description: 'set true ONLY after the person said you may use cards they have not approved' },
     },
     required: ['ids'],
@@ -182,8 +191,14 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'plan_create_board',
     description: 'Make a new board (optionally open it). Returns its id.',
-    params: { name: { type: 'string' }, open: { type: 'boolean', description: 'open it on screen (default false)' } },
+    params: { name: { type: 'string' }, open: { type: 'boolean', description: 'open it on screen (default false)' }, media_folder: { type: 'string', description: 'where its pictures and clips go when they are added to the footage, e.g. "scene 2" (see plan_set_media_folder)' } },
     required: ['name'],
+  },
+  {
+    name: 'plan_set_media_folder',
+    description: 'Set the folder (in the media folders) that pictures and clips of a board go to when they are added to the footage, e.g. "scene 2" for the board of scene 2: plan_add_to_footage, the person\'s To footage button and placing on the timeline all start from it. Its pages use it too unless they have their own. Footage already added stays where it is.',
+    params: { board: BOARD, folder: { type: 'string', description: 'a folder name or path in the media folders ("" = back to the usual one)' } },
+    required: ['folder'],
   },
   {
     name: 'plan_rename_board',
@@ -219,7 +234,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_update_cards',
-    description: 'Change cards on a board: title, text (replace or append; replacing keeps the pictures on the card), tags, metadata, the pictures it shows (a new order, or fewer). On a reference card or a block, title and text go to the card or section it stands for. To move cards or change their order use plan_put_in_frame.',
+    description: 'Change cards on a board: title, text (replace or append; replacing keeps the pictures on the card), tags, metadata, status (to do / done), the pictures it shows (a new order, or fewer). On a reference card or a block, title and text go to the card or section it stands for. To move cards or change their order use plan_put_in_frame.',
     params: {
       board: BOARD,
       items: {
@@ -230,6 +245,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
             id: { type: 'string' }, title: { type: 'string' }, text: { type: 'string', description: 'new words; the card\'s pictures stay' }, append_text: { type: 'string' },
             drop_pictures: { type: 'boolean', description: 'with text: remove the card\'s pictures too' }, pictures: { ...IDS, description: 'the card\'s pictures / clips (paths) in the order to show them; those left out are taken off the card (the files stay)' },
             tags: IDS, meta: META,
+            status: { type: 'string', enum: ['todo', 'done', 'none'], description: 'the to-do mark on a card, frame or group: still to do, done (it fades), or none. Set it when the person asks, or for work they gave you' },
             layout: { type: 'object', description: `${LAYOUT_NOTE} w: width; x, y: place it absolutely there (out of the auto layout); absolute: false puts it back into the auto layout`, properties: { w: { type: 'number' }, x: { type: 'number' }, y: { type: 'number' }, absolute: { type: 'boolean' } } },
           },
           required: ['id'],
@@ -355,17 +371,18 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
     description: 'Make a picture with the editor\'s local picture model (free, on this computer, started at once) from a prompt — or, with edit, change an existing picture by instruction — and put it on a card (a new card unless card is given). Waits until it is made (a few seconds each).',
     params: {
       board: BOARD, card: { type: 'string', description: 'put the picture(s) on this card' }, prompt: { type: 'string' },
+      name: { type: 'string', description: 'what to call the result\'s file: short and telling, letters, numbers, - and _ , e.g. "scene2-shot3-wide" (no extension; a name that is taken gets a few random characters). It is what the file is called on the card, in the footage and on the timeline: always give one' },
       edit: { type: 'string', description: 'path of a picture to edit by the prompt (it keeps its size)' },
       width: { type: 'integer' }, height: { type: 'integer', description: 'default 1024×1024' }, count: { type: 'integer', description: '1–4 (default 1)' },
     },
-    required: ['prompt'],
+    required: ['prompt', 'name'],
   },
   // ---- generation through gateways: prepared by an agent, sent by the person ---------------------------------------
   {
     name: 'plan_list_generation_models',
-    description: 'What the generation gateways and their picture / video models can do: which gateways are set up (and which cost money), each model with its tags, list price and the references it takes (first frame, reference pictures…). With model: that model\'s parameters in full (names, choices, ranges, defaults) and what each reference may be used as. Read this before plan_prepare_generation.',
+    description: 'What the generation gateways and their picture / video / audio models can do: which gateways are set up (and which cost money), each model with its tags, list price and the references it takes (first frame, reference pictures…). With model: that model\'s parameters in full (names, choices, ranges, defaults) and what each reference may be used as. Read this before plan_prepare_generation.',
     params: {
-      what: { type: 'string', enum: ['image', 'video'], description: 'default: both' },
+      what: { type: 'string', enum: ['image', 'video', 'audio'], description: 'default: all' },
       gateway: { type: 'string', description: 'one gateway (openai, apimart, local, fake…)' },
       model: { type: 'string', description: 'one model id, for its full parameters' },
     },
@@ -376,7 +393,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
     name: 'plan_list_generations',
     description: 'What was generated before in this project, newest first: id, when, model, status, size, cost, the prompt, the result files (project paths you can use as references or plan_view_images) and the card it is on. Also shows a generation the person has just confirmed, while it runs.',
     params: {
-      what: { type: 'string', enum: ['image', 'video', 'text'] },
+      what: { type: 'string', enum: ['image', 'video', 'audio', 'text'] },
       status: { type: 'string', enum: ['running', 'done', 'error', 'cancelled'] },
       model: { type: 'string', description: 'part of a model id' },
       search: { type: 'string', description: 'words of the prompt' },
@@ -395,49 +412,51 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_prepare_generation',
-    description: 'Propose a picture or video generation for the person to confirm. Nothing is sent, and you cannot send it: this builds the request exactly as the Generate bar does (@card = the selected cards, @name = a card titled @name, [[Title]] a card of the board; pictures pasted as ![](ideas/file.png) become references), puts it on the board as a PROPOSAL CARD (right after the cards it is made from unless you say where: in, after, block, frame), opens its review, and returns the expanded prompt, the references with their uses, the parameters, the shape and the cost, with every error and warning. The person sends it from the card or the review, or discards it; closing the review keeps the card on the board to decide later (also after a reload), so you may propose several in a row and the person can send them one at a time. Once sent, the card waits for the result and then shows it; plan_list_generations shows it too. THIS CALL WAITS: it returns once the person has sent or discarded it and the generation has ended, saying DONE (with the result files and the card), FAILED (with the error) or CANCELLED (discarded, or stopped); the person has to act in the editor and generation takes a while (the answer gives an estimate: pictures tens of seconds, videos minutes), so if `wait` seconds pass first it answers STILL IN PROGRESS with ids for plan_wait_generations. To propose several to be decided one by one, pass wait: 0 to each and wait for them together afterwards. Never propose the same request again while one is still open. GENERATED cards the person has not APPROVED (no #approved tag; #rejected ones even less) are not used as references until the person has said so: the call fails naming them, you ask the person, and only after a yes you repeat it with use_unapproved: true. Use plan_list_generation_models first to pick a gateway, model and valid parameters. Without gateway the editor\'s current one is used (nothing chosen yet: "fake", a free mock that makes placeholder files).',
+    description: 'Propose a picture, video or audio (spoken lines / dialogue) generation for the person to confirm. Audio: the words are written one turn a line as @Name: [delivery tag] words (e.g. @Daniel: [muttering] Give me a break…), usually just @card on a card holding those lines; each speaker\'s voice is a card titled @Name with a line "voice_id: …" in its text (or voice_id metadata); that card\'s other words are not sent. Nothing is sent, and you cannot send it: this builds the request exactly as the Generate bar does (@card = the selected cards, @name = a card titled @name, [[Title]] a card of the board; pictures pasted as ![](ideas/file.png) become references), puts it on the board as a PROPOSAL CARD (right after the cards it is made from unless you say where: in, after, block, frame), opens its review, and returns the expanded prompt, the references with their uses, the parameters, the shape and the cost, with every error and warning. The person sends it from the card or the review, or discards it; closing the review keeps the card on the board to decide later (also after a reload), so you may propose several in a row and the person can send them one at a time. Once sent, the card waits for the result and then shows it; plan_list_generations shows it too. THIS CALL WAITS: it returns once the person has sent or discarded it and the generation has ended, saying DONE (with the result files and the card), FAILED (with the error) or CANCELLED (discarded, or stopped); the person has to act in the editor and generation takes a while (the answer gives an estimate: pictures tens of seconds, videos minutes), so if `wait` seconds pass first it answers STILL IN PROGRESS with ids for plan_wait_generations. To propose several to be decided one by one, pass wait: 0 to each and wait for them together afterwards. Never propose the same request again while one is still open. GENERATED cards the person has not APPROVED (each says so in plan_get_board; rejected ones even less) are not used as references until the person has said so: the call fails naming them, you ask the person, and only after a yes you repeat it with use_unapproved: true. Use plan_list_generation_models first to pick a gateway, model and valid parameters. Without gateway the editor\'s current one is used: the one chosen in the editor, else "fake", a free mock that makes placeholder files (name a real gateway to make real ones).',
     params: {
-      what: { type: 'string', enum: ['image', 'video'] },
+      what: { type: 'string', enum: ['image', 'video', 'audio'] },
       prompt: { type: 'string', description: 'the words, with @card / @name / [[Title]] / pasted pictures as above' },
-      wait: { type: 'integer', minimum: 0, maximum: 900, description: 'seconds this call may wait for the outcome (default 120; 0 = answer at once and use plan_wait_generations later)' },
+      name: { type: 'string', description: 'what to call the result\'s file: short and telling, letters, numbers, - and _ , e.g. "scene2-shot3-wide" (no extension; a name that is taken gets a few random characters). It is what the file is called on the card, in the footage and on the timeline: always give one' },
+      wait: { type: 'integer', minimum: 0, maximum: 7200, description: 'seconds this call may wait for the outcome (default 120, at most 900, unless the editor\'s settings say otherwise; 0 = answer at once and use plan_wait_generations later)' },
       gateway: { type: 'string' },
       model: { type: 'string', description: 'model id (default: the one the editor has chosen for the gateway)' },
       params: { type: 'object', description: 'the model\'s parameters by key (aspect_ratio, resolution, duration…); only what you set is sent. A video made from cards inside a block is as long as the block unless you set duration' },
       roles: { type: 'object', additionalProperties: { type: 'string', enum: ['reference', 'first_frame', 'last_frame', 'mask', 'video', 'audio', 'off'] }, description: 'what a reference picture is used as, by its path (default: reference)' },
       select: { ...IDS, description: 'card ids on the board that @card stands for (default: what is selected in the editor)' },
-      count: { type: 'integer', description: 'requests to make, 1–8 (default 1); each is paid for' },
+      count: { type: 'integer', description: 'requests to make, 1–8 unless the editor\'s settings allow another number (default 1); each is paid for' },
       use_unapproved: { type: 'boolean', description: 'set true ONLY after the person said you may use generated cards they have not approved (the answer names them when you must ask)' },
       ...GEN_PLACE,
       board: BOARD,
     },
-    required: ['what', 'prompt'],
+    required: ['what', 'prompt', 'name'],
     mcpOnly: true,
   },
   {
     name: 'plan_prepare_generation_batch',
-    description: 'Propose several generations at once, pictures and / or videos, for the person to confirm. Each item is exactly a plan_prepare_generation request (the same prompt syntax, gateway, model, params, roles, select and count, the same checks and the same cost), and nothing is sent: each becomes a proposal card on the board, and the editor opens one review with a tab for each, where the person sends each one by itself, all in one go, or discards them; closing the review keeps the cards to decide later. The answer lists every item as plan_prepare_generation does, with its errors and warnings, its card, and the total cost. Every item says what it makes ("image" or "video"); a batch may mix both, and videos are paid for and slow, so name the gateway and model per item when mixing (a gateway or model at the top level applies to every item that names none, and must make what that item is). Each item may say where its card goes (in, after, block, frame: as in plan_add_cards); items going to the same place follow one another in order. All items are checked first: if one is wrong, none is shown and the error says which. Top-level gateway, model and params are what every item starts from; an item\'s own values win (params are merged key by key). Use plan_list_generation_models first to pick a gateway, model and valid parameters. THIS CALL WAITS: it returns once the person has confirmed or discarded the request and the generation has ended, saying DONE (with the result files and the card), FAILED (with the error) or CANCELLED (the person did not send it, or stopped it); the person has to act in the editor and generation takes a while (the answer gives an estimate: pictures tens of seconds, videos minutes), so if `wait` seconds pass first it answers STILL IN PROGRESS with ids for plan_wait_generations. Never prepare the same request again while one is still in progress.',
+    description: 'Propose several generations at once, pictures, videos and / or audio, for the person to confirm. Each item is exactly a plan_prepare_generation request (the same prompt syntax, gateway, model, params, roles, select and count, the same checks and the same cost), and nothing is sent: each becomes a proposal card on the board, and the editor opens one review with a tab for each, where the person sends each one by itself, all in one go, or discards them; closing the review keeps the cards to decide later. The answer lists every item as plan_prepare_generation does, with its errors and warnings, its card, and the total cost. Every item says what it makes ("image", "video" or "audio"); a batch may mix both, and videos are paid for and slow, so name the gateway and model per item when mixing (a gateway or model at the top level applies to every item that names none, and must make what that item is). Each item may say where its card goes (in, after, block, frame: as in plan_add_cards); items going to the same place follow one another in order. All items are checked first: if one is wrong, none is shown and the error says which. Top-level gateway, model and params are what every item starts from; an item\'s own values win (params are merged key by key). Use plan_list_generation_models first to pick a gateway, model and valid parameters. THIS CALL WAITS: it returns once the person has confirmed or discarded the request and the generation has ended, saying DONE (with the result files and the card), FAILED (with the error) or CANCELLED (the person did not send it, or stopped it); the person has to act in the editor and generation takes a while (the answer gives an estimate: pictures tens of seconds, videos minutes), so if `wait` seconds pass first it answers STILL IN PROGRESS with ids for plan_wait_generations. Never prepare the same request again while one is still in progress.',
     params: {
-      wait: { type: 'integer', minimum: 0, maximum: 900, description: 'seconds this call may wait for the outcome (default 120; 0 = answer at once and use plan_wait_generations later)' },
+      wait: { type: 'integer', minimum: 0, maximum: 7200, description: 'seconds this call may wait for the outcome (default 120, at most 900, unless the editor\'s settings say otherwise; 0 = answer at once and use plan_wait_generations later)' },
       items: {
         type: 'array',
         minItems: 1,
-        maxItems: 20,
-        description: 'the requests, at most 20, in the order of the tabs',
+        maxItems: 200,
+        description: 'the requests, at most 20 unless the editor\'s settings allow another number, in the order of the tabs',
         items: {
           type: 'object',
           properties: {
-            what: { type: 'string', enum: ['image', 'video'], description: 'what this item makes' },
+            what: { type: 'string', enum: ['image', 'video', 'audio'], description: 'what this item makes' },
             prompt: { type: 'string', description: 'the words, with @card / @name / [[Title]] / pasted pictures as in plan_prepare_generation' },
+            name: { type: 'string', description: 'what to call the result\'s file: short and telling, letters, numbers, - and _ , e.g. "scene2-shot3-wide" (no extension; a name that is taken gets a few random characters). It is what the file is called on the card, in the footage and on the timeline: always give one' },
             gateway: { type: 'string' },
             model: { type: 'string', description: 'model id (default: the batch\'s, else the one the editor has chosen for the gateway)' },
             params: { type: 'object', description: 'the model\'s parameters by key (aspect_ratio, resolution, size…); only what is set is sent' },
             roles: { type: 'object', additionalProperties: { type: 'string', enum: ['reference', 'first_frame', 'last_frame', 'mask', 'video', 'audio', 'off'] }, description: 'what a reference picture is used as, by its path (default: reference)' },
             select: { ...IDS, description: 'card ids on the board that @card stands for in this item (default: what is selected in the editor)' },
-            count: { type: 'integer', description: 'requests to make from this item, 1–8 (default 1); each is paid for' },
+            count: { type: 'integer', description: 'requests to make from this item, 1–8 unless the editor\'s settings allow another number (default 1); each is paid for' },
             use_unapproved: { type: 'boolean', description: 'set true ONLY after the person said you may use generated cards they have not approved (the answer names them when you must ask)' },
             ...GEN_PLACE,
           },
-          required: ['what', 'prompt'],
+          required: ['what', 'prompt', 'name'],
         },
       },
       gateway: { type: 'string', description: 'for every item that names none' },
@@ -456,7 +475,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
     description: 'Keep waiting for generations you prepared (plan_prepare_generation / plan_prepare_generation_batch) that were still in progress when that call stopped waiting. Give the request ids it listed (or generation ids from plan_list_generations); with none, every request that is still waiting for the person or running. Returns when they have all ended, each DONE (result files, card), FAILED (error) or CANCELLED, or after `wait` seconds with STILL IN PROGRESS, where each stands and how long it is expected to take.',
     params: {
       ids: { type: 'array', items: { type: 'string' }, description: 'request ids (reqN-xxxx) or generation ids' },
-      wait: { type: 'integer', minimum: 0, maximum: 900, description: 'seconds to wait (default 120; 0 = just report where things stand)' },
+      wait: { type: 'integer', minimum: 0, maximum: 7200, description: 'seconds to wait (default 120, at most 900, unless the editor\'s settings say otherwise; 0 = just report where things stand)' },
     },
     readOnly: true,
     mcpOnly: true,

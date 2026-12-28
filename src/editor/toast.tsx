@@ -1,6 +1,7 @@
 // A short note at the bottom of the window ("Pasted 3 properties") that goes by itself; "⚠ …" in the error colour.
 // And tips: a how-to that shows the first time a tool is used, stays until closed, and is remembered (localStorage).
 import React, { useSyncExternalStore } from 'react';
+import { getSetting } from './settingsStore';
 
 let msg: string | null = null;
 let help: string[] | null = null;
@@ -12,7 +13,9 @@ const showTip = (v: string[] | null) => { help = v; subs.forEach((f) => f()); };
 export function toast(text: string) {
   clearTimeout(timer);
   show(text);
-  timer = window.setTimeout(() => show(null), text.startsWith('⚠') ? 6000 : 3500);
+  // how long: Settings → General → Interface
+  const secs = text.startsWith('⚠') ? getSetting('ui.toastErrorSecs') : getSetting('ui.toastSecs');
+  timer = window.setTimeout(() => show(null), secs * 1000);
 }
 
 /** a how-to, once ever per `key` (a tip that was shown before, or can't be remembered, doesn't show) */

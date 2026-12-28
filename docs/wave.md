@@ -5,7 +5,7 @@
 The Wave stage edits one piece of audio, down to the single sample: a block from the [DAW](daw.md), a video clip's own
 sound, or the project's song. It covers cuts, copy and paste, silence, crop, reverse, gain, normalize, fades, and a volume curve drawn over the
 waveform. Nothing is written to a file until the edit is baked. Until then the edit is a list of pieces of the source
-audio plus a curve, saved in `mv.project.json` and undoable.
+audio plus a curve, saved in `phantasma.json` and undoable.
 
 ## Opening audio
 
@@ -88,8 +88,8 @@ level stays where they are. −60 dB means silence.
 
 **Bake** renders the edit into a WAV and uses it:
 
-- **A clip's sound** (audio clip or video clip) is saved in `_phantasma/daw/baked/`, and the clip plays the file.
-- **A block's edit** is saved in `_phantasma/daw/baked/`, and the blocks that played the edit play the file. The block
+- **A clip's sound** (audio clip or video clip) is saved in `media/audio/baked/`, and the clip plays the file.
+- **A block's edit** is saved in `media/audio/baked/`, and the blocks that played the edit play the file. The block
   keeps a note of which stretches of which stems the file came from, so lyrics that follow a vocal stem stay on it.
 - **The song's edit** is saved next to the song, analysed (loudness, bands, beats, sections) and becomes the project's
   song. The tempo map, markers, cues and timed lyrics move with the audio: anything that was cut is removed, and

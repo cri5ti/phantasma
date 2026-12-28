@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFcpxml, videoAssets, type FcpAsset } from '../src/core/fcpxml';
-import { mediaFolders } from './mediaFolders';
+import { firstMediaDir } from './mediaFolders';
+import { BACKUP_DIR, DERIVED_DIR, WORK_DIR } from './layout';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
-const SKIP = new Set(['_phantasma', 'node_modules', 'out']);
+const SKIP = new Set([WORK_DIR, BACKUP_DIR, DERIVED_DIR, 'node_modules', 'out']);
 const MEDIA = /\.(mp4|mov|webm|mkv|m4v|png|jpe?g|webp|gif)$/i;
 const TIMELINE = /\.fcpxmld?$/i;
 /** in the first lines of the files we write */
@@ -58,7 +59,7 @@ function locate(project: string, a: FcpAsset, from: string): { rel: string; copi
     .sort((x, y) => score(y) - score(x));
   if (same.length) return { rel: same[0], copied: false };
   if (!there) return null;
-  const folder = mediaFolders(project).folders.find((f) => !MEDIA.test(f)) ?? 'footage';
+  const folder = firstMediaDir(project);
   const ext = path.extname(name), stem = name.slice(0, -ext.length || undefined);
   let rel = `${folder}/imported/${name}`;
   for (let i = 2; fs.existsSync(path.join(project, rel)); i++) rel = `${folder}/imported/${stem}-${i}${ext}`;

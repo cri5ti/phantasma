@@ -14,6 +14,7 @@
 // only, so scripts/html.mjs runs it with node directly.
 import fs from 'node:fs';
 import path from 'node:path';
+import { setting } from './settings';
 
 export interface HtmlInfo {
   width: number;
@@ -46,12 +47,14 @@ export interface FrameReq {
   params?: Record<string, string>;
 }
 
-export const MAX_SIDE = 8192;
+/** the largest picture side taken (Settings → Machine → Performance) */
+export const maxSide = () => setting('perf.maxSide');
 const ORIGIN = 'http://mv.local';
 const LIB = '@/';
 const MAX_FILES = 4;
-/** pages of one animation working at once (a render asks for a few frames ahead) */
-const POOL = Number(process.env.MV_HTML_PAGES) || 3;
+/** pages of one animation working at once (a render asks for a few frames ahead): Settings → Machine → Performance
+ *  (else MV_HTML_PAGES in a .env), read when a page is wanted */
+const pool = () => setting('perf.htmlPages');
 const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8', json: 'application/json', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml',
@@ -71,11 +74,11 @@ export function listHtml(dir: string, rel = ''): string[] {
   }).sort();
 }
 
-/** a program that can run the pages: MV_CHROME, Chrome where it usually is, else the one Playwright installed */
+/** a program that can run the pages: Settings → Machine → Tools (else MV_CHROME in .env), Chrome where it usually is */
 export function findChrome(): string | null {
-  const env = process.env.MV_CHROME?.trim();
+  const set = setting('tool.chrome').trim();
   const found = [
-    env,
+    set,
     process.platform === 'darwin' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     process.platform === 'win32' && path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Google/Chrome/Application/chrome.exe'),
     process.platform === 'win32' && path.join(process.env['LOCALAPPDATA'] ?? '', 'Google/Chrome/Application/chrome.exe'),
@@ -173,7 +176,7 @@ export class HtmlCapture {
   /** the browser is not kept for long when nothing asks for pictures */
   private touch() {
     if (this.idle) clearTimeout(this.idle);
-    this.idle = setTimeout(() => void this.close(), 5 * 60_000);
+    this.idle = setTimeout(() => void this.close(), setting('perf.chromeIdleMin') * 60_000); // Settings → Machine → Performance
     this.idle.unref?.();
   }
 
@@ -251,12 +254,12 @@ export class HtmlCapture {
     return this.add(file);
   }
 
-  /** the page that can take a frame soonest: an idle one, a new one while there are fewer than POOL, else the one with the shortest line. It is taken (busy) at once: requests asked together must not all find the same page idle */
+  /** the page that can take a frame soonest: an idle one, a new one while there are fewer than the pool's size, else the one with the shortest line. It is taken (busy) at once: requests asked together must not all find the same page idle */
   private async worker(file: string): Promise<Sheet> {
     const first = await this.sheet(file);
     const all = this.sheets.get(file) ?? [first];
     let pick = all.find((s) => s.busy === 0);
-    if (!pick && all.length < POOL) {
+    if (!pick && all.length < pool()) {
       // (opened while the others work: the requests that find them all busy wait on the pages that exist, not on the new one)
       void this.add(file).catch(() => undefined);
     }
@@ -308,7 +311,8 @@ export class HtmlCapture {
       const w = Math.min(W, r.x + r.w) - x, h = Math.min(H, r.y + r.h) - y;
       if (!(w > 0.01 && h > 0.01)) throw new Error('the rectangle is outside the page');
       const dpr = Math.max(0.05, Math.min(16, r.dpr));
-      if (w * dpr > MAX_SIDE || h * dpr > MAX_SIDE) throw new Error(`${Math.round(w * dpr)}×${Math.round(h * dpr)} px is more than ${MAX_SIDE} on a side: lower the density or take a smaller rectangle`);
+      const most = maxSide();
+      if (w * dpr > most || h * dpr > most) throw new Error(`${Math.round(w * dpr)}×${Math.round(h * dpr)} px is more than ${most} on a side: lower the density or take a smaller rectangle (Settings → Machine → Performance)`);
       await this.layout(s, W, H, dpr);
       await s.page.evaluate(([t, p]: [number, Record<string, string>]) => (window as any).mv.seek(t, p, true), [r.t, r.params ?? {}] as [number, Record<string, string>]);
       const shot = await s.cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false, clip: { x, y, width: w, height: h, scale: 1 } });

@@ -5,16 +5,19 @@ import { importFiles } from './importer';
 import { addAudioClips } from './clipSoundActions';
 import { openMenu, type MenuItem } from './lyrics/menus';
 import { store } from './store';
+import { mixOf, stemDocs } from '../core/stems';
 
 const name = (f: string) => f.split('/').pop()!;
 
 export async function pickSounds(track: string | undefined, x: number, y: number) {
   const f = await listFiles(true);
+  const docs = stemDocs(store.state.project);
   const at = +store.time.toFixed(3);
   const add = (src: string) => () => void addAudioClips([src], { at, track });
   const section = (head: string, files: string[]): MenuItem[] => (files.length ? [{ head }, ...files.map((s) => ({ label: name(s), hint: s.includes('/') ? s.slice(0, s.lastIndexOf('/')) : undefined, on: add(s) }))] : []);
   const items: MenuItem[] = [
     { label: 'From the computer…', on: () => fromComputer(at, track) },
+    ...(docs.length ? [{ head: 'Stem audios' }, ...docs.map((d) => ({ label: d.name, hint: `${d.session.tracks.length} stems`, on: add(mixOf(d)) }))] : []),
     ...section('Sounds · audio/', f.sounds ?? []),
     ...section('Project folder', f.audio),
     ...section('Stems', f.stems),

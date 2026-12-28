@@ -3,18 +3,20 @@
 // their proposal cards: closing the dialog keeps them there; "Discard" takes the unsent ones off the board.
 // Mounted by the board, so it appears over the board the proposals are on.
 import * as L from 'lucide-react';
-import React, { useState } from 'react';
-import { fmtCost, timesCost, type Cost } from '../../../core/gen';
+import React, { useEffect, useState } from 'react';
+import { fmtCost, hasPrice, timesCost, type Cost } from '../../../core/gen';
+import { fetchBalance } from './api';
 import { useStore } from '../../store';
 import { pl } from '../state';
 import { batch, sendable, useBatch, type BatchItem } from './batch';
 import { Modal, PreviewBody } from './Dialogs';
+import { RejectedMark } from './Rejected';
 import { discardProposal } from './proposal';
 import { cardById, sendProposal } from './watch';
 
 const clip = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 /** "picture", "video" or "picture and video" */
-const kindsOf = (items: BatchItem[]) => [...new Set(items.map((it) => (it.spec.what === 'video' ? 'video' : 'picture')))].join(' and ');
+const kindsOf = (items: BatchItem[]) => [...new Set(items.map((it) => (it.spec.what === 'video' ? 'video' : it.spec.what === 'audio' ? 'recording' : 'picture')))].join(' and ');
 const costOf = (it: BatchItem) => timesCost(it.preview.cost, it.count);
 
 /** what several requests cost together: the sum of the prices that are known (and whether some are not) */
@@ -23,7 +25,8 @@ function total(items: BatchItem[]): { text: string; partial: boolean } {
   let partial = false;
   for (const it of items) {
     const c = costOf(it);
-    if (c?.usd === undefined && c?.credits === undefined) { partial = true; continue; }
+    if (!c || !hasPrice(c)) { partial = true; continue; }
+    if (c.elevenCredits !== undefined) sum.elevenCredits = (sum.elevenCredits ?? 0) + c.elevenCredits;
     if (c.usd !== undefined) sum.usd = (sum.usd ?? 0) + c.usd;
     if (c.credits !== undefined) sum.credits = (sum.credits ?? 0) + c.credits;
     if (c.estimated) sum.estimated = true;
@@ -45,6 +48,11 @@ export const BatchDialog: React.FC = () => {
   const b0 = useBatch();
   useStore((s) => s.project.plan); // the cards change: look again at what is still proposed
   const [all, setAll] = useState(false);
+  // what is left at the gateway of the tab in front, asked again as requests are sent
+  const gw = b0?.items[Math.min(b0.tab, b0.items.length - 1)]?.spec.gateway;
+  const sent = b0?.items.filter((it) => it.status === 'sent').length;
+  const [balance, setBalance] = useState('');
+  useEffect(() => { setBalance(''); if (!gw) return; let alive = true; fetchBalance(gw).then((t) => alive && setBalance(t ?? ''), () => { /* the bar says why */ }); return () => { alive = false; }; }, [gw, sent]);
   if (!b0) return null;
   const b = { ...b0, items: b0.items.map(settled) };
   const { items } = b;
@@ -97,6 +105,7 @@ export const BatchDialog: React.FC = () => {
         <span className="gp-cost">
           {todo.length ? <>{todo.length} to send · cost: <b>{t.text || 'unknown'}</b>{t.text && t.partial ? <span className="dim"> + some without a price</span> : null}{paid ? '' : <span className="gb-free">free</span>}</> : <span className="dim">{left.length ? 'nothing here can be sent as it is' : 'all sent'}</span>}
         </span>
+        {balance ? <small className="gb-balance dim" title="what is left at the gateway">{balance}</small> : null}
         <span className="grow" />
         {left.length ? <button className="danger" onClick={() => discard()} disabled={busy} title="take what is not sent off the board: nothing is sent">{left.length === items.length ? 'Discard' : 'Discard the rest'}</button> : null}
         <button onClick={() => batch.close()} disabled={busy} title={left.length ? 'close: what is not sent stays on its card on the board, to send or discard later' : 'close'}>{left.length ? 'Later' : 'Close'}</button>
@@ -107,7 +116,7 @@ export const BatchDialog: React.FC = () => {
       <div className="gp-tabs" role="tablist">
         {items.map((it, i) => (
           <button key={i} role="tab" aria-selected={i === b.tab} className={`${i === b.tab ? 'on' : ''} ${it.status}`} onClick={() => batch.tab(i)} title={it.spec.template}>
-            <b>{i + 1}</b> {it.spec.what === 'video' ? <L.Film /> : null}<span>{clip(it.spec.template || '(references only)', 26)}</span> <Mark it={it} />
+            <b>{i + 1}</b> {it.spec.what === 'video' ? <L.Film /> : it.spec.what === 'audio' ? <L.AudioLines /> : null}<span>{clip(it.spec.template || '(references only)', 26)}</span> <RejectedMark spec={it.spec} /> <Mark it={it} />
           </button>
         ))}
       </div>

@@ -1,9 +1,17 @@
 // Settings → Storage: what the project folder takes on disk. One bar split by type (phantasma's own types: footage, audio,
 // 3D scenes, renders, the preview cache, source control, …), a list of the types with their folders, and the biggest files.
 // The scan is the server's (server/storageApi.ts); the page asks for it when it opens and again on Refresh.
+// Below it (Settings → Project → Storage): "Clean now", which applies the Keep limits at once (server/retention.ts).
 import * as L from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { bytesLabel, type Storage } from '../core/storage';
+import { clearCache } from './previewCache';
+import { openSettings } from './Settings';
+import { store } from './store';
+
+/** the open Storage page measures again (after a clean, a folder change) */
+const rescans = new Set<() => void>();
+const remeasure = () => rescans.forEach((f) => f());
 
 /** one colour a type; the caches are the quiet greys and blues-greys */
 const COLOR: Record<string, string> = {
@@ -38,10 +46,16 @@ export const StoragePage: React.FC = () => {
       .catch((e) => live.current && setErr(String(e?.message ?? e)))
       .finally(() => live.current && setBusy(false));
   }, []);
-  useEffect(() => { live.current = true; scan(); const t = setInterval(() => tick((n) => n + 1), 15000); return () => { live.current = false; clearInterval(t); }; }, [scan]);
+  useEffect(() => { live.current = true; scan(); const t = setInterval(() => tick((n) => n + 1), 15000); rescans.add(scan); return () => { live.current = false; clearInterval(t); rescans.delete(scan); }; }, [scan]);
   const show = (id: string) => {
     setOpen(id);
     setTimeout(() => document.getElementById(`st-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 0);
+  };
+  /** the preview's frames, in memory and in _phantasma/fcache (previewCache.ts clearCache), then measured again */
+  const [clearing, setClearing] = useState(false);
+  const clearFrames = () => {
+    setClearing(true);
+    clearCache().finally(() => { if (live.current) { setClearing(false); scan(); } });
   };
 
   if (!data) return err ? <p className="warn"><L.TriangleAlert className="inl" /> {err}</p> : <p className="dim">Measuring the project folder…</p>;
@@ -104,6 +118,14 @@ export const StoragePage: React.FC = () => {
                     </div>
                   ))}
                   {t.parts.length > 12 ? <div className="st-part dim small">+ {t.parts.length - 12} smaller folders</div> : null}
+                  {t.id === 'git' ? <div className="st-part"><button onClick={() => openSettings('project-vc')}><L.GitBranch /> Version control: commit, git-annex, reclaim space</button></div> : null}
+                  {t.id === 'previewcache' ? (
+                    <div className="st-part">
+                      <button onClick={clearFrames} disabled={clearing} title="forget every cached preview frame, in memory and on disk (the green bar empties; frames are drawn again as the preview needs them)">
+                        <L.Trash2 /> {clearing ? 'Clearing…' : 'Clear the preview cache'}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -130,5 +152,29 @@ export const StoragePage: React.FC = () => {
       </div>
       <p className="dim small">Sizes are the space on disk, as Finder shows it. A file with several hard links counts once. A git-annex file that is a link into <code>.git/annex</code> counts under its own type, and its content is not counted again under Source control.</p>
     </div>
+  );
+};
+
+/** "Clean now": every Keep limit at once (old backups, automatic snapshots, deleted files, old logs), then measured again */
+export const CleanNow: React.FC = () => {
+  const [state, setState] = useState<{ busy?: boolean; done?: string; err?: string }>({});
+  const clean = async () => {
+    setState({ busy: true });
+    try {
+      await store.save(); // the server reads the limits from the project file
+      const r = await fetch('api/storage/clean', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error ?? r.statusText);
+      const parts: { label: string; files: number; bytes: number }[] = j.parts ?? [];
+      setState({ done: parts.length ? `Freed ${bytesLabel(j.freed?.bytes ?? 0)}: ${parts.map((p) => `${p.label.toLowerCase()} ${p.files ? `(${p.files})` : bytesLabel(p.bytes)}`).join(', ')}.` : 'Nothing to clean: everything is inside the limits.' });
+      remeasure();
+    } catch (e: any) { setState({ err: String(e?.message ?? e) }); }
+  };
+  return (
+    <p>
+      <button onClick={() => void clean()} disabled={state.busy} title="apply the limits above now (they are also applied as these files are written)"><L.Eraser /> {state.busy ? 'Cleaning…' : 'Clean now'}</button>
+      {state.done ? <span className="dim small"> {state.done}</span> : null}
+      {state.err ? <span className="warn small"> {state.err}</span> : null}
+    </p>
   );
 };

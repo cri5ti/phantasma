@@ -16,6 +16,8 @@ export interface DocUI {
   disk: boolean;
   /** counts up whenever the stage must rebuild its editor from `current()` */
   replaced: number;
+  /** counts up when a page's markdown was written from outside its editor (a tool): an open page takes it again */
+  pagesRev: number;
   /** the index, for the lists and the notes board (the text is in the editor) */
   index: ScriptIndex;
 }
@@ -23,7 +25,7 @@ export interface DocUI {
 /** what the editor shows */
 export interface Current { text: string; marks: NodeMark[]; placed: Placed[]; merged: Record<string, string>; index: ScriptIndex }
 
-let ui: DocUI = { status: 'idle', save: 'saved', disk: false, replaced: 0, index: blankIndex() };
+let ui: DocUI = { status: 'idle', save: 'saved', disk: false, replaced: 0, pagesRev: 0, index: blankIndex() };
 const subs = new Set<() => void>();
 const set = (p: Partial<DocUI>) => { ui = { ...ui, ...p }; subs.forEach((f) => f()); };
 export const useDoc = <T,>(sel: (s: DocUI) => T): T => useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => sel(ui));
@@ -154,6 +156,9 @@ export function setMd(id: string, text: string) {
   dirty();
 }
 
+/** an open page's editor is rebuilt from what is here (its markdown was set from outside it) */
+export const reopenPages = () => set({ pagesRev: ui.pagesRev + 1 });
+
 /** replace the script (import, a version): written at once, the editor rebuilt from it. `keep`: what carries over from the old index */
 export async function replace(d: ScriptData, keep: { registry?: boolean } = {}) {
   clearTimeout(timer);
@@ -214,7 +219,7 @@ async function saveDocs(d: ScriptData) {
   }
   for (const [id, sv] of [...saved.md]) {
     if (want.has(id)) continue;
-    // nothing written any more, or the page is gone: its file goes to .trash (an entity whose text was cleared keeps no empty file)
+    // nothing written any more, or the page is gone: its file goes to _backup/scripts/deleted/ (an entity whose text was cleared keeps no empty file)
     await fetch(`api/script/md/${sv.dir}/${encodeURIComponent(sv.stem)}`, { method: 'DELETE' });
     saved.md.delete(id);
   }

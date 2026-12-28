@@ -4,13 +4,14 @@
 // a line added) the function also returns a `TextAction`; `textEdits` turns that into edits of the script text. The comp is
 // changed first, so when the text edit reaches the sync the clips already agree with the words and nothing else moves.
 import {
-  DEFAULT_PACE, EMPTY_SCENE, estimateItem, extract, gapBetween, isOverlay, MIN_BLOCK, push, removeItem, resizeItem, resizeScene, setItem, settleActions, weightOf, wordsOf,
+  DEFAULT_PACE, DEFAULT_TIMING, estimateItem, extract, gapBetween, isOverlay, MIN_BLOCK, push, removeItem, resizeItem, resizeScene, setItem, settleActions, weightOf, wordsOf,
   type Item, type Layout, type Pace, type Placed, type Ripple,
 } from './storyboard';
-import { readLayout, writeLayout, type SyncOpts } from './storyboardComp';
+import { readLayout, withTiming, writeLayout, type SyncOpts } from './storyboardComp';
 import { assemble, type ScriptNode, type TextEdit } from './script';
 import { shortClock } from './storyboard';
-import { isFixedPic, isPicture, sceneAt, sceneClipsOf, syncCompLengths } from './storyboardPics';
+import { isFixedPic, isPicTrackId, isPicture, sceneAt, sceneClipsOf, syncCompLengths } from './storyboardPics';
+import { TEXT_TRACK } from './storyboardTracks';
 import { formatWords, moveWord, parseWords, pauseBefore, seedWords, splitWords, tokensOf, trimWord } from './storyboardWords';
 import type { Comp } from './types';
 
@@ -304,9 +305,10 @@ export function setTimeAt(comp: Comp, nodes: ScriptNode[], at: { node: string; i
   const s = L.scenes[si];
   const start = r3(Math.max(s.start, t));
   const next: Layout = { ...L, scenes: L.scenes.map((x) => ({ ...x, items: x.items.map((y) => ({ ...y })) })) };
-  next.scenes[si].items.push({ item, start, dur: estimateItem(item), estimated: false });
+  const dur = estimateItem(item, withTiming(DEFAULT_PACE, o));
+  next.scenes[si].items.push({ item, start, dur, estimated: false });
   const q = next.scenes[si].items.length - 1;
-  return { comp: put(comp, setItem(next, si, q, start, estimateItem(item)), o), say: start !== t ? 'A paragraph stays inside its scene: it starts where the scene does' : undefined };
+  return { comp: put(comp, setItem(next, si, q, start, dur), o), say: start !== t ? 'A paragraph stays inside its scene: it starts where the scene does' : undefined };
 }
 
 // ---- the ripple sweep: Shift + drag opens or closes a pause at a point of the timeline -----------------------------------------
@@ -416,9 +418,10 @@ export function setDurationAt(comp: Comp, nodes: ScriptNode[], node: string, dur
   return { comp: setSceneEnd(comp, inside[inside.length - 1].node, start + d, false, o) };
 }
 
-/** a label (a centered line of the script, drawn mid-picture) from `start` to `end`: it goes after the line that starts last before
- *  `start` in the scene that holds that time. The script gets its line (a `TextAction`), the comp its clip. */
-export function addLabel(comp: Comp, nodes: ScriptNode[], text: string, start: number, end: number, o: SyncOpts = {}): OpResult | null {
+/** a label (a centered line of the script, drawn over the picture) from `start` to `end`, on the picture track `track` (else where the
+ *  labels go: core/storyboardTracks.ts `labelTrackOf`): it goes after the line that starts last before `start` in the scene that holds
+ *  that time. The script gets its line (a `TextAction`), the comp its clip. */
+export function addLabel(comp: Comp, nodes: ScriptNode[], text: string, start: number, end: number, o: SyncOpts = {}, track?: string): OpResult | null {
   const L = readLayout(comp);
   const scenes = extract(nodes);
   const clean = text.replace(/\s+/g, ' ').replace(/[<>]/g, '').trim();
@@ -447,7 +450,14 @@ export function addLabel(comp: Comp, nodes: ScriptNode[], text: string, start: n
   const dur = r3(Math.max(MIN_CLIP, end - start));
   at.items.push({ item, start: r3(from), dur, estimated: false });
   const grown = setItem(next, si, at.items.length - 1, from, dur);
-  return { comp: put(comp, grown, o), actions: [{ do: 'label', node: sc.node, after, text: clean }] };
+  let out = put(comp, grown, o);
+  const made = clipAt(out, sc.node, index);
+  if (made && track && track !== made.track && isPicTrackId(track) && out.tracks.some((t) => t.id === track)) {
+    out = { ...out, layers: out.layers.map((l) => (l === made ? { ...l, track } : l)) };
+    // the Text track made for it, left empty
+    if (!comp.tracks.some((t) => t.id === TEXT_TRACK.id) && !out.layers.some((l) => l.track === TEXT_TRACK.id)) out = { ...out, tracks: out.tracks.filter((t) => t.id !== TEXT_TRACK.id) };
+  }
+  return { comp: out, actions: [{ do: 'label', node: sc.node, after, text: clean }] };
 }
 
 /** renumber the lines of a node after one of them was taken out (−1) or added (+1) at `index` */
@@ -697,7 +707,7 @@ export function settleFixed(comp: Comp, all: Comp[], o: SyncOpts = {}): Comp {
 /** what a reset puts back: the lengths, where things start, or both */
 export type ResetPart = 'dur' | 'start' | 'all';
 
-const paceOfComp = (comp: Comp, o: SyncOpts): Pace => o.pace ?? comp.storyboard?.pace ?? DEFAULT_PACE;
+const paceOfComp = (comp: Comp, o: SyncOpts): Pace => withTiming(o.pace ?? comp.storyboard?.pace ?? DEFAULT_PACE, o);
 const wordsSeed = (p: Placed) => (p.item.kind === 'dialogue' || p.item.kind === 'lyric' ? formatWords(seedWords(p.item.text, p.dur)) : undefined);
 
 /** a placed item with what the script says of it (its parentheticals, cue, speaker: the comp does not keep those) */
@@ -763,12 +773,12 @@ function resetScene(L0: Layout, si: number, sc: { items: Item[] } | undefined, p
     let prev: Item | undefined;
     for (const { p, it } of [...items].sort((a, b) => a.p.item.index - b.p.item.index)) {
       if (isOverlay(p.item.kind)) { p.start = r3(s.start + c); over = Math.max(over, c + p.dur); continue; }
-      c += gapBetween(prev, it);
+      c += gapBetween(prev, it, pace.timing);
       p.start = r3(s.start + c);
       c += p.dur;
       prev = it;
     }
-    s.dur = r3(items.length ? Math.max(MIN_BLOCK, c, over) : EMPTY_SCENE);
+    s.dur = r3(items.length ? Math.max(MIN_BLOCK, c, over) : (pace.timing ?? DEFAULT_TIMING).emptyScene);
   } else if (tight) s.dur = r3(Math.max(MIN_BLOCK, s.items.reduce((m, p) => Math.max(m, p.start + p.dur), s.start) - s.start));
   for (const { p } of items) {
     if (part !== 'start') p.estimated = !isOverlay(p.item.kind);
@@ -843,7 +853,7 @@ export function resetTimes(comp: Comp, nodes: ScriptNode[], ids: string[], part:
     if (part !== 'dur') {
       let prev: Placed | undefined;
       for (const q of s.items) if (!isOverlay(q.item.kind) && q.item.index < p.item.index && (!prev || q.item.index > prev.item.index)) prev = q;
-      const start = prev ? r3(prev.start + prev.dur + gapBetween(scriptItem(scenes.get(s.scene.node), prev), it)) : s.start;
+      const start = prev ? r3(prev.start + prev.dur + gapBetween(scriptItem(scenes.get(s.scene.node), prev), it, pace.timing)) : s.start;
       next = readLayout(moveItems(cur, [id], start - p.start, o, ripple));
     }
     const b = find(next, id);

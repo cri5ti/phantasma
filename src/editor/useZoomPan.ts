@@ -5,6 +5,7 @@
 // snap hard: the zoom sticks to fit within ±SNAP_FIT of it, and a zoomed-out picture sticks to the middle and to the
 // edges of the viewport. The gesture itself is kept unsnapped (`st`), so the snap is a detent you push through.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { wheelZoom } from './wheelZoom';
 
 export const ZOOM_MAX = 8;
 /** the edit view can zoom out this far past fit (room around the frame for masks and handles) */
@@ -95,7 +96,7 @@ export function useZoomPan(min = 1) {
         // pinch (ctrl+wheel with small deltas) or ctrl/⌘+mouse wheel (big deltas, clamped)
         e.preventDefault();
         const d = Math.max(-50, Math.min(50, e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY));
-        zoomAt(s.z * Math.exp(-d * 0.01), e.clientX, e.clientY);
+        zoomAt(s.z * wheelZoom(d, 0.01), e.clientX, e.clientY);
       } else if (shown.current.z !== 1) {
         // two-finger scroll pans while zoomed in or out
         e.preventDefault();

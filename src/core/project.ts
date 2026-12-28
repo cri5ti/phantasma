@@ -3,22 +3,25 @@ import { COMMON_PARAMS, COMP_PARAMS, VIDEO_PARAMS, MEDIA_PARAMS } from '../comp/
 import { getGen } from '../gen/registry';
 import type { AnalysisMeta } from './audio';
 import { defaults } from './params';
-import type { Comp, Layer, Mask, MaskPoint, MaskShape, MediaItem, Project, TempoSection } from './types';
+import { PROJECT_VERSION, type Comp, type Layer, type Mask, type MaskPoint, type MaskShape, type MediaItem, type Project, type TempoSection } from './types';
 
 export const uid = (p = 'l') => `${p}${Math.random().toString(36).slice(2, 8)}`;
 
 const SECTION_COLORS = ['#5b8cff', '#ff6b9a', '#ffc14d', '#3ddc97', '#b48cff', '#4dd4ff', '#ff8a4d', '#9be15d'];
 
-export function emptyProject(name: string, audio: string, duration = 60): Project {
+/** a project's picture when it is made (the editor passes Settings → General → New projects) */
+export interface NewPicture { width: number; height: number; fps: number; background: string }
+
+export function emptyProject(name: string, audio: string, duration: number, pic: NewPicture): Project {
   return {
-    version: 1,
+    version: PROJECT_VERSION,
     name,
     audio,
-    width: 1920,
-    height: 1080,
-    fps: 30,
+    width: pic.width,
+    height: pic.height,
+    fps: pic.fps,
     duration,
-    background: '#000000',
+    background: pic.background,
     tempo: [],
     markers: [],
     tracks: [{ id: uid('t'), name: 'V1' }],
@@ -29,15 +32,16 @@ export function emptyProject(name: string, audio: string, duration = 60): Projec
 export function tempoFromAnalysis(a: AnalysisMeta): TempoSection[] {
   return a.sections.map((s, i) => {
     const spb = 60 / s.bpm;
+    const bpb = s.beatsPerBar && s.beatsPerBar > 0 ? Math.round(s.beatsPerBar) : 4;
     // anchor the grid on a detected downbeat inside the section when available
     const db = a.downbeats.find((t) => t >= s.start - 0.05 && t < s.end) ?? s.beatOffset;
-    const off = db - Math.floor((db - s.start) / (spb * 4)) * spb * 4;
+    const off = db - Math.floor((db - s.start) / (spb * bpb)) * spb * bpb;
     return {
       start: s.start,
       end: s.end,
       bpm: s.bpm,
       beatOffset: +off.toFixed(4),
-      beatsPerBar: 4,
+      beatsPerBar: bpb,
       label: `S${i + 1}`,
       color: SECTION_COLORS[i % SECTION_COLORS.length],
     };

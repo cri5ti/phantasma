@@ -10,6 +10,7 @@ import {
   type FreeCam, type V3,
 } from '../../core/freeCam';
 import { toast } from '../toast';
+import { getSetting } from '../settingsStore';
 import { lookingCamera, s3, savePose } from './state';
 
 const TAU = 0.075; // s: how long the camera takes to cover most of the way to its aim
@@ -34,10 +35,13 @@ const arrived = (a: FreeCam, b: FreeCam) =>
   Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2]) < 2e-4 && Math.abs(a.pan - b.pan) < 2e-5 && Math.abs(a.tilt - b.tilt) < 2e-5 &&
   Math.abs(a.roll - b.roll) < 2e-5 && Math.abs(a.lens - b.lens) < 0.005 && Math.abs(a.shiftX - b.shiftX) < 1e-5 && Math.abs(a.shiftY - b.shiftY) < 1e-5;
 
-/** how fast the keys fly the camera, m/s: the speed set, else a tenth of the scene's size a second */
+/** how fast the keys fly the camera, m/s: the speed set (the wheel, kept per project), else the default speed (Settings →
+ *  Stages → 3D), else a tenth of the scene's size a second */
 export function flySpeed(): number {
   const u = s3.get();
   if (u.speed > 0) return u.speed;
+  const def = getSetting('3d.flySpeed');
+  if (def > 0) return def;
   const b = u.scene ? sceneBounds(u.scene, u.frame) : null;
   return b ? Math.max(0.2, Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]) / 10) : 1;
 }
@@ -96,7 +100,7 @@ function seatPose(index: number | null): FreeCam {
   const at = index ?? lookingCamera(u);
   const cam = at === null ? null : cameraAt(sc, at, u.frame);
   seatName = at === null ? null : sc.meta.objects[at].name;
-  return cam ? seatOn(cam) : defaultFree(sceneBounds(sc, u.frame));
+  return cam ? seatOn(cam) : defaultFree(sceneBounds(sc, u.frame), getSetting('3d.lens'));
 }
 
 /** put the free camera where a camera of the scene is (none given: the one looking now), flying there */
@@ -115,7 +119,7 @@ export function enterFree() {
   const c = u.cam ?? seatPose(null);
   s3.set({ free: true });
   aimAt(c, { snap: true });
-  toast('Free camera — drag: look · wheel: dolly · ⌘ wheel: lens · hold the right button + W A S D Q E: fly · V: back');
+  toast('Free camera — hold ⌘: orbit · ⇧ drag: pan · drag or hold ⌥: turn in place · pinch: dolly · hold the right button + W A S D Q E: fly · V: back');
 }
 
 export function leaveFree() {

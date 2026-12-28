@@ -7,10 +7,11 @@ import { search, searchKeymap } from '@codemirror/search';
 import { EditorState, Prec, type StateEffect } from '@codemirror/state';
 import { drawSelection, EditorView, keymap } from '@codemirror/view';
 import * as L from 'lucide-react';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { classify, detect, parseHeading } from '../../core/fountain';
 import { uid } from '../../core/project';
-import { clock, shortClock, cleanPace, DEFAULT_PACE, PACE_LIMITS, type Layout, type Mark, type Pace } from '../../core/storyboard';
+import { clock, shortClock, DEFAULT_PACE, PACE_LIMITS, type Layout, type Mark, type Pace } from '../../core/storyboard';
 import { layoutFromComp } from '../../core/storyboardComp';
 import { combine } from '../../core/storyboardScenes';
 import { clearItemTime, parseTime, setDurationAt, setItemDuration } from '../../core/storyboardOps';
@@ -26,6 +27,7 @@ import * as doc from './doc';
 import { ChipMenu, InlineEdit, TimeInput } from './InlineEdit';
 import { addPlaced, dropPlaced, linkField, links, movePlaced, setPlaced } from './links';
 import { nameColor, placeColor, scriptLook, setColors, type Colors } from './look';
+import { setLive } from './live';
 import { moveBlock, moveNode, nodeAt, nodeField, spans, withNodes } from './nodes';
 import { chapterFocus, edgeBars, focusField, setFocus, visibleRange, type Focus } from './focus';
 import { IndexView } from './IndexView';
@@ -44,6 +46,7 @@ import { Outline, type Row } from './Outline';
 import { PageView } from './PageView';
 import { addPage, pageData, removePage, type PageRef } from './pages';
 import { store, useStore } from '../store';
+import { useSetting } from '../settingsStore';
 import { VersionsPanel } from './VersionsPanel';
 import * as vs from './versions';
 import './script.css';
@@ -80,6 +83,9 @@ function focusOf(rows: Row[], s: Section): Focus {
   return { from: s.first, until: s.until, prev: n.prev?.title, next: n.next?.title };
 }
 const sameFocus = (a: Focus | null, b: Focus | null) => (a === b) || (!!a && !!b && a.from === b.from && a.until === b.until && a.prev === b.prev && a.next === b.next);
+
+/** the edits that come letter by letter */
+const TYPED = ['input.type', 'delete', 'undo', 'redo'];
 
 interface Wire { id: string; d: string }
 
@@ -155,8 +161,10 @@ export const ScriptScreen: React.FC = () => {
   // the estimated time column (read only): where each scene, line and paragraph would start at this pace (core/storyboard.ts)
   const [timeOn, setTimeOnState] = useState(() => lsGet('mv.script.time') === '1');
   const setTimeOn = (v: boolean) => { setTimeOnState(v); lsSet('mv.script.time', v ? '1' : '0'); };
-  const [pace, setPaceState] = useState<Pace>(() => { try { return cleanPace(JSON.parse(lsGet('mv.script.pace') ?? 'null')); } catch { return DEFAULT_PACE; } });
-  const setPace = (p: Partial<Pace>) => { const n = cleanPace({ ...pace, ...p }); setPaceState(n); lsSet('mv.script.pace', JSON.stringify(n)); };
+  // the project's pace and timing (Settings → Project → Lyrics; the pace button below writes them)
+  const paceKeys = [useSetting('script.paceSpeech'), useSetting('script.paceReading'), useSetting('script.gapSame'), useSetting('script.gapOther'), useSetting('script.gapLine'), useSetting('script.minLine'), useSetting('script.minAction'), useSetting('script.emptyScene')];
+  const pace = useMemo<Pace>(() => sb.scriptPace(), paceKeys); // eslint-disable-line react-hooks/exhaustive-deps
+  const setPace = sb.setScriptPace;
   const [paceOpen, setPaceOpen] = useState(false);
   // the storyboard: a comp of the project that follows the script (core/storyboardComp.ts)
   const sbComp = useStore((s) => combine(s.project.comps));
@@ -179,6 +187,14 @@ export const ScriptScreen: React.FC = () => {
   here.current = { indexOn, page: openPage };
   const setOpenPage = (r: PageRef | null) => { if (r) (document.activeElement as HTMLElement | null)?.blur?.(); setOpenPageState(r); if (!r) requestAnimationFrame(() => view.current?.requestMeasure()); };
   const pushRef = useRef<() => void>(() => {});
+  const pushNow = useCallback(() => pushRef.current(), []);
+  /** the storyboard follows the text now, not when the typing rests (Enter, the text left, the storyboard touched) */
+  const settle = useCallback(() => {
+    const v = view.current;
+    if (!v) return;
+    if (doc.current().text !== v.state.doc.toString()) pushRef.current();
+    sb.syncPending();
+  }, []);
   /** a click on a time of the Time column: the input over it (Time column, `time.ts`) */
   const [timeEdit, setTimeEdit] = useState<{ m: Mark; box: DOMRect } | null>(null);
   const pickTime = useRef<(m: Mark, box: DOMRect) => void>(() => {});
@@ -186,7 +202,7 @@ export const ScriptScreen: React.FC = () => {
   const sbFollow = useRef<(() => void) | undefined>(undefined);
   /** the caret was put outside the chapter in view (an undo, a link): show the chapter it is in */
   const strayCaret = useRef<(v: EditorView) => void>(() => {});
-  useEffect(() => (status === 'ready' && sbId ? sb.startSync() : undefined), [status, sbId, replaced]);
+  useEffect(() => (status === 'ready' && sbId ? sb.startSync(sb.TYPING_REST) : undefined), [status, sbId, replaced]);
   // the preview plays the open composition: while it shows, the storyboard is the open one (and what was open comes back after)
   useStoryboardOpen(pvOn, sbId);
   const [times, setTimes] = useState<Layout | null>(null);
@@ -216,7 +232,7 @@ export const ScriptScreen: React.FC = () => {
   const [chip, setChip] = useState<{ kind: 'ie' | 'tod'; from: number; to: number; x: number; y: number; current: string } | null>(null);
   const [note, setNote] = useState('');
   const noteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const say = (m: string) => { setNote(m); clearTimeout(noteTimer.current); noteTimer.current = setTimeout(() => setNote(''), 5000); };
+  const say = useCallback((m: string) => { setNote(m); clearTimeout(noteTimer.current); noteTimer.current = setTimeout(() => setNote(''), 5000); }, []);
   const [wires, setWires] = useState<Wire[]>([]);
   const [orphans, setOrphans] = useState<Set<string>>(new Set());
   const [notesBoard, setNotesBoard] = useState('');
@@ -252,6 +268,8 @@ export const ScriptScreen: React.FC = () => {
     const cur = doc.current();
     let pushT: ReturnType<typeof setTimeout> | undefined;
     let regT: ReturnType<typeof setTimeout> | undefined;
+    let settleT: ReturnType<typeof setTimeout> | undefined;
+    const settleSoon = () => { clearTimeout(settleT); settleT = setTimeout(settle, 30); };
     const push = () => {
       clearTimeout(pushT);
       const st = v.state, f = st.field(nodeField);
@@ -328,12 +346,18 @@ export const ScriptScreen: React.FC = () => {
             { key: 'ArrowUp', run: reveal }, { key: 'ArrowDown', run: reveal },
             { key: 'Alt-Enter', run: () => { newNote(); return true; } }, { key: 'Alt-l', run: () => { tieSelected(); return true; } },
           ])),
-          EditorView.domEventHandlers({ dblclick: openChip, click: (e) => clickLink(e), drop: dropCard }),
+          EditorView.domEventHandlers({ blur: () => { settleSoon(); }, dblclick: openChip, click: (e) => clickLink(e), drop: dropCard }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
           EditorView.contentAttributes.of({ spellcheck: 'true', autocapitalize: 'off' }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged || u.selectionSet) { setInfo(infoOf(u.state)); sbFollow.current?.(); strayCaret.current(u.view); }
-            if (u.docChanged) { clearTimeout(pushT); pushT = setTimeout(push, 250); if (timeRef.current.on) refreshTimes(true); }
+            if (u.docChanged) {
+              clearTimeout(pushT); pushT = setTimeout(push, 250);
+              // the estimate follows the typing; a storyboard's times come with its sync (`onSync`)
+              if (timeRef.current.on && !sb.storyboard()) refreshTimes(true);
+              // letters wait for the typing to rest; anything else (Enter, a paste, a rename, a move) is a finished change
+              if (!u.transactions.every((t) => !t.docChanged || TYPED.some((e) => t.isUserEvent(e)))) settleSoon();
+            }
             // a name is registered when the caret has left its line (a moment after: a line crossed on the way is not "left")
             if (u.docChanged || u.selectionSet) { clearTimeout(regT); regT = setTimeout(() => autoRegister(true), 500); }
           }),
@@ -342,6 +366,7 @@ export const ScriptScreen: React.FC = () => {
     });
     view.current = v;
     pushRef.current = push;
+    setLive({ view: v, push, replaced });
     (window as any).__scriptView = v; // for the headless checks
     v.dispatch({ effects: [setPlaced.of(cur.placed), setColors.of(colorsOf(cur.index.registry))] });
     setInfo(infoOf(v.state));
@@ -360,7 +385,7 @@ export const ScriptScreen: React.FC = () => {
     }
     const mine = replaced;
     return () => {
-      clearTimeout(pushT); clearTimeout(regT); clearTimeout(timeT.current);
+      clearTimeout(pushT); clearTimeout(regT); clearTimeout(settleT); clearTimeout(timeT.current);
       // leaving the stage (not being rebuilt from a replaced script): hand the text over and save it, and note where we were
       if (doc.docUI().replaced === mine) {
         push(); void doc.flush();
@@ -369,6 +394,7 @@ export const ScriptScreen: React.FC = () => {
       }
       v.destroy();
       view.current = null;
+      setLive(null);
       if ((window as any).__scriptView === v) delete (window as any).__scriptView;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -377,6 +403,9 @@ export const ScriptScreen: React.FC = () => {
   // the time column on / off, at another pace, or the storyboard's times changed (a drag there, a time typed, the sync)
   useEffect(() => { if (status === 'ready') refreshTimes(); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeOn, pace, status, sbComp]);
+
+  // …and after a sync that changed no time: the lines may stand elsewhere
+  useEffect(() => sb.onSync(() => { if (timeRef.current.on) refreshTimes(); }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the registry's colours reach the text
   useEffect(() => { view.current?.dispatch({ effects: setColors.of(colorsOf(registry)) }); }, [registry, replaced, status]);
@@ -620,6 +649,9 @@ export const ScriptScreen: React.FC = () => {
     const rows = info.rows;
     return sectionOf(rows, chapterId, scope) ?? sectionOf(rows, info.active, scope) ?? (rows[0] ? sectionOf(rows, rows[0].id, scope) : null);
   }, [scope, info.rows, info.active, chapterId]);
+  // the same object while the section is the same (the rows are new at every key): Storyboard is memoised
+  const sbKey = section ? JSON.stringify([section.title, section.ids]) : '';
+  const sbScope = useMemo(() => (section ? { title: section.title, ids: section.ids } : null), [sbKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const wanted = useMemo(() => (section ? focusOf(info.rows, section) : null), [section, info.rows]);
   // the editor is told which chapter to show (and the caret goes there when it is outside)
   useEffect(() => {
@@ -864,10 +896,10 @@ export const ScriptScreen: React.FC = () => {
           {sbComp && (sbOn || pvOn) ? (
             <>
               <Splitter dir="x" size={sbW} min={300} max={() => Math.max(340, window.innerWidth - 600)} sign={-1} onSize={setSbW} />
-              <div className="sc-sb-wrap" style={{ width: sbW }}>
+              <div className="sc-sb-wrap" style={{ width: sbW }} onPointerDownCapture={() => flushSync(settle)}>
                 {pvOn ? <PreviewDock tools={pvSlot} height={sbOn ? pvH : undefined} /> : null}
                 {pvOn && sbOn ? <Splitter dir="y" size={pvH} min={90} max={() => Math.max(120, window.innerHeight - 320)} sign={1} onSize={setPvH} /> : null}
-                {sbOn ? <Storyboard comp={sbComp} view={view} push={() => pushRef.current()} follow={sbFollow} replaced={replaced} pvOn={pvOn} tools={sbSlot} say={say} scope={section ? { title: section.title, ids: section.ids } : null} /> : null}
+                {sbOn ? <Storyboard comp={sbComp} view={view} push={pushNow} follow={sbFollow} replaced={replaced} pvOn={pvOn} tools={sbSlot} say={say} scope={sbScope} /> : null}
               </div>
             </>
           ) : null}

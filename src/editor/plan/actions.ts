@@ -4,7 +4,7 @@ import type { Draft } from 'immer';
 import { uid } from '../../core/project';
 import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode, TIMELINE, songEnd, sectionsOf, splitSections, mergeSections, tileSections, boundaryRange, BLOCK_W, BLOCK_H, isBlock } from '../../core/plan';
 import type { BoardItem, BoardLayout, PlanBoard, Project } from '../../core/types';
-import { boardLayout, CARD_W, flowsOf, FRAME_W, insertCards, release, ROOT, nextInFlow, siblingW } from '../../core/plan';
+import { boardLayout, boardMediaDir, CARD_W, flowsOf, FRAME_W, insertCards, release, ROOT, nextInFlow, siblingW } from '../../core/plan';
 import { store, type EditOpts } from '../store';
 import { intoFrame, spotIn, takeOff } from './frames';
 import { pl } from './state';
@@ -97,14 +97,49 @@ export function renameBoard(id: string, name: string) {
   }, { scope: 'plan' });
 }
 
-/** whether the `@names` on a board or page can be used from anywhere in the project */
-export function setGlobal(id: string, on: boolean) {
+/** where the `@names` on a board or page can be used: anywhere in the project (`global`), on it only (`local`), or on it
+ *  and the pages under it (neither) */
+export function setReach(id: string, reach: 'global' | 'local' | undefined) {
   store.edit((p) => {
-    if (id === MAIN) { const plan = (p.plan ??= { boards: [] }); if (on) plan.mainGlobal = true; else delete plan.mainGlobal; return; }
+    if (id === MAIN) { 
+      const plan = (p.plan ??= { boards: [] });
+      delete plan.mainGlobal; delete plan.mainLocal;
+      if (reach === 'global') plan.mainGlobal = true; else if (reach === 'local') plan.mainLocal = true;
+      return;
+    }
     const b = p.plan?.boards.find((x) => x.id === id);
     if (!b) return;
-    if (on) b.global = true; else delete b.global;
-  }, { scope: 'plan', label: on ? `Share the references of ${boardName(id)}` : `Stop sharing the references of ${boardName(id)}` });
+    delete b.global; delete b.local;
+    if (reach) b[reach] = true;
+  }, { scope: 'plan', label: reach === 'global' ? `Share the references of ${boardName(id)}` : reach === 'local' ? `Keep the references of ${boardName(id)} to itself` : `Usual references for ${boardName(id)}` });
+}
+/** the media folder what goes to the footage from a board (and its pages) starts at; '' = the usual one again */
+export function setMediaDir(id: string, dir: string) {
+  const v = dir.trim().replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
+  if (v.split('/').some((x) => x.startsWith('.') || /[:*?"<>|]/.test(x)) || (v && v.split('/').some((x) => !x.trim()))) return pl.toast(`not a folder name: ${dir}`);
+  store.edit((p) => {
+    if (id === MAIN) { const plan = (p.plan ??= { boards: [] }); if (v) plan.mainMediaDir = v; else delete plan.mainMediaDir; return; }
+    const b = p.plan?.boards.find((x) => x.id === id);
+    if (!b) return;
+    if (v) b.mediaDir = v; else delete b.mediaDir;
+  }, { scope: 'plan', label: v ? `Media folder of ${boardName(id)}: ${v}` : `No media folder for ${boardName(id)}` });
+}
+/** the menu entry that sets it (a board's row, the board's background) */
+export function mediaDirItem(id: string): { label: string; hint?: string; title: string; sub: ({ sep: true } | { input: string; value?: string; onSubmit: (v: string) => void } | { label: string; on?: boolean; run: () => void })[] } {
+  const p = store.state.project;
+  const own = id === MAIN ? p.plan?.mainMediaDir : p.plan?.boards.find((b) => b.id === id)?.mediaDir;
+  const eff = boardMediaDir(p, id);
+  const name = boardName(id).replace(/[\\/:*?"<>|]+/g, ' ').trim();
+  const short = (v: string) => v.split('/').pop()!;
+  return {
+    label: 'Media folder', hint: eff ? short(eff) : undefined,
+    title: `where its pictures and clips go when they are added to the footage${eff ? `: ${eff}${own ? '' : ' (from the board it is on)'}` : ''}`,
+    sub: [
+      { input: 'a folder, e.g. scene 2', value: own, onSubmit: (v) => setMediaDir(id, v) },
+      ...(name && short(own ?? '') !== name ? [{ label: `“${name}”, like the board`, run: () => setMediaDir(id, name) }] : []),
+      { label: own || !eff ? 'The usual one' : `From its board: ${short(eff)}`, on: !own, run: () => setMediaDir(id, '') },
+    ],
+  };
 }
 /** lay what is on a board out again: as a row, a column, wrapping rows, or not at all (`free`). Going free, each card
  *  stays where it is seen (`seen`: drawn top-left by id); coming from free, the layout takes the cards in the order
@@ -155,6 +190,7 @@ export function flowPlace(boardId: string, cards: BoardItem[], ids: string[], co
 }
 
 export const GLOBAL_HINT = 'cards on any board or page can use the @names on this one (off: only this page and the pages under it)';
+export const LOCAL_HINT = 'the @names on this one can be used only on it: not on the pages under it, nor on any other board (for a board of rejects, say)';
 
 /** the default board can be cleared but not removed. Its nested pages go with it; Ctrl+Z brings them all back. */
 export function deleteBoard(id: string) {
@@ -610,7 +646,7 @@ export const genInfo = (): Promise<GenInfo> => fetch('api/plan/generate/info').t
 /** make a picture (or, with `ref`, edit that picture by instruction); resolves with its project-relative path.
  *  Same request twice = the same file, at once. */
 export interface GenStatus { state: string; stage?: string; done?: number; total?: number; ahead?: number; secs?: number; error?: string }
-export async function generateFile(prompt: string, size: { w: number; h: number } | null, o: { seed?: number; steps?: number; ref?: string; onStart?: (out: string) => void; onStatus?: (s: GenStatus) => void; onSecs?: (secs: number) => void } = {}): Promise<string> {
+export async function generateFile(prompt: string, size: { w: number; h: number } | null, o: { seed?: number; steps?: number; ref?: string; /** what to call the file */ name?: string; onStart?: (out: string) => void; onStatus?: (s: GenStatus) => void; onSecs?: (secs: number) => void } = {}): Promise<string> {
   const r = await fetch('api/plan/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, width: size?.w, height: size?.h, seed: o.seed, steps: o.steps, ref: o.ref }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? r.statusText);
@@ -623,7 +659,9 @@ export async function generateFile(prompt: string, size: { w: number; h: number 
     if (s.state === 'error') throw new Error(s.error ?? 'generation failed');
     o.onStatus?.(s);
   }
-  return out;
+  if (!o.name) return out;
+  const n = await fetch('api/plan/generate/name', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ out, name: o.name, keep: !!j.cached }) });
+  return n.ok ? (await n.json()).path : out; // (it has the name it was made under)
 }
 
 /** stop pictures: queued ones are dropped, the running one stops between two steps */

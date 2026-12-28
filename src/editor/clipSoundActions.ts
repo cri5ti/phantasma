@@ -1,5 +1,5 @@
 // Sound on the timeline besides the song. A video clip's own sound: switched on (the video's audio is extracted once to
-// _phantasma/clipaudio/, by the server's ffmpeg), its level, and opening it in the Wave stage — or split off to an
+// media/clips/, by the server's ffmpeg), its level, and opening it in the Wave stage — or split off to an
 // audio clip on an audio track, which then is edited like any audio. Audio clips: added from sound files, laid out on
 // audio tracks. The preview and the export play it all with the song (core/clipSound.ts, render/clipSound.ts).
 import type { Draft } from 'immer';
@@ -7,6 +7,7 @@ import { newAudioLayer } from '../core/project';
 import { isRemapped } from '../core/remap';
 import { containerOf, insertIndex, isAudioTrack, newTrack, trackFree, type Container } from '../core/timeline';
 import { editLength, isWaveSrc, waveIdOf } from '../core/wave';
+import { mixVer, stemsOfSrc } from '../core/stems';
 import type { Layer, Project } from '../core/types';
 import { decodeFile } from '../render/clipSound';
 import { store } from './store';
@@ -70,8 +71,14 @@ export function setSoundGain(id: string, db: number, merge?: string) {
 /** how long a sound lasts (a file, or a Wave edit): decoded once, shared with the preview; 0 when it can't be read */
 export async function soundLength(src: string): Promise<number> {
   if (isWaveSrc(src)) { const w = store.state.project.waves?.find((x) => x && x.id === waveIdOf(src)); return w ? editLength(w) : 0; }
-  return (await decodeFile(src))?.duration ?? 0;
+  // a stem audio whose mix is not made yet (or not current): bounced first
+  const doc = stemsOfSrc(store.state.project, src);
+  if (doc) await (await import('./daw/stemMix')).ensureStemMix(doc.id);
+  return (await decodeFile(src, mixVer(store.state.project, src)))?.duration ?? 0;
 }
+
+/** what a clip of this sound is called: the file's name, a stem audio's folder */
+export const soundName = (src: string) => stemsOfSrc(store.state.project, src)?.name ?? src.split('/').pop()!.replace(/\.[^.]+$/, '');
 
 /** the container (main timeline or composition) that holds the clip */
 function holder(p: Draft<Project>, id: string): Draft<Container> | undefined {
@@ -156,7 +163,7 @@ export const splitOf = (l: Layer, p: Project = store.state.project) => (l.sound?
 export async function addAudioClips(files: string[], o: { at?: number; track?: string; stack?: boolean } = {}): Promise<string[]> {
   if (!files.length) return [];
   store.set({ busy: `Reading ${files.length > 1 ? `${files.length} sounds` : 'the sound'}…` });
-  const lens = await Promise.all(files.map((f) => soundLength(f).catch(() => 0)));
+  const lens = await Promise.all(files.map((f) => soundLength(f).catch((e) => { console.error('sound', f, e); return 0; })));
   store.set({ busy: null });
   const bad = files.filter((_, i) => !(lens[i] > 0));
   if (bad.length) toast(`⚠ could not read ${bad.map((f) => f.split('/').pop()).join(', ')}`);
@@ -168,7 +175,7 @@ export async function addAudioClips(files: string[], o: { at?: number; track?: s
     files.forEach((f, i) => {
       const len = lens[i];
       if (!(len > 0)) return;
-      const name = f.split('/').pop()!.replace(/\.[^.]+$/, '');
+      const name = soundName(f);
       const dur = Math.max(0.05, Math.min(len, Math.max(0.05, c.duration - at)));
       const l = newAudioLayer(name, f, len, +at.toFixed(4), +(at + dur).toFixed(4));
       l.track = audioTrackFor(c, l.start, l.end, o.track);

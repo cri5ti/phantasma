@@ -19,6 +19,7 @@ import { NumBox } from './Slider';
 import { fmtTime, store, useStore, useTempo } from './store';
 import { editCur } from './tracks';
 import { addTransition, editTransition, flipMorph, lastTransition, removeTransition, rollCut, setTransType, transRoom } from './transitionActions';
+import { getSetting } from './settingsStore';
 
 const r3 = (x: number) => +x.toFixed(3);
 
@@ -122,7 +123,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
       <div className="inspector">
         {head}
         <div className="isec-b">
-          <div className="hint">A plain cut at {fmtTime(to.start)} from {sel(from)} to {sel(to)}. Add a transition — it starts from the last one you used ({transName(lastType)}). Double-clicking a cut on the timeline does the same.</div>
+          <div className="hint">A plain cut at {fmtTime(to.start)} from {sel(from)} to {sel(to)}. Add a transition — it starts {getSetting('edit.transition') === 'last' ? <>from the last one you used ({transName(lastType)})</> : <>as a {transName(lastType)}</>}. Double-clicking a cut on the timeline does the same.</div>
           <TypeRow add last={lastType} pick={(t) => addTransition(id, t)} />
           {lastType === 'morph' && !pictures(from, to, media) ? <div className="hint warn">{NO_MORPH}</div> : null}
         </div>

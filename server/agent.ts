@@ -5,7 +5,8 @@
 // API), both streamed; the loop ends when the model answers without calling a tool.
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
-import { getAnthropic, getOpenAI, type LLMProvider } from './ai';
+import { claudeEffort, claudeFallback, getAnthropic, getOpenAI, maxTokens, openaiEffort, type LLMProvider } from './ai';
+import { setting } from './settings';
 import type { AiLog, AiRun } from './aiLog';
 
 export interface ToolDef { name: string; description: string; input_schema: Record<string, unknown> }
@@ -24,13 +25,14 @@ export function toolResult(id: string, r: ToolOut): boolean {
   return true;
 }
 
-const TOOL_TIMEOUT = 120_000;
-const MAX_STEPS = 30;
+// Settings → AI → Agents & MCP: how long the page may take over one tool call, how many tool rounds a turn may have
+const toolTimeout = () => setting('agent.toolTimeout') * 1000;
+const maxSteps = () => setting('agent.maxSteps');
 
 function callPage(id: string, name: string, input: unknown, emit: (o: unknown) => void, signal: AbortSignal): Promise<ToolOut> {
   return new Promise((ok) => {
     const done = (r: ToolOut) => { clearTimeout(t); signal.removeEventListener('abort', stop); waiting.delete(id); ok(r); };
-    const t = setTimeout(() => done({ content: 'the editor did not answer this tool call', error: true }), TOOL_TIMEOUT);
+    const t = setTimeout(() => done({ content: 'the editor did not answer this tool call', error: true }), toolTimeout());
     const stop = () => done({ content: 'stopped by the person', error: true });
     signal.addEventListener('abort', stop, { once: true });
     waiting.set(id, done);
@@ -89,15 +91,15 @@ async function claudeTurn(o: AgentTurn, tools: ToolDef[], exec: Exec, text: (d: 
     ? { role: 'user', content: [...o.images.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mime as 'image/png', data: im.b64 } })), { type: 'text' as const, text: m.text }] }
     : { role: m.role, content: m.text }));
   const anthropic = getAnthropic();
-  for (let step = 0, retries = 0; step < MAX_STEPS; step++) {
+  const steps = maxSteps();
+  for (let step = 0, retries = 0; step < steps; step++) {
     o.signal.throwIfAborted();
     const stream = anthropic.beta.messages.stream({
       model: o.model,
-      max_tokens: 32000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
+      max_tokens: maxTokens(32000),
+      ...claudeFallback(),
       thinking: { type: 'adaptive', display: 'summarized' },
-      output_config: { effort: 'medium' },
+      output_config: { effort: claudeEffort() },
       system: [{ type: 'text', text: o.system }],
       tools: tools as Anthropic.Beta.BetaTool[],
       messages: api,
@@ -134,7 +136,7 @@ async function claudeTurn(o: AgentTurn, tools: ToolDef[], exec: Exec, text: (d: 
     acted();
     api.push({ role: 'user', content: results });
   }
-  throw new Error(`stopped after ${MAX_STEPS} rounds of tool calls`);
+  throw new Error(`stopped after ${steps} rounds of tool calls`);
 }
 
 async function openaiTurn(o: AgentTurn, tools: ToolDef[], exec: Exec, text: (d: string) => void, thinking: (d: string) => void, acted: () => void) {
@@ -146,13 +148,14 @@ async function openaiTurn(o: AgentTurn, tools: ToolDef[], exec: Exec, text: (d: 
     : m.role === 'user' ? { role: 'user' as const, content: m.text } : { role: 'assistant' as const, content: m.text }));
   let prev: string | null = null;
   let reasoning = true;
-  for (let step = 0; step < MAX_STEPS; step++) {
+  const steps = maxSteps(), effort = openaiEffort();
+  for (let step = 0; step < steps; step++) {
     o.signal.throwIfAborted();
     let resp: OpenAI.Responses.Response;
     try {
       const stream = openai.responses.stream({
         model: o.model, instructions: o.system, input, tools: fns, previous_response_id: prev,
-        ...(reasoning ? { reasoning: { summary: 'auto' as const } } : {}),
+        ...(reasoning ? { reasoning: { summary: 'auto' as const, ...(effort ? { effort } : {}) } } : {}),
       }, { signal: o.signal });
       for await (const ev of stream) {
         if (ev.type === 'response.output_text.delta') text(ev.delta);
@@ -185,5 +188,5 @@ async function openaiTurn(o: AgentTurn, tools: ToolDef[], exec: Exec, text: (d: 
     acted();
     input = outs;
   }
-  throw new Error(`stopped after ${MAX_STEPS} rounds of tool calls`);
+  throw new Error(`stopped after ${steps} rounds of tool calls`);
 }

@@ -8,7 +8,8 @@ import {
 } from '../../core/daw';
 import { Tempo } from '../../core/tempo';
 import type { DawBlock, DawFxType, DawSession, DawTrack, Project } from '../../core/types';
-import { store, type EditOpts } from '../store';
+import { store, type EditOpts, type UIState } from '../store';
+import { getSetting, settingSource } from '../settingsStore';
 import { bakeBlocks } from './mixdown';
 import { engine } from './engine';
 
@@ -53,6 +54,11 @@ let ui: DawUI = {
   fxOpen: null, band: 1, waveZoom: load('waveZoom', 1), loop: null, looping: load('looping', false), sweep: null,
 };
 const subs = new Set<() => void>();
+/** silence detection back to its defaults (Settings → Stages → DAW) */
+export function resetDetect() {
+  dw.set({ detect: { ...DETECT_DEFAULTS } });
+  try { localStorage.removeItem(LS + 'detect'); } catch { /* ignore */ }
+}
 export const dw = {
   get: () => ui,
   set(p: Partial<DawUI>) {
@@ -91,14 +97,29 @@ export const useEngine = () => useSyncExternalStore(engine.subscribe, () => engi
 
 // ---- session access -------------------------------------------------------------------------------------
 
-const EMPTY = newSession();
-export const session = (): DawSession => store.state.project.daw ?? EMPTY;
-export const hasSession = () => !!store.state.project.daw;
+// a project without a session yet shows one on the defaults (Settings → Stages → DAW); kept while they don't change
+let empty: DawSession | null = null;
+function emptySession(): DawSession {
+  const bpm = getSetting('daw.bpm'), bpb = getSetting('daw.beatsPerBar');
+  if (!empty || empty.bpm !== bpm || empty.beatsPerBar !== bpb) empty = newSession(bpm, 0, bpb);
+  return empty;
+}
+/** which session: a stem audio's (its id), or null for the song's. The DAW stage works on the open one (store.state.stems) */
+export type Target = string | null;
+export const openTarget = (): Target => store.state.stems;
+/** the session the DAW stage shows, if there is one yet (for useStore) */
+export const dawOf = (s: Pick<UIState, 'project' | 'stems'>): DawSession | undefined => (s.stems ? s.project.stems?.[s.stems]?.session : s.project.daw);
+const sessionOf = (tg: Target): DawSession | undefined => dawOf({ project: store.state.project, stems: tg });
+export const session = (tg: Target = openTarget()): DawSession => sessionOf(tg) ?? emptySession();
+export const hasSession = (tg: Target = openTarget()) => !!sessionOf(tg);
+/** the stem audio the DAW stage has open */
+export const openDoc = () => (store.state.stems ? store.state.project.stems?.[store.state.stems] : undefined);
 
-export function editDaw(fn: (d: Draft<DawSession>, p: Draft<Project>) => void, merge?: string | EditOpts) {
+export function editDaw(fn: (d: Draft<DawSession>, p: Draft<Project>) => void, merge?: string | EditOpts, tg: Target = openTarget()) {
   store.edit((p) => {
+    if (tg) { const doc = p.stems?.[tg]; if (doc) fn(doc.session, p); return; }
     // a project without a song file plays the DAW mix in its video from the start
-    p.daw ??= newSession(120, 0, 4, !p.audio);
+    p.daw ??= newSession(getSetting('daw.bpm'), 0, getSetting('daw.beatsPerBar'), !p.audio);
     fn(p.daw, p);
   }, merge);
 }
@@ -108,18 +129,18 @@ export const uid = (p: string) => `${p}${(seq++).toString(36)}`;
 
 /** the grid the DAW runs on (song tempo map, or the session's own bpm) */
 let tempoCache: { k: unknown; k2: unknown; t: Tempo } | null = null;
-export function dawTempo(): Tempo {
-  const s = session(), p = store.state.project;
+export function dawTempo(tg: Target = openTarget()): Tempo {
+  const s = session(tg), p = store.state.project;
   if (!tempoCache || tempoCache.k !== s || tempoCache.k2 !== p.tempo) {
-    tempoCache = { k: s, k2: p.tempo, t: new Tempo(dawSections(s, p.tempo, songLength()), [], songLength()) };
+    const len = songLength(s);
+    tempoCache = { k: s, k2: p.tempo, t: new Tempo(dawSections(s, p.tempo, len), [], len) };
   }
   return tempoCache.t;
 }
-export const usesSongTempo = () => { const t = store.state.project.tempo; return session().songTempo !== false && t.length > 0 && !isDawTempo(t); };
+export const usesSongTempo = (tg: Target = openTarget()) => { const t = store.state.project.tempo; return session(tg).songTempo !== false && t.length > 0 && !isDawTempo(t); };
 
 /** the arrangement's length: the longest stem / last block (at least the project's duration) */
-export function songLength(): number {
-  const s = session();
+export function songLength(s: DawSession = session()): number {
   let d = 0;
   for (const t of s.tracks) {
     d = Math.max(d, engine.duration(t.src) ?? 0);
@@ -160,23 +181,25 @@ export async function listFiles(force = false): Promise<DawFiles> {
 }
 
 /** tracks waiting for their stem to decode before blocks are detected */
-const toDetect = new Set<string>();
+const toDetect = new Map<string, Target>();
+/** has this session tracks whose blocks are not cut yet */
+export const detecting = (tg: Target) => [...toDetect].some(([id, t]) => t === tg && session(tg).tracks.some((x) => x.id === id));
 
 /** Add tracks for these files; blocks are cut from the sound once each decodes. */
-export function addTracks(files: string[]) {
-  const n0 = session().tracks.length;
+export function addTracks(files: string[], tg: Target = openTarget()) {
+  const n0 = session(tg).tracks.length;
   // the first import also sets the session's grid from the drums (unless the song already has a tempo map)
-  if (!n0) wantTempo = true;
+  if (!n0 && !tg) wantTempo = true;
   const added: DawTrack[] = [...files].sort(naturalSort).map((f, i) => newTrack(uid('t'), f, n0 + i));
   editDaw((d, p) => {
-    if (!d.tracks.length && p.tempo.length && !isDawTempo(p.tempo)) {
+    if (!tg && !d.tracks.length && p.tempo.length && !isDawTempo(p.tempo)) {
       // start on the song's grid
       d.bpm = p.tempo[0].bpm; d.offset = p.tempo[0].beatOffset; d.beatsPerBar = p.tempo[0].beatsPerBar || 4;
     }
     d.tracks.push(...added);
-  }, { label: added.length > 1 ? `Add ${added.length} tracks` : `Add ‘${added[0]?.name}’` });
-  added.forEach((t) => toDetect.add(t.id));
-  if (!dw.get().track && added[0]) dw.set({ track: added[0].id });
+  }, { label: added.length > 1 ? `Add ${added.length} tracks` : `Add ‘${added[0]?.name}’` }, tg);
+  added.forEach((t) => toDetect.set(t.id, tg));
+  if (!dw.get().track && added[0] && tg === openTarget()) dw.set({ track: added[0].id });
   for (const t of added) void engine.load(t.src).then(() => detectPending());
 }
 
@@ -195,38 +218,49 @@ export function addEmptyTrack(after?: string) {
 
 let wantTempo = false;
 function detectPending() {
-  const s = session();
-  for (const t of s.tracks) {
-    if (!toDetect.has(t.id) || !engine.peaks.get(t.src)) continue;
-    toDetect.delete(t.id);
-    redetect(t.id, 'daw-import');
+  for (const [id, tg] of [...toDetect]) {
+    const t = session(tg).tracks.find((x) => x.id === id);
+    if (!t || !engine.peaks.get(t.src)) continue;
+    toDetect.delete(id);
+    redetect(id, 'daw-import', undefined, tg);
   }
+  const s = session(null);
   // the session's own grid: tempo from the drums once they're in (unless the song already has a tempo map)
   if (wantTempo && !store.state.project.tempo.length) {
     const src = (s.tracks.find((t) => /drum/i.test(t.name)) ?? s.tracks.find((t) => /perc|beat/i.test(t.name)))?.src;
-    if (src && engine.peaks.get(src)) { wantTempo = false; detectTempo(src); }
+    if (src && engine.peaks.get(src)) { wantTempo = false; detectTempo(src, null); }
   }
 }
 
 /** estimate bpm + bar-1 from a stem, set it as the session grid */
-export function detectTempo(src: string): boolean {
+export function detectTempo(src: string, tg: Target = openTarget()): boolean {
   const pk = engine.peaks.get(src);
-  const est = pk && estimateTempo(pk.env, session().beatsPerBar);
+  // the project's tempo range (Settings → Project → Main audio), once it is set; else the DAW's wider 60–200 scan
+  const range = settingSource('audio.bpmMin') || settingSource('audio.bpmMax') ? { min: getSetting('audio.bpmMin'), max: getSetting('audio.bpmMax') } : undefined;
+  const est = pk && estimateTempo(pk.env, session(tg).beatsPerBar, range);
   if (!est) return false;
-  editDaw((d) => { d.bpm = est.bpm; d.offset = est.offset; }, 'daw-import');
+  editDaw((d) => { d.bpm = est.bpm; d.offset = est.offset; }, 'daw-import', tg);
   return true;
 }
 
+/** the blocks of a decoded stem: where it sounds; null when it is not decoded */
+export function blocksFrom(src: string, opts: DetectOpts = ui.detect): DawBlock[] | null {
+  const pk = engine.peaks.get(src);
+  if (!pk) return null;
+  // new blocks get the default fades (Settings → Stages → DAW), never longer than the block
+  const fi = getSetting('daw.fadeIn'), fo = getSetting('daw.fadeOut');
+  return detectRegions(pk.env, pk.duration, opts).map((r) => {
+    const dur = +(r.end - r.start).toFixed(3), a = Math.min(fi, dur), z = Math.min(fo, dur - a);
+    return { id: uid('b'), src, start: r.start, offset: r.start, dur, ...(a > 0 ? { fadeIn: a } : {}), ...(z > 0 ? { fadeOut: z } : {}) };
+  });
+}
+
 /** cut a track's blocks from its stem's sound (replaces its blocks) */
-export function redetect(trackId: string, merge?: string, opts: DetectOpts = ui.detect) {
-  const t = session().tracks.find((x) => x.id === trackId);
-  const pk = t && engine.peaks.get(t.src);
-  if (!t || !pk) return;
-  const regions = detectRegions(pk.env, pk.duration, opts);
-  editDaw((d) => {
-    const dt = d.tracks.find((x) => x.id === trackId);
-    if (dt) dt.blocks = regions.map((r) => ({ id: uid('b'), src: t.src, start: r.start, offset: r.start, dur: +(r.end - r.start).toFixed(3) }));
-  }, merge);
+export function redetect(trackId: string, merge?: string, opts: DetectOpts = ui.detect, tg: Target = openTarget()) {
+  const t = session(tg).tracks.find((x) => x.id === trackId);
+  const blocks = t && blocksFrom(t.src, opts);
+  if (!blocks) return;
+  editDaw((d) => { const dt = d.tracks.find((x) => x.id === trackId); if (dt) dt.blocks = blocks; }, merge, tg);
 }
 
 /** decode every stem the session uses */
@@ -295,7 +329,7 @@ export async function joinSelection(ids: Iterable<string> = ui.sel) {
   if (todo.length) {
     store.set({ busy: `Baking ${todo.length > 1 ? `${todo.length} tracks` : 'the blocks'} into one audio file…` });
     try {
-      for (const g of todo) baked.set(g.blocks[0].id, await bakeBlocks(g.blocks, `${g.track.name} joined`));
+      for (const g of todo) baked.set(g.blocks[0].id, await bakeBlocks(g.blocks, `${g.track.name} joined`, openDoc()?.dir));
       store.set({ busy: null });
     } catch (e: any) {
       store.set({ busy: `⚠ Join failed: ${e?.message ?? e}` });

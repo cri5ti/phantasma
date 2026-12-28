@@ -6,9 +6,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { cardLabel, outgoing } from '../../core/lyricBoard';
 import { BOARD_LAYOUTS, cardImages, isVideoSrc, picAlts, withAlt, MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, fmt, imageUrl, inlineTags, sectionOfRef, TIMELINE, isBlock, blockName } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
+import { setSetting, useSetting } from '../settingsStore';
 import { useStore } from '../store';
 import { Img, NameScope, TextEditor } from './Card';
-import { editBoard, generateImage, genInfo, GLOBAL_HINT, makePages, setGlobal, unmakePage, type GenInfo } from './actions';
+import { editBoard, generateImage, genInfo, GLOBAL_HINT, LOCAL_HINT, makePages, setReach, unmakePage, type GenInfo } from './actions';
 import { pl, usePlan } from './state';
 import { blockStates, makeMain, unmark } from './blocks';
 
@@ -28,6 +29,7 @@ export const PlanInspector: React.FC<{ boardId: string }> = ({ boardId }) => {
 
 const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[]; boardId: string }> = ({ cards, picked, boardId }) => {
   const global = useStore((s) => !!(boardId === MAIN ? s.project.plan?.mainGlobal : s.project.plan?.boards.find((b) => b.id === boardId)?.global));
+  const local = useStore((s) => !!(boardId === MAIN ? s.project.plan?.mainLocal : s.project.plan?.boards.find((b) => b.id === boardId)?.local));
   const real = cards.filter((c) => !isBox(c) && c.kind !== 'ref');
   const tags = useMemo(() => {
     const m = new Map<string, number>();
@@ -39,7 +41,8 @@ const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[]; boardId: str
       <div className="pi-h"><b>{picked.length > 1 ? `${picked.length} cards selected` : 'Board'}</b></div>
       <div className="pi-body">
         <div>{real.length} card{real.length === 1 ? '' : 's'}</div>
-        {picked.length ? null : <label className="chk" title={GLOBAL_HINT}><input type="checkbox" checked={global} onChange={(e) => setGlobal(boardId, e.target.checked)} /> global references</label>}
+        {picked.length ? null : <label className="chk" title={GLOBAL_HINT}><input type="checkbox" checked={global} onChange={(e) => setReach(boardId, e.target.checked ? 'global' : undefined)} /> global references</label>}
+        {picked.length ? null : <label className="chk" title={LOCAL_HINT}><input type="checkbox" checked={local} onChange={(e) => setReach(boardId, e.target.checked ? 'local' : undefined)} /> local only references</label>}
         {tags.length ? <div className="pi-counts">{tags.map(([t, n]) => <span key={t} className={`chip ${pl.get().tags.includes(t) ? 'on' : ''}`} onClick={() => { const f = pl.get().tags; pl.set({ tags: f.includes(t) ? f.filter((x) => x !== t) : [...f, t] }); }}>#{t} <i>{n}</i></span>)}</div> : null}
         <div className="pi-tips dim">
           <p><b>Cards and tags:</b> double-click the canvas for a card, paste text or images, type <code>#tags</code> in the text and filter by them on the left.</p>
@@ -154,10 +157,10 @@ const BlockPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }
   );
 };
 
-/** local image generation for a card: DreamLite Mobile (4 steps), a few seconds a picture once the model is warm */
+/** local image generation for a card: DreamLite Mobile, a few seconds a picture once the model is warm (size and steps: Settings → AI → Generation) */
 const GenerateImage: React.FC<{ b: BoardItem; boardId: string; prompt: string }> = ({ b, boardId, prompt }) => {
   const [info, setInfo] = useState<GenInfo | null>(null);
-  const [size, setSize] = useState(() => localStorage.getItem('mv.imgsize') ?? '1024');
+  const size = useSetting('gen.localSize'); // shared with the AI panel
   const [busy, setBusy] = useState(0);
   useEffect(() => { void genInfo().then(setInfo).catch(() => setInfo(null)); }, []);
   if (!info) return null;
@@ -174,7 +177,7 @@ const GenerateImage: React.FC<{ b: BoardItem; boardId: string; prompt: string }>
       <div className="pi-sec">Generate image <span className="dim">local · DreamLite Mobile</span></div>
       {info.ready ? (
         <div className="pi-row">
-          <select value={sz.id} onChange={(e) => { setSize(e.target.value); localStorage.setItem('mv.imgsize', e.target.value); }} title="smaller is faster">
+          <select value={sz.id} onChange={(e) => setSetting('gen.localSize', e.target.value as never)} title="smaller is faster">
             {info.sizes.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
           <button onClick={() => go(1)} disabled={!prompt.trim()}><L.Sparkles /> Generate{busy ? ` (${busy})` : ''}</button>

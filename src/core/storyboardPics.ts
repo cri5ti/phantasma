@@ -3,6 +3,10 @@
 // timeline: a picture stays on the track it was put on, tracks are added, deleted and reordered (their order is the drawing order;
 // the script's tracks are always drawn on top). They reference a media file, so Edit, render and FCPXML treat them like any clip.
 //
+// A track may hold labels too (the script's centered lines, text over the picture: core/storyboardTracks.ts `isLabel`): they move from
+// track to track like pictures, but their time is the script's clip's (core/storyboardOps.ts). New pictures keep off a track that holds
+// labels unless they are put there.
+//
 // A picture belongs to the scene its start is in (in the storyboard's own comps it is a clip of that scene's comp, from the scene's
 // start): it stays inside that scene unless told otherwise (Alt), it moves with the scene and it is scaled with it when the scene is
 // made longer or shorter. `Layer.card` remembers the Plan card it came from.
@@ -10,9 +14,9 @@
 // All pure (comp in, comp out); the editor wraps the result in one `store.edit`.
 import { newCompLayer, newGenLayer, newMediaLayer } from './project';
 import { clipSeconds, isScenePic, sceneRange, SCENE3D_GEN, type Scene3DClip } from './scene3dPic';
-import { isPicTrackId, isSceneClip, sceneAt, sceneClipsOf, sortTracks } from './storyboardTracks';
+import { isLabel, isPicTrackId, isSceneClip, sceneAt, sceneClipsOf, sortTracks } from './storyboardTracks';
 import type { Comp, Layer, MediaItem, Track } from './types';
-export { isPicTrackId, isScriptTrackId, isSceneClip, SCRIPT_TRACK_IDS, sceneAt, sceneClipsOf, sortTracks, trackRank } from './storyboardTracks';
+export { isLabel, isPicTrackId, isScriptTrackId, isSceneClip, SCRIPT_TRACK_IDS, sceneAt, sceneClipsOf, sortTracks, TEXT_TRACK, trackRank } from './storyboardTracks';
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const rid = (p: string) => `${p}${Math.random().toString(36).slice(2, 8)}`;
@@ -79,20 +83,23 @@ export function renamePicTrack(comp: Comp, id: string, name: string): Comp {
 /** the clips on a track */
 export const clipsOnTrack = (comp: Pick<Comp, 'layers'>, id: string): Layer[] => comp.layers.filter((l) => l.track === id);
 
-/** a picture track that is free over `start`…`end` (the preferred one if it is; else the top one first), or null */
+/** a track that holds labels (text): pictures go there only when put there */
+export const isTextTrack = (comp: Pick<Comp, 'layers'>, id: string): boolean => comp.layers.some((l) => l.track === id && isLabel(l));
+
+/** a picture track that is free over `start`…`end` (the preferred one if it is; else the top one first, not one that holds labels), or null */
 export function freeTrack(comp: Comp, start: number, end: number, prefer?: string, skip?: Set<string>): string | null {
   const busy = (id: string) => comp.layers.some((l) => l.track === id && !skip?.has(l.id) && l.start < end - E && l.end > start + E);
   if (prefer && isPicTrackId(prefer) && comp.tracks.some((t) => t.id === prefer) && !busy(prefer)) return prefer;
-  for (const t of [...picTracks(comp)].reverse()) if (!busy(t.id)) return t.id;
+  for (const t of [...picTracks(comp)].reverse()) if (!isTextTrack(comp, t.id) && !busy(t.id)) return t.id;
   return null;
 }
 
-/** pictures onto another track (the picture track `track`) */
+/** pictures (and labels) onto another track (the picture track `track`) */
 export function setPicturesTrack(comp: Comp, ids: string[], track: string): Comp {
   if (!isPicTrackId(track) || !comp.tracks.some((t) => t.id === track)) return comp;
   const set = new Set(ids);
   let changed = false;
-  const layers = comp.layers.map((l) => (set.has(l.id) && isPicture(l) && !l.locked && l.track !== track ? ((changed = true), { ...l, track }) : l));
+  const layers = comp.layers.map((l) => (set.has(l.id) && (isPicture(l) || isLabel(l)) && !l.locked && l.track !== track ? ((changed = true), { ...l, track }) : l));
   return changed ? { ...comp, layers } : comp;
 }
 
@@ -102,11 +109,15 @@ export function picturesToNewTrack(comp: Comp, ids: string[], at: number): Comp 
   return setPicturesTrack(r.comp, ids, r.id);
 }
 
-/** the track a new picture goes on: the one asked for if it is free there, else the top free one, else a new track on top */
+/** the track a new picture goes on: the one asked for if it is free there, else the top free one, else a new track on top (under the
+ *  tracks of labels that are on top) */
 function trackFor(comp: Comp, start: number, end: number, prefer?: string): { comp: Comp; id: string } {
   const id = freeTrack(comp, start, end, prefer);
   if (id) return { comp, id };
-  return addPicTrack(comp, picTracks(comp).length);
+  const pics = picTracks(comp);
+  let at = pics.length;
+  while (at > 0 && isTextTrack(comp, pics[at - 1].id)) at--;
+  return addPicTrack(comp, at);
 }
 
 // ---- following the scenes --------------------------------------------------------------------------------------------------
@@ -168,7 +179,9 @@ export function fitOwnLength(old: Layer, l: Layer): Layer {
   const ds = l.start - old.start, de = l.end - old.end;
   const len0 = old.end - old.start;
   if ((Math.abs(ds) < E && Math.abs(de) < E) || Math.abs(l.end - l.start - len0) < 1e-4) return l;
-  if (Math.abs(ds) > E && Math.abs(de) > E) return { ...l, end: r3(l.start + len0) };
+  // both edges moved (by about as much: rounding can leave one of them where it was): a move, the length stays. Only a real drag of one
+  // edge crops (else a picture shifted by a rounding was taken for a trim and moved, out of its scene when it sat at the scene's start)
+  if ((Math.abs(ds) > E && Math.abs(de) > E) || Math.abs(ds - de) < 2e-3) return { ...l, end: r3(l.start + len0) };
   const r = sceneRange(old);
   if (!r) return old; // a composition: its length is its own
   const fps = r.fps;

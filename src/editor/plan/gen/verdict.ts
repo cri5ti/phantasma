@@ -1,11 +1,12 @@
-// Judging generated pictures / clips: approve or reject — a mark on the card (#approved / #rejected) and nothing else —
-// and, as its own step, adding them to the footage (the file is copied into the media folder, server/mediaFolders.ts).
+// Judging cards, generated pictures / clips above all: approve or reject — a mark on the card (`verdict`) and nothing else —
+// and, as its own step, adding generated ones to the footage (the file is linked into a media folder, server/mediaFolders.ts): the board's own
+// folder (Plan: `mediaDir`) under the name it has, unless the person or an agent says otherwise (FootagePop.tsx).
 // Putting one on the timeline adds it to the footage first, as a clip needs footage.
 import { isDraft, original } from 'immer';
 import { useSyncExternalStore } from 'react';
-import { APPROVED_TAG, generatedFiles, REJECTED_TAG, takeOf, verdictOf, type Verdict } from '../../../core/gen';
-import { boardCards, boardsOf } from '../../../core/plan';
-import type { BoardItem } from '../../../core/types';
+import { generatedFiles, takeOf, verdictOf, verdictState, type Verdict } from '../../../core/gen';
+import { boardCards, boardMediaDir, boardsOf } from '../../../core/plan';
+import type { BoardItem, MadeBy } from '../../../core/types';
 import { scanFootage } from '../../mediaActions';
 import { fmtTime, store } from '../../store';
 import { clipFromSrc, placeClip, srcSpan, type Src } from '../../tracks';
@@ -31,45 +32,59 @@ export const useAdding = (id: string) => useSyncExternalStore(subscribe, () => b
 
 // ---- the verdict, and adding to the footage ----------------------------------------------------------------------------------------------
 
-const MARK = { approved: APPROVED_TAG, rejected: REJECTED_TAG } as const;
-const markRe = (tag: string) => new RegExp(`(^|[ \\t])#${tag}(?![\\p{L}\\p{N}_/-])`, 'giu');
-/** take both verdict marks off a card (in its tags and in the words) */
-const unmark = (c: BoardItem) => {
-  c.tags = c.tags.filter((t) => t.toLowerCase() !== REJECTED_TAG && t.toLowerCase() !== APPROVED_TAG);
-  for (const tag of [REJECTED_TAG, APPROVED_TAG]) {
-    if (c.text) c.text = c.text.replace(markRe(tag), '$1').trim();
-    if (c.title) c.title = c.title.replace(markRe(tag), '$1').trim() || undefined;
-  }
+/** where files go in the footage: a folder in the media folders (none: the board's own, else the usual one), under a name
+ *  (none: the file's; several files are numbered). A taken name gets a few random characters. */
+export interface FootagePlace { dir?: string; name?: string }
+const acceptBody = (paths: string[], board: string, to: FootagePlace = {}) => ({
+  paths, dir: to.dir ?? boardMediaDir(store.state.project, board),
+  ...(to.name ? { names: paths.map((_, i) => (paths.length > 1 ? `${to.name}-${i + 1}` : to.name)) } : {}),
+});
+const accept = async (body: unknown): Promise<{ src: string; from?: string; path: string }[]> => {
+  const r = await fetch('api/media/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error ?? r.statusText);
+  return j.files;
 };
+
+/** what footage made on a card is told about where it came from (media.json: `made`) */
+export function madeOf(at: CardAt, card: BoardItem): MadeBy | undefined {
+  const s = card.source;
+  if (!s?.job) return undefined;
+  return { job: s.job, model: s.model, at: s.at, ...(s.prompt ? { prompt: s.prompt } : {}), board: at.board, card: at.id, ...(s.from ? { from: s.from } : {}) };
+}
+async function noteMade(files: string[], made: MadeBy | undefined) {
+  if (!made || !files.length) return;
+  const r = await fetch('api/media/made', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: files.map((src) => ({ src, made })) }) });
+  if (r.ok) store.set({ media: store.state.media.map((m) => (files.includes(m.src) ? { ...m, made } : m)) });
+}
 
 /** one at a time: they share the media scan */
 let queue: Promise<unknown> = Promise.resolve();
 
 /** make files of a card footage (`only`: just these); resolves with the media id of each file asked for */
-export function addToFootage(at: CardAt, only?: string[]): Promise<Map<string, string>> {
+export function addToFootage(at: CardAt, only?: string[], to?: FootagePlace): Promise<Map<string, string>> {
   markBusy([at.id], true);
-  const run = queue.then(() => doAdd(at, only)).finally(() => markBusy([at.id], false));
+  const run = queue.then(() => doAdd(at, only, to)).finally(() => markBusy([at.id], false));
   queue = run.catch(() => { /* told to the caller */ });
   return run;
 }
 
-async function doAdd(at: CardAt, only?: string[]) {
+async function doAdd(at: CardAt, only?: string[], to?: FootagePlace) {
   const card = cardNow(at);
   const out = new Map<string, string>();
   if (!card) return out;
   const wanted = only ?? generatedFiles(card);
   const fresh = wanted.filter((src) => { const id = takeOf(card, src, store.state.media); if (id) out.set(src, id); return !id; });
   if (fresh.length) {
-    const r = await fetch('api/media/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths: fresh }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error ?? r.statusText);
-    const files = j.files as { src: string; path: string }[];
+    const files = await accept(acceptBody(fresh, at.board, to));
     const found = () => files.map((f) => ({ src: f.src, media: store.state.media.find((m) => m.src === f.path)?.id }));
     await scanFootage();
     // a scan already running when the file landed can have missed it
     if (found().some((f) => !f.media)) await scanFootage();
     for (const f of found()) if (f.media) out.set(f.src, f.media);
     if (found().some((f) => !f.media)) throw new Error('the media scan did not pick the file up');
+    // where it came from is a note: the footage is good without it
+    await noteMade(files.map((f) => f.path), madeOf(at, card)).catch((e) => console.error('footage origin', e));
   }
   // the files are footage now, whatever is undone: written into every state of the log, like an arriving result
   store.amend((p) => {
@@ -92,22 +107,20 @@ const escRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * card that showed it points at the new path — in every state of the undo log, as the file is not coming back. Resolves
  * with the media id of each file (by its old path).
  */
-export function moveToFootage(srcs: string[]): Promise<Map<string, string>> {
-  const run = queue.then(() => doMove([...new Set(srcs)]));
+export function moveToFootage(srcs: string[], board: string, to?: FootagePlace): Promise<Map<string, string>> {
+  const run = queue.then(() => doMove([...new Set(srcs)], board, to));
   queue = run.catch(() => { /* told to the caller */ });
   return run;
 }
 
-async function doMove(srcs: string[]) {
+async function doMove(srcs: string[], board: string, to?: FootagePlace) {
   const out = new Map<string, string>();
   if (!srcs.length) return out;
-  const r = await fetch('api/media/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths: srcs, move: true }) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error ?? r.statusText);
-  const files = (j.files as { src: string; path: string }[]).filter((f) => f.path !== f.src);
+  const files = (await accept({ ...acceptBody(srcs, board, to), move: true })).filter((f) => f.path !== f.src);
   if (files.length) {
     // a path inside a longer one ("a.png" in "a.png.bak") or a longer name ("a.png" in "ba.png") is not it
-    const swaps = files.map((f) => ({ from: f.src, to: f.path, re: new RegExp(`(?<![\\w./-])${escRe(f.src)}(?![\\w/-]|\\.\\w)`, 'g') }));
+    // (a save may have filed the picture into its board's folder while the person was picking: its cards say that path by now)
+    const swaps = files.flatMap((f) => [...new Set([f.src, f.from ?? f.src])].map((from) => ({ from, to: f.path, re: new RegExp(`(?<![\\w./-])${escRe(from)}(?![\\w/-]|\\.\\w)`, 'g') })));
     const swap = (v: string) => swaps.reduce((t, w) => t.replace(w.re, () => w.to), v);
     const memo = new WeakMap<object, boolean>(); // states of the log share most of the project: look at each part once
     const has = (o: any): boolean => {
@@ -134,18 +147,18 @@ async function doMove(srcs: string[]) {
   return out;
 }
 
+const failed = (what: string) => (e: unknown) => pl.toast(`${what}: ${e instanceof Error ? e.message : e}`);
+/** the media paths, as the toast names them */
+const landed = (m: Map<string, string>) => (m.size === 1 ? store.state.media.find((x) => x.id === [...m.values()][0])?.src ?? [...m.values()][0] : `${m.size} files`);
+
 /** pictures of the board become footage by moving the files (the board keeps showing them) */
-export function movePicturesToFootage(srcs: string[]) {
-  void moveToFootage(srcs).then((m) => { if (m.size) pl.toast(m.size === 1 ? `moved to the footage: ${[...m.values()][0]}` : `${m.size} files moved to the footage`); }, failed('not moved to the footage'));
+export function movePicturesToFootage(srcs: string[], board: string, to?: FootagePlace) {
+  void moveToFootage(srcs, board, to).then((m) => { if (m.size) pl.toast(`moved to the footage: ${landed(m)}`); }, failed('not moved to the footage'));
 }
 
-const failed = (what: string) => (e: unknown) => pl.toast(`${what}: ${e instanceof Error ? e.message : e}`);
-
 /** the files of these cards become footage (a card's verdict stays as it is) */
-export function addCardsToFootage(cards: CardAt[]) {
-  for (const at of cards) {
-    void addToFootage(at).then((m) => { if (m.size) pl.toast(m.size === 1 ? `in the footage: ${[...m.values()][0]}` : `${m.size} files in the footage`); }, failed('not added to the footage'));
-  }
+export function addCardsToFootage(cards: CardAt[], to?: FootagePlace) {
+  for (const at of cards) void addToFootage(at, undefined, to).then((m) => { if (m.size) pl.toast(`in the footage: ${landed(m)}`); }, failed('not added to the footage'));
 }
 
 /** mark cards approved or rejected (a rejected card fades), or clear the mark (`null`); one undo step per board, however many cards */
@@ -155,26 +168,31 @@ export function setVerdict(cards: CardAt[], v: Verdict | null) {
     editBoard(board, (d) => {
       for (const c of d.board as BoardItem[]) {
         if (!ids.has(c.id) || verdictOf(c) === (v ?? undefined)) continue;
-        unmark(c);
-        if (v) c.tags.push(MARK[v]);
+        if (v) c.verdict = v; else delete c.verdict;
       }
     }, { label: v === 'approved' ? 'Approve' : v === 'rejected' ? 'Reject' : 'Clear verdict' });
   }
 }
 
+/** Ctrl+A and Ctrl+J, and the menu: mark them all, or — when every one has that mark already — take it off them all */
+export function toggleVerdict(cards: { at: CardAt; card: BoardItem }[], v: Verdict) {
+  if (cards.length) setVerdict(cards.map((c) => c.at), cards.every((c) => verdictOf(c.card) === v) ? null : v);
+}
+
 // ---- agents: ask before using what the person has not approved ------------------------------------------------------------
 
-/** generated cards among `used` (and the cards that made the pictures in `srcs`) that are not approved: what an agent must
- *  ask about first. A rejected card is named as such. */
+/** generated cards among `used` (and the cards that made the pictures in `srcs`) that are not approved, and any card that
+ *  was rejected: what an agent must ask about first. A rejected card is named as such. */
 export function unapprovedAmong(used: CardAt[], srcs: string[] = []): string[] {
   const p = store.state.project;
   const seen = new Set<string>();
   const out: string[] = [];
   const check = (board: string, c: BoardItem) => {
     const key = `${board}/${c.id}`;
-    if (seen.has(key) || !generatedFiles(c).length || verdictOf(c) === 'approved') return;
+    const v = verdictState(c);
+    if (seen.has(key) || !v || v === 'approved') return;
     seen.add(key);
-    out.push(`[${c.id}]${c.title ? ` "${c.title.slice(0, 40)}"` : ''}${verdictOf(c) === 'rejected' ? ' (REJECTED)' : ''}`);
+    out.push(`[${c.id}]${c.title ? ` "${c.title.slice(0, 40)}"` : ''}${v === 'rejected' ? ' (REJECTED)' : ''}`);
   };
   for (const u of used) { const c = cardNow(u); if (c) check(u.board, c); }
   const want = new Set(srcs);
@@ -184,7 +202,7 @@ export function unapprovedAmong(used: CardAt[], srcs: string[] = []): string[] {
 
 /** the answer to an agent that wants to use cards the person has not approved: nothing happens until it has asked */
 export const confirmUnapproved = (list: string[], flag = 'use_unapproved') =>
-  new Error(`these generated cards are not approved: ${list.join(', ')}. The person has not said they like them (a rejected one they said they do not). Tell the person which ones you want to use and why, and ask; only if they say yes, call this again with ${flag}: true. Do not set it without asking.`);
+  new Error(`these cards are not approved: ${list.join(', ')}. The person has not said they like them (a rejected one they said they do not). Tell the person which ones you want to use and why, and ask; only if they say yes, call this again with ${flag}: true. Do not set it without asking.`);
 
 // ---- onto the timeline ----------------------------------------------------------------------------------------------
 

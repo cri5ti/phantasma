@@ -16,6 +16,7 @@ corners: TL TR BR BL of the screen on the reference frame, in the video's own pi
 """
 import argparse, json, os, sys
 import cv2, numpy as np
+from mvsettings import device
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
@@ -42,7 +43,8 @@ def main():
     ap.add_argument("--margin", type=float, default=0.06, help="frame / bezel around the screen to follow too (fraction of its height)")
     ap.add_argument("--below", type=float, default=0.0, help="extra plane below the screen to follow (a monitor's chin), fraction of its height")
     ap.add_argument("--width", type=int, default=960, help="width the tracker works at")
-    ap.add_argument("--thr", type=float, default=2.5)
+    ap.add_argument("--thr", type=float, default=2.5, help="homography fit tolerance (px at --width)")
+    ap.add_argument("--grid", type=int, default=26, help="points followed across the screen's width")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
@@ -79,7 +81,7 @@ def main():
     hpx = (np.linalg.norm(c[3] - c[0]) + np.linalg.norm(c[2] - c[1])) / 2
     mv, mu = a.margin, a.margin * hpx / max(wpx, 1)
     u0, u1, v0, v1 = -mu, 1 + mu, -mv, 1 + mv + a.below
-    nu = 26; nv = max(10, int(round(nu * (v1 - v0) * hpx / max((u1 - u0) * wpx, 1))))
+    nu = a.grid; nv = max(10, int(round(nu * (v1 - v0) * hpx / max((u1 - u0) * wpx, 1))))
     uu, vv = np.meshgrid(np.linspace(u0, u1, nu), np.linspace(v0, v1, nv))
     plane = np.stack([uu.ravel(), vv.ravel()], 1)
     pts = warp(Hp, plane)
@@ -87,7 +89,7 @@ def main():
     plane, pts = plane[keep], pts[keep]
     if len(pts) < 24: sys.exit("too little of the screen shows on the reference frame")
 
-    dev = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+    dev = device(torch)
     model = torch.hub.load("facebookresearch/co-tracker", "cotracker3_online", trust_repo=True).to(dev)
     done = [0]; need = T
 

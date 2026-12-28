@@ -10,15 +10,24 @@
 //   /p/<name>/<file>         the project's files (footage, audio, _phantasma/…), from disk, with ranges
 //   /p/<name>/_lib/shaders/… the library shaders (mvgen/shaders), /_lib/generators/… the library's script generators
 //   /mcp, /p/<name>/mcp      the MCP endpoint for outside agents (server/mcp.ts): the last-used editor's project, or that one
-// The editor builds every project URL relative to its page (`api/project`, `footage/a.mp4`), so the same code works
+//   /api/status, /p/<name>/api/status   the status page (server/statusApi.ts): the manager's Status tab, Settings → Status
+//   /api/settings, /p/<name>/api/settings   app settings (server/settings.ts): read, change; a project's are in its phantasma.json
+//   /api/chatgpt/…           the ChatGPT Chrome extension's queue (server/chatgptExt.ts), for every project
+//   …/api/settings/tools, …/api/settings/python   the programs, Python environments and models (server/toolsApi.ts)
+// The editor builds every project URL relative to its page (`api/project`, `media/a.mp4`), so the same code works
 // for whichever project the page belongs to.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ViteDevServer } from 'vite';
+import { chatgptHttp } from './chatgptExt';
 import { projectScope } from './context';
 import { mcpHttp, mcpPageApi, mcpStatus } from './mcp';
 import { readBody, send } from './projectApi';
 import { type Projects } from './projects';
+import { statusHttp, type StatusOpts } from './statusApi';
+import { loadEnv } from './env';
+import { settingsHttp } from './settings';
+import { toolsHttp } from './toolsApi';
 
 const MIME: Record<string, string> = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
@@ -88,6 +97,7 @@ poll();
 
 export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDevServer }) {
   const { root, projects, vite } = o;
+  loadEnv(root); // phantasma/.env, for every project (a project's own .env is read per request: server/env.ts)
   const MANAGER = path.join(root, 'server', 'manager.html');
   const EDITOR_HTML = path.join(root, 'src', 'editor', 'index.html');
   const RENDER_HTML = path.join(root, 'src', 'editor', 'render.html');
@@ -96,6 +106,11 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
   const projectUrl = (name: string) => `/p/${encodeURIComponent(name)}/`;
 
   const mcpCtx = { dirOf: (n: string) => projects.dir(n), resolve: (n: string) => projects.resolve(n) };
+  /** what the status page looks at: the whole server, and a project's .env when its Settings ask */
+  const statusOpts = (name?: string): StatusOpts => ({
+    root, base: projects.base, project: name ? { name, dir: projects.dir(name) } : undefined,
+    agents: () => mcpStatus(mcpCtx), projectCount: () => projects.list().filter((p) => !p.other).length,
+  });
 
   /** the manager's endpoints */
   async function globalApi(req: any, res: any, u: URL) {
@@ -110,10 +125,12 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
       }
       return send(res, 200, out);
     }
+    if (p === '/api/projects' && req.method === 'GET' && u.searchParams.has('sizes')) projects.measure(); // (the manager page shows them)
     if (p === '/api/projects' && req.method === 'GET') return send(res, 200, { root: projects.base, projects: projects.list() });
     if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
     const b = JSON.parse((await readBody(req)) || '{}');
     if (p === '/api/projects/new') { const name = projects.create(b.name); return send(res, 200, { name, url: projectUrl(name) }); }
+    if (p === '/api/projects/measure') { projects.measure({ name: b.name ? String(b.name) : undefined }); return send(res, 200, { ok: true }); }
     if (p === '/api/projects/rename') { const name = projects.rename(String(b.name ?? ''), b.to); return send(res, 200, { name, url: projectUrl(name) }); }
     if (p === '/api/projects/delete') { projects.remove(String(b.name ?? ''), b.confirm); return send(res, 200, { ok: true }); }
     if (p === '/api/projects/tags') return send(res, 200, { tags: projects.setTags(String(b.name ?? ''), b.tags) });
@@ -145,6 +162,9 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
       }
       if (rest === '/mcp') return await mcpHttp(req, res, { ...mcpCtx, project: current });
       if (rest.startsWith('/api/mcp/') && (await mcpPageApi(req, res, current, rest, local))) return;
+      if ((rest === '/api/status' || rest === '/api/status/online') && (await statusHttp(req, res, local, statusOpts(current), send))) return;
+      if (rest === '/api/settings' && (await settingsHttp(req, res, async () => JSON.parse((await readBody(req)) || '{}'), send))) return;
+      if (rest.startsWith('/api/settings/') && (await toolsHttp(req, res, local, root, send))) return;
       if (rest === '/__prepare') { const s = api.prepare(false); return send(res, 200, { state: s.state, error: s.error, log: s.log.slice(-40) }); }
       if (rest.startsWith('/api/')) {
         req.url = local.pathname + local.search;
@@ -184,10 +204,15 @@ export function phantasmaApp(o: { root: string; projects: Projects; vite: ViteDe
       if (u.pathname === '/' && (req.method === 'GET' || req.method === 'HEAD')) {
         res.setHeader('content-type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache');
-        return res.end(fs.readFileSync(MANAGER));
+        // through vite: its Status tab loads the editor's status page (src/editor/statusEntry.tsx, React)
+        return res.end(await vite.transformIndexHtml('/manager.html', fs.readFileSync(MANAGER, 'utf8'), req.originalUrl));
       }
       if (u.pathname === '/mcp') return await mcpHttp(req, res, mcpCtx);
       if (u.pathname === '/api/mcp/status' && req.method === 'GET') return send(res, 200, mcpStatus(mcpCtx));
+      if ((u.pathname === '/api/status' || u.pathname === '/api/status/online') && (await statusHttp(req, res, u, statusOpts(), send))) return;
+      if (u.pathname === '/api/settings' && (await settingsHttp(req, res, async () => JSON.parse((await readBody(req)) || '{}'), send))) return;
+      if (u.pathname.startsWith('/api/settings/') && (await toolsHttp(req, res, u, root, send))) return;
+      if (u.pathname.startsWith('/api/chatgpt/')) return await chatgptHttp(req, res, u);
       if (u.pathname === '/api/icons' || u.pathname === '/api/projects' || u.pathname.startsWith('/api/projects/')) return await globalApi(req, res, u);
       next(); // the editor app's modules, served by vite
     } catch (e: any) {

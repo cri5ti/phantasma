@@ -2,6 +2,7 @@
 // usage and timing. Running runs live in memory; finished ones are written to <project>/_phantasma/ai-log/<id>.json.
 import fs from 'node:fs';
 import path from 'node:path';
+import { dropAiLog, hourly } from './retention';
 
 export interface AiEvent { t: number; msg: string }
 
@@ -34,8 +35,10 @@ export type RunSummary = Pick<AiRun, 'id' | 'kind' | 'provider' | 'model' | 'ser
 export class AiLog {
   private live = new Map<string, AiRun>();
   private dir: string;
+  private project: string;
 
   constructor(projectDir: string) {
+    this.project = projectDir;
     this.dir = path.join(projectDir, '_phantasma', 'ai-log');
   }
 
@@ -98,6 +101,7 @@ export class AiLog {
     if (run.status === 'running') return;
     fs.mkdirSync(this.dir, { recursive: true });
     fs.writeFileSync(path.join(this.dir, `${run.id}.json`), JSON.stringify(run, null, 1));
+    hourly(this.project, 'ai-log', dropAiLog); // runs older than Settings → Project → Storage → Keep says go
   }
 }
 

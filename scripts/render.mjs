@@ -8,10 +8,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { projectDir, flag, ROOT, WORK, PROJECT_FILE } from './lib.mjs';
+import { projectDir, flag, ROOT, WORK, MEDIA_FILE, PROJECT_FILE, projectFileIn } from './lib.mjs';
+import { tool } from './settings.mjs';
 
 const dir = projectDir();
-const projectPath = path.join(dir, PROJECT_FILE);
+const projectPath = projectFileIn(dir);
 if (!fs.existsSync(projectPath)) throw new Error(`No ${PROJECT_FILE} in ${dir} — open it in the editor first (npm start, then the project)`);
 const project = JSON.parse(fs.readFileSync(projectPath, 'utf8'));
 // the DAW stage feeds the video: its mix is bounced by the editor (on leaving the DAW stage)
@@ -19,7 +20,7 @@ if (project.daw?.toVideo && project.daw.tracks?.length && !fs.existsSync(path.jo
   throw new Error(`The DAW mix hasn't been bounced yet — open the project in the editor (npm start), it mixes the DAW session on its own`);
 }
 {
-  const media = JSON.parse(fs.readFileSync(path.join(dir, WORK, 'media.json'), 'utf8')).media;
+  const media = JSON.parse(fs.readFileSync(path.join(dir, MEDIA_FILE), 'utf8')).media;
   const have = new Set(media.map((m) => m.id));
   const missing = [...project.layers, ...(project.comps ?? []).flatMap((c) => c.layers)].filter((l) => l.enabled && l.media && !have.has(l.media));
   if (missing.length) console.warn(`warning: ${missing.length} clip(s) use media that isn't downloaded: ${[...new Set(missing.map((l) => l.media))].join(', ')}`);
@@ -35,7 +36,7 @@ try { ({ chromium } = await import('playwright-core')); } catch {
   throw new Error('playwright-core is missing: npm install (it is a dev dependency)');
 }
 const candidates = [
-  process.env.MV_CHROME,
+  tool('chrome', process.env.MV_CHROME), // Settings → Machine → Tools (else MV_CHROME); a bare name fails the check below
   process.platform === 'darwin' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   process.platform === 'win32' && path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Google/Chrome/Application/chrome.exe'),
   process.platform === 'win32' && path.join(process.env['LOCALAPPDATA'] ?? '', 'Google/Chrome/Application/chrome.exe'),
@@ -43,7 +44,7 @@ const candidates = [
   process.platform === 'linux' && '/usr/bin/chromium',
 ].filter(Boolean);
 const exe = candidates.find((c) => fs.existsSync(c));
-if (!exe) throw new Error('no Chrome found: install Google Chrome, or set MV_CHROME to a Chromium-based browser');
+if (!exe) throw new Error('no Chrome found: install Google Chrome, or choose a Chromium-based browser in Settings → Machine → Tools');
 
 // ---- the server (the project's folder is the projects root) -------------------------------------------------------
 process.env.MV_ROOT = path.dirname(dir);

@@ -7,8 +7,10 @@ import { frameCount } from '../../core/frames';
 import { useSyncExternalStore } from 'react';
 import { loadAnalysis } from '../../core/audio';
 import { audible, DAW_DIR, DAW_GRID_LABEL, dawSections, feedsVideo, isDawTempo, mixHash } from '../../core/daw';
+import { STEMS_FILE } from '../../core/stems';
 import { SR as AN_SR } from '../../core/mixAnalysis';
 import type { DawBlock, DawSession } from '../../core/types';
+import { getSetting } from '../settingsStore';
 import { store } from '../store';
 import { analyzeInBackground } from './background';
 import { createFx, dbToGain } from './effects';
@@ -56,7 +58,7 @@ function preroll(s: DawSession, bpm: number): number {
   let p = 0.5;
   for (const t of s.tracks) for (const f of t.fx) {
     if (!f.on) continue;
-    if (f.type === 'reverb') p = Math.max(p, f.params.size + f.params.predelay + 0.2);
+    if (f.type === 'reverb') p = Math.max(p, (f.params.size ?? 2.2) + (f.params.predelay ?? 0) + 0.2);
     if (f.type === 'delay') {
       const d = f.params.sync ? (60 / bpm) * f.params.sync : f.params.time;
       const fb = Math.min(0.95, Math.max(0.01, f.params.feedback));
@@ -85,6 +87,7 @@ async function renderRange(s: DawSession, sr: number, bpm: number, A: number, B:
     for (const f of t.fx) {
       if (!f.on) continue;
       const fx = createFx(ctx, f, bpm);
+      fx.start?.(0, from);
       prev.connect(fx.input);
       prev = fx.output;
     }
@@ -102,12 +105,13 @@ async function renderRange(s: DawSession, sr: number, bpm: number, A: number, B:
  * The whole mix, rendered as time chunks on parallel offline contexts (each starts early by the fx pre-roll and is
  * cut sample-exactly, so the stitched result equals one long render).
  */
-export async function render(s: DawSession, len: number, chunks?: number): Promise<{ ch: Float32Array[]; sr: number }> {
+export async function render(s: DawSession, len: number, bpm: number, chunks?: number): Promise<{ ch: Float32Array[]; sr: number }> {
   const sr = engine.ctx.sampleRate;
-  const bpm = dawTempo().at(0).bpm || s.bpm || 120;
   const total = Math.ceil(len * sr);
   const pre = Math.round(preroll(s, bpm) * sr);
-  const n = chunks ?? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 2, Math.round(len / 15)));
+  // as many as Settings → Machine → Performance says (0: from the processor, up to 8); never more than one a 15 s
+  const most = getSetting('perf.bounceWorkers') || Math.min(8, (navigator.hardwareConcurrency || 4) - 2);
+  const n = chunks ?? Math.max(1, Math.min(most, Math.round(len / 15)));
   const edges = Array.from({ length: n + 1 }, (_, i) => Math.round((total * i) / n));
   // each chunk's render starts on a 128-sample render quantum: the compressor's envelope runs on a fixed sample
   // grid and block starts round to whole samples, so aligned chunks compute exactly what one long render does
@@ -120,23 +124,35 @@ export async function render(s: DawSession, len: number, chunks?: number): Promi
   return { ch, sr };
 }
 
-/** 16-bit PCM WAV */
-export function wav(ch: Float32Array[], sr: number): { blob: Blob; peak: number } {
-  const nc = ch.length, n = ch[0].length;
-  const data = new DataView(new ArrayBuffer(44 + n * nc * 2));
+/**
+ * A WAV of the bake depth (Settings → Playback & render → Audio → Baking): 16-bit or 24-bit PCM (clipped at full scale),
+ * or 32-bit float (keeps what goes over 0 dBFS). `peak`: the loudest sample, before any clipping.
+ */
+export function wav(ch: Float32Array[], sr: number, bits: 16 | 24 | 32 = getSetting('audio.bakeBits')): { blob: Blob; peak: number } {
+  const nc = ch.length, n = ch[0].length, bytes = bits / 8, size = n * nc * bytes;
+  const float = bits === 32;
+  // float: an 18-byte fmt (format 3) and a fact chunk, as the format asks for anything that isn't PCM
+  const head = float ? 58 : 44;
+  const data = new DataView(new ArrayBuffer(head + size));
   const str = (o: number, s: string) => { for (let i = 0; i < s.length; i++) data.setUint8(o + i, s.charCodeAt(i)); };
-  str(0, 'RIFF'); data.setUint32(4, 36 + n * nc * 2, true); str(8, 'WAVE');
-  str(12, 'fmt '); data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, nc, true);
-  data.setUint32(24, sr, true); data.setUint32(28, sr * nc * 2, true); data.setUint16(32, nc * 2, true); data.setUint16(34, 16, true);
-  str(36, 'data'); data.setUint32(40, n * nc * 2, true);
-  let peak = 0, o = 44;
+  str(0, 'RIFF'); data.setUint32(4, head - 8 + size, true); str(8, 'WAVE');
+  str(12, 'fmt '); data.setUint32(16, float ? 18 : 16, true); data.setUint16(20, float ? 3 : 1, true); data.setUint16(22, nc, true);
+  data.setUint32(24, sr, true); data.setUint32(28, sr * nc * bytes, true); data.setUint16(32, nc * bytes, true); data.setUint16(34, bits, true);
+  if (float) { data.setUint16(36, 0, true); str(38, 'fact'); data.setUint32(42, 4, true); data.setUint32(46, n, true); }
+  str(head - 8, 'data'); data.setUint32(head - 4, size, true);
+  let peak = 0, o = head;
   for (let i = 0; i < n; i++) {
     for (let c = 0; c < nc; c++) {
       const v = ch[c][i];
       const a = Math.abs(v);
       if (a > peak) peak = a;
-      data.setInt16(o, Math.max(-1, Math.min(1, v)) * 32767, true);
-      o += 2;
+      if (bits === 16) data.setInt16(o, Math.max(-1, Math.min(1, v)) * 32767, true);
+      else if (float) data.setFloat32(o, v, true);
+      else {
+        const q = Math.round(Math.max(-1, Math.min(1, v)) * 8388607);
+        data.setUint8(o, q & 255); data.setUint8(o + 1, (q >> 8) & 255); data.setUint8(o + 2, (q >> 16) & 255);
+      }
+      o += bytes;
     }
   }
   return { blob: new Blob([data.buffer], { type: 'audio/wav' }), peak };
@@ -156,18 +172,18 @@ export async function renderBlock(block: DawBlock): Promise<Blob> {
 /**
  * Bake a group of blocks from one track into a single stereo WAV that spans from the first start to the last end:
  * each block with its trim, gain and fades, the pauses between them as real silence. Saved in the project
- * (_phantasma/daw/baked/); returns its path and length.
+ * (media/audio/baked/, in the first media folder, or the folder of the stem audio it is for); returns its path and length.
  */
-export async function bakeBlocks(blocks: DawBlock[], name: string): Promise<{ src: string; start: number; dur: number }> {
+export async function bakeBlocks(blocks: DawBlock[], name: string, stemsDir?: string): Promise<{ src: string; start: number; dur: number }> {
   const bs = [...blocks].sort((a, b) => a.start - b.start);
   const start = bs[0].start, end = Math.max(...bs.map((b) => b.start + b.dur)), dur = end - start;
   const bufs = await Promise.all(bs.map((b) => engine.load(b.src)));
-  const sr = bufs.find(Boolean)?.sampleRate ?? 44100;
+  const sr = bufs.find(Boolean)?.sampleRate ?? engine.ctx.sampleRate; // (the engine's: the project's rate)
   const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(dur * sr)), sr);
   bs.forEach((b, i) => { const buf = bufs[i]; if (buf) playBlock(ctx, buf, { ...b, start: b.start - start }, ctx.destination, 0, dur, (t) => t); });
   const out = await ctx.startRendering();
   const { blob } = wav([out.getChannelData(0), out.getChannelData(1)], out.sampleRate);
-  const r = await fetch(`api/daw/bake?${new URLSearchParams({ name })}`, { method: 'PUT', body: blob });
+  const r = await fetch(`api/daw/bake?${new URLSearchParams({ name, ...(stemsDir ? { near: `${stemsDir}/${STEMS_FILE}` } : {}) })}`, { method: 'PUT', body: blob });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? r.statusText);
   return { src: j.path as string, start, dur };
@@ -207,10 +223,10 @@ export async function ensureMix(force = false) {
     const s = p0.daw!;
     set({ phase: 'loading', error: undefined });
     await Promise.all([...new Set(s.tracks.flatMap((t) => [t.src, ...t.blocks.map((b) => b.src)]).filter(Boolean))].map((x) => engine.load(x)));
-    const len = songLength();
+    const len = songLength(s);
     set({ phase: 'mixing' });
     const t0 = performance.now();
-    const { ch, sr } = await render(s, len);
+    const { ch, sr } = await render(s, len, dawTempo(null).at(0).bpm || s.bpm || 120);
     const seconds = ch[0].length / sr;
     const mixMs = performance.now() - t0;
     set({ phase: 'saving' });
@@ -218,7 +234,7 @@ export async function ensureMix(force = false) {
     await put('mix.wav', blob);
     set({ phase: 'analysing' });
     const t1 = performance.now();
-    const tempo = dawTempo();
+    const tempo = dawTempo(null);
     const grid = tempo.beatsBetween(0, len);
     const an = await analyzeInBackground(await monoForAnalysis(ch, sr), {
       beats: grid.map((b) => b.t), downbeats: grid.filter((b) => b.bar).map((b) => b.t), tempo: tempo.at(0).bpm,
@@ -252,7 +268,7 @@ export async function ensureMix(force = false) {
 function hookUp(seconds: number) {
   const p = store.state.project, s = p.daw!;
   const dur = Math.floor(seconds * 100) / 100;
-  const own = !usesSongTempo();
+  const own = !usesSongTempo(null);
   const sec = { start: 0, end: p.audio ? p.duration : dur, bpm: s.bpm, beatOffset: s.offset, beatsPerBar: s.beatsPerBar, label: DAW_GRID_LABEL };
   const t = p.tempo[0];
   const tempoStale = own && (!p.tempo.length || isDawTempo(p.tempo)) && !(t && t.bpm === sec.bpm && t.beatOffset === sec.beatOffset && t.beatsPerBar === sec.beatsPerBar && t.end === sec.end);

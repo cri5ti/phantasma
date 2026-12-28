@@ -79,9 +79,8 @@
 .s3-lookpop .s3-thick i { font-style: normal; width: 24px; text-align: right; color: var(--fg); }
 
 /* the free camera: the bar over the picture, the overlay (cameras as frames, guides, pivot), the cursor */
-.s3-view.free { cursor: grab; user-select: none; touch-action: none; }
-.s3-view.free:active { cursor: grabbing; }
-.s3-view.flying { cursor: none; }
+.s3-view.free { user-select: none; touch-action: none; }
+.s3-view.flying, .s3-view.flying * { cursor: none !important; }
 .s3-view .freehud { color: var(--accent-2); }
 .s3-overlay-holder { position: absolute; pointer-events: none; }
 .s3-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }

@@ -1,10 +1,10 @@
 // WebGL2 renderer for a Blender scene (src/core/blenderScene.ts): loads its meshes and pictures to the GPU and draws one frame
 // through a chosen camera. Forward shading in Blender's units: a sun (W/m²) or point / spot / area light (W) lights a diffuse +
 // GGX surface; the strongest shadow-casting sun has a shadow map; the world colour lights the scene from every direction, but only
-// as much of it as each surface can SEE: the scene is drawn into depth maps from 16 directions around it ("sky visibility"), so a
-// room is lit through its window and a blind's slats shade each other. Blended materials are drawn back to front; AgX (Blender's
-// default view transform) or a filmic curve maps the result to the screen. Meshes that deform (armatures, shape keys) are
-// updated each frame from their stored vertices.
+// as much of it as each surface can SEE: the scene is drawn into depth maps from 16 directions around it ("sky visibility", at
+// normal quality: `Quality`), so a room is lit through its window and a blind's slats shade each other. Blended materials are
+// drawn back to front; AgX (Blender's default view transform) or a filmic curve maps the result to the screen. Meshes that
+// deform (armatures, shape keys) are updated each frame from their stored vertices.
 // The look (`DrawOptions.look`) is a few independent switches: shaded (off: each material's colour as it is), light (the scene's
 // lights and shadows; off but shaded: a soft light from the camera), outline (an ink line round each object group, found on the
 // picture by `POST_FRAG`), wire (the meshes' edges over the picture, `WIRE_FRAG`), random (a colour per object instead of the
@@ -19,9 +19,11 @@ import { freeCameraData, type FreeCam } from '../core/freeCam';
 import { wireMask } from '../core/wireEdges';
 
 const MAX_LIGHTS = 8;
-const SUN_SIZE = 2048;
-const AO_K = 16;
-const AO_SIZE = 1024;
+/** the depth maps' quality (the editor passes Settings → Stages → 3D): the sun's shadow map size in pixels, and the sky
+ *  visibility maps (how many directions, how many pixels each; off: none drawn, the world light reaches everywhere) */
+export type AoQuality = 'off' | 'low' | 'normal' | 'high';
+export interface Quality { shadowMap: number; ao: AoQuality }
+const AO: Record<AoQuality, { k: number; size: number }> = { off: { k: 1, size: 1 }, low: { k: 8, size: 512 }, normal: { k: 16, size: 1024 }, high: { k: 24, size: 1024 } };
 /** how much of the world light a surface that sees none of the sky still gets (light bounced off the room's other surfaces) */
 const BOUNCE = 0.65;
 
@@ -69,7 +71,7 @@ void main() {
   gl_Position = uVP * w;
 }`;
 
-const FRAG = /* glsl */ `#version 300 es
+const frag = (SUN_SIZE: number, AO_K: number) => /* glsl */ `#version 300 es
 precision highp float;
 precision highp sampler2DShadow;
 precision highp sampler2DArrayShadow;
@@ -322,14 +324,15 @@ export interface DrawInfo {
 
 const norm3 = (x: number, y: number, z: number): [number, number, number] => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
 
-/** directions to the sky samples and the solid angle each stands for: 12 over the upper hemisphere, 4 below (what a room's floor hides) */
-const SKY: { d: [number, number, number]; w: number }[] = (() => {
+/** directions to the sky samples and the solid angle each stands for: three quarters over the upper hemisphere (12 of 16), the
+ *  rest below (what a room's floor hides) */
+function skyDirs(k: number): { d: [number, number, number]; w: number }[] {
   const out: { d: [number, number, number]; w: number }[] = [];
-  const golden = 2.399963;
-  for (let i = 0; i < 12; i++) { const z = (i + 0.5) / 12, r = Math.sqrt(1 - z * z); out.push({ d: [r * Math.cos(i * golden), r * Math.sin(i * golden), z], w: (2 * Math.PI) / 12 }); }
-  for (let i = 0; i < 4; i++) { const z = -(i + 0.5) / 4, r = Math.sqrt(1 - z * z); out.push({ d: [r * Math.cos(i * golden + 1), r * Math.sin(i * golden + 1), z], w: (2 * Math.PI) / 4 }); }
+  const golden = 2.399963, up = Math.round((k * 3) / 4), down = k - up;
+  for (let i = 0; i < up; i++) { const z = (i + 0.5) / up, r = Math.sqrt(1 - z * z); out.push({ d: [r * Math.cos(i * golden), r * Math.sin(i * golden), z], w: (2 * Math.PI) / up }); }
+  for (let i = 0; i < down; i++) { const z = -(i + 0.5) / down, r = Math.sqrt(1 - z * z); out.push({ d: [r * Math.cos(i * golden + 1), r * Math.sin(i * golden + 1), z], w: (2 * Math.PI) / down }); }
   return out;
-})();
+}
 
 /** an orthographic view along −dir from the sky side that holds the whole box tightly: writes the view-projection, returns the depth range in metres */
 function lightView(dir: [number, number, number], box: Box, out: Mat4): number {
@@ -379,8 +382,13 @@ export class Scene3D {
   private aoKey = '';
   private sunVP = mat4();
   private sunRange = 1;
-  private aoVP = new Float32Array(16 * AO_K);
-  private aoRange = new Float32Array(AO_K);
+  private aoVP: Float32Array;
+  private aoRange: Float32Array;
+  private readonly sunSize: number;
+  private readonly aoOn: boolean;
+  private readonly aoK: number;
+  private readonly aoSize: number;
+  private readonly sky: { d: [number, number, number]; w: number }[];
   /** the scene's extent over its frames (what the depth maps must hold) */
   private bounds: Box | null = null;
   /** the objects that never move, never hide and never deform, merged into one buffer in world space (the depth passes draw it in one call) */
@@ -392,11 +400,18 @@ export class Scene3D {
   private groupId: number[] = [];
   private disposed = false;
 
-  constructor(readonly canvas: HTMLCanvasElement) {
+  constructor(readonly canvas: HTMLCanvasElement, quality: Quality) {
+    this.sunSize = quality.shadowMap;
+    const ao = AO[quality.ao] ?? AO.off;
+    this.aoOn = ao !== AO.off;
+    this.aoK = ao.k; this.aoSize = ao.size;
+    this.sky = skyDirs(ao.k);
+    this.aoVP = new Float32Array(16 * ao.k);
+    this.aoRange = new Float32Array(ao.k);
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
-    this.main = this.program(VERT, FRAG, ['uVP', 'uModel', 'uNormalMat', 'uCam', 'uBase', 'uAlpha', 'uMetal', 'uRough', 'uEmit', 'uTex', 'uHasTex', 'uAmbient', 'uNL', 'uLPos', 'uLCol', 'uLDir', 'uLBlend', 'uShadowIdx', 'uShadow', 'uLightVP', 'uLightRange', 'uAOOn', 'uAO', 'uAOVP', 'uAODir', 'uAORange', 'uBounce', 'uView', 'uExposure', 'uShade', 'uId']);
+    this.main = this.program(VERT, frag(this.sunSize, this.aoK), ['uVP', 'uModel', 'uNormalMat', 'uCam', 'uBase', 'uAlpha', 'uMetal', 'uRough', 'uEmit', 'uTex', 'uHasTex', 'uAmbient', 'uNL', 'uLPos', 'uLCol', 'uLDir', 'uLBlend', 'uShadowIdx', 'uShadow', 'uLightVP', 'uLightRange', 'uAOOn', 'uAO', 'uAOVP', 'uAODir', 'uAORange', 'uBounce', 'uView', 'uExposure', 'uShade', 'uId']);
     this.bg = this.program(BG_VERT, BG_FRAG, ['uColor', 'uView', 'uExposure']);
     this.depth = this.program(DEPTH_VERT, DEPTH_FRAG, ['uMVP']);
     this.wire = this.program(WIRE_VERT, WIRE_FRAG, ['uVP', 'uModel', 'uColor', 'uLine']);
@@ -412,14 +427,14 @@ export class Scene3D {
     // depth textures are always bound to the shadow samplers, used or not
     this.sunTex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.sunTex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SUN_SIZE, SUN_SIZE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, this.sunSize, this.sunSize);
     compare(gl.TEXTURE_2D);
     this.sunFbo = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sunFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.sunTex, 0);
     this.aoTex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.aoTex);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.DEPTH_COMPONENT16, AO_SIZE, AO_SIZE, AO_K);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.DEPTH_COMPONENT16, this.aoSize, this.aoSize, this.aoK);
     compare(gl.TEXTURE_2D_ARRAY);
     this.aoFbo = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -862,7 +877,7 @@ export class Scene3D {
       items.push({ o: i, mesh: ob.mesh, model: new Float32Array(model), depth: z });
     });
 
-    // depth maps: the sun's, and the sky's from 16 directions
+    // depth maps: the sun's, and the sky's from its directions
     const shadowsOn = lit && o.shadows !== false && !!this.bounds;
     const sunIdx = shadowsOn ? lights.findIndex((l) => l.sun && l.shadow) : -1;
     const frameKey = this.varies ? String(Math.round(o.frame)) : '0';
@@ -873,7 +888,7 @@ export class Scene3D {
       if (key !== this.sunKey) {
         this.sunKey = key;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.sunFbo);
-        gl.viewport(0, 0, SUN_SIZE, SUN_SIZE);
+        gl.viewport(0, 0, this.sunSize, this.sunSize);
         this.depthState(true);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         this.depthPass(this.sunVP, items);
@@ -881,14 +896,14 @@ export class Scene3D {
         gl.viewport(0, 0, W, H);
       }
     }
-    if (shadowsOn && this.bounds) {
-      SKY.forEach((s, k) => { this.aoRange[k] = lightView(s.d, this.bounds!, tmpVP); this.aoVP.set(tmpVP, k * 16); });
+    if (shadowsOn && this.aoOn && this.bounds) {
+      this.sky.forEach((s, k) => { this.aoRange[k] = lightView(s.d, this.bounds!, tmpVP); this.aoVP.set(tmpVP, k * 16); });
       if (frameKey !== this.aoKey) {
         this.aoKey = frameKey;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.aoFbo);
-        gl.viewport(0, 0, AO_SIZE, AO_SIZE);
+        gl.viewport(0, 0, this.aoSize, this.aoSize);
         this.depthState(true);
-        for (let k = 0; k < AO_K; k++) {
+        for (let k = 0; k < this.aoK; k++) {
           gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, this.aoTex, 0, k);
           gl.clear(gl.DEPTH_BUFFER_BIT);
           this.depthPass(this.aoVP.subarray(k * 16, k * 16 + 16), items);
@@ -917,10 +932,10 @@ export class Scene3D {
     gl.uniform1i(u.uShadowIdx, sunIdx);
     gl.uniformMatrix4fv(u.uLightVP, false, this.sunVP);
     gl.uniform1f(u.uLightRange, this.sunRange);
-    gl.uniform1i(u.uAOOn, shadowsOn ? 1 : 0);
+    gl.uniform1i(u.uAOOn, shadowsOn && this.aoOn ? 1 : 0);
     gl.uniformMatrix4fv(u.uAOVP, false, this.aoVP);
-    const dirs = new Float32Array(AO_K * 4);
-    SKY.forEach((s, k) => { dirs.set([...s.d, s.w], k * 4); });
+    const dirs = new Float32Array(this.aoK * 4);
+    this.sky.forEach((s, k) => { dirs.set([...s.d, s.w], k * 4); });
     gl.uniform4fv(u.uAODir, dirs);
     gl.uniform1fv(u.uAORange, this.aoRange);
     gl.uniform1i(u.uTex, 0);

@@ -2,7 +2,7 @@
 // beside the text they follow, one file per chapter: <project>/script/fountain/<chapter folder>/storyboard.json
 //   { v: 2, comps: [ { comp: "<a comp's id>", layers: [ …its layers… ] }, … ] }
 // The storyboard is a comp per scene (`storyboard.scene` = the scene's node: core/storyboardScenes.ts) and a master that plays them one
-// after another. A scene's comp has all its clips in the file of the chapter its scene is in; mv.project.json keeps every comp itself
+// after another. A scene's comp has all its clips in the file of the chapter its scene is in; phantasma.json keeps every comp itself
 // (id, name, tracks, duration, settings) without those clips, and the master whole (its clips are just the scenes in a row). Like the
 // boards (boardFiles.ts) the editor does not know: `cut` takes the layers out when the project is written, `join` puts them back when it
 // is read. A scene whose node is not in a chapter folder yet stays inline. A chapter with no clips has no file; when a chapter folder is
@@ -97,7 +97,7 @@ export function storyboardFiles(project: string) {
         if (dir) for (const l of comp.layers) if (l && typeof l.id === 'string') put(dir, comp.id, l);
         continue;
       }
-      if (!comp.layers.some((l: Json) => l?.script)) continue; // the master: the scenes in a row, inline
+      if (!comp.layers.some((l: Json) => l?.script) || comp.layers.some((l: Json) => l?.track === 'sb_seq')) continue; // the master: the scenes in a row (and the person's own clips), inline
       // the storyboard of one comp (before scenes had their own)
       const where = new Map<string, string>(); // layer id → folder
       const span = new Map<string, [number, number]>();
@@ -137,7 +137,7 @@ export function storyboardFiles(project: string) {
   return {
     join,
     cut,
-    /** cut and write: the project to put in mv.project.json */
+    /** cut and write: the project to put in phantasma.json */
     save(p: Json): Json {
       const { rest, files } = cut(p);
       // a file that is wanted again is not a deletion: `cut` marks every existing file for deletion first, then the wanted ones replace the mark

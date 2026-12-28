@@ -19,6 +19,8 @@ import sys
 import threading
 import time
 
+from mvsettings import device as pick_device, half_ok
+
 
 def reply(o):
     sys.__stdout__.write(json.dumps(o) + '\n')
@@ -36,8 +38,8 @@ def main():
     from diffusers import StableDiffusionXLPipeline
 
     path = sys.argv[1]
-    device = 'mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu'
-    dtype = torch.float32 if device == 'cpu' else torch.float16
+    device = pick_device(torch)  # Settings → Machine → Python & models
+    dtype = torch.float16 if half_ok(device) else torch.float32
     t = time.time()
     pipe = StableDiffusionXLPipeline.from_pretrained(path, torch_dtype=dtype, variant='fp16', use_safetensors=True)
     pipe.to(device)

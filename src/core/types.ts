@@ -109,7 +109,7 @@ export interface Mask {
 /** an effect on a clip: applied to its picture in list order (comp/effects) */
 export interface Effect {
   id: string;
-  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'bands' | 'track' | 'shader:<project-relative path>' */
+  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'compression' | 'bands' | 'track' | 'shader:<project-relative path>' */
   type: string;
   enabled: boolean;
   params: ParamMap;
@@ -235,6 +235,8 @@ export interface ClipSound {
   len?: number;
   /** a video clip whose sound was split off to an audio clip: the audio clip's id (the video stays silent) */
   split?: string;
+  /** effects on this clip's sound (the DAW's, in list order), before its track's strip */
+  fx?: DawEffect[];
 }
 
 /** a built-in, or a transition shader ("shader:<file>", gen/userShaders.ts) */
@@ -278,8 +280,13 @@ export interface Tag {
   label: string;
 }
 
+/** the project folder's format, kept in the project file's `version`: 2 = phantasma.json, media/, media.json, derived/,
+ *  _backup/ (server/layout.ts). The server opens a folder with an older one through scripts/migrate-layout.mjs first */
+export const PROJECT_VERSION = 2;
+
 export interface Project {
-  version: 1;
+  /** the folder's format (PROJECT_VERSION): set by the server, kept as it is on disk when the editor saves */
+  version: number;
   name: string;
   audio: string;
   width: number;
@@ -298,7 +305,7 @@ export interface Project {
   /** compositions usable as media (nested timelines) */
   comps?: Comp[];
   /**
-   * folders (or files) under the project folder that footage is picked from; unset = footage/ (older projects: the
+   * folders (or files) under the project folder that footage is picked from; unset = media/ (older projects: the
    * folders their media already came from).
    */
   mediaFolders?: string[];
@@ -320,14 +327,20 @@ export interface Project {
   groups?: Group[];
   /** DAW stage: stem tracks cut into blocks, mixer, effects (see src/core/daw.ts) */
   daw?: DawSession;
+  /** stem audios by id: DAW sessions that are one sound of the media library each (src/core/stems.ts). Kept in their folders, not in phantasma.json */
+  stems?: Record<string, StemDoc>;
   /** Wave stage: audio being edited, not baked yet (see src/core/wave.ts) */
   waves?: WaveEdit[];
+  /** POC stage: scenes solved from reference pictures (src/core/resolve/types.ts) */
+  poc?: import('./resolve/types').PocDoc;
   /** history: the snapshot each scope's working state was loaded from / last saved as (lyrics keep theirs in sheet.version) */
   bases?: Record<string, { id: string; name: string }>;
   /** the optional stages shown in the top bar (unset: the default set). A view choice, not an edit: kept in the project, never in the history */
   stages?: string[];
   /** analyzer warnings the user dismissed (core/analyzers: the key of each finding) */
   dismissed?: string[];
+  /** this project's settings (src/core/settings: the keys whose scope is 'project'); unset keys are the defaults. Not in the history */
+  settings?: Record<string, unknown>;
 }
 
 // ---- DAW stage -----------------------------------------------------------------------------------------
@@ -348,6 +361,20 @@ export interface DawSession {
   toVideo?: boolean;
   /** word-timed lyrics carried by a vocal stem (stem time); project.lyrics is their projection (core/dawLyrics.ts) */
   lyrics?: DawLyrics;
+}
+
+/** a stem audio: a folder in a media folder holding stems, their DAW session (stems.json) and its mix (core/stems.ts) */
+export interface StemDoc {
+  id: string;
+  name: string;
+  /** its folder (project-relative) */
+  dir: string;
+  /** sources are project-relative here; the ones in the folder are "./<file>" in stems.json */
+  session: DawSession;
+  /** just made: the blocks are not cut from the stems yet */
+  fresh?: boolean;
+  /** the mix.wav on disk: the session it was bounced from (stemHash) and its length */
+  mix?: { hash: string; duration: number };
 }
 
 export interface DawLyrics {
@@ -390,7 +417,7 @@ export interface DawBlock {
   origin?: { src: string; at: number; offset: number; dur: number }[];
 }
 
-export type DawFxType = 'eq' | 'comp' | 'filter' | 'drive' | 'delay' | 'reverb';
+export type DawFxType = 'eq' | 'comp' | 'filter' | 'drive' | 'delay' | 'reverb' | 'phone';
 export type EqBandType = 'highpass' | 'lowshelf' | 'peaking' | 'highshelf' | 'lowpass';
 export interface EqBand { type: EqBandType; freq: number; gain: number; q: number; on: boolean }
 
@@ -586,7 +613,8 @@ export interface LyricSheet {
   /** targets per section kind */
   targets?: Partial<Record<BlockKind, SectionTarget>>;
   /** export settings */
-  exportOpts?: { layers: 'header' | 'line' | 'off'; gaps: boolean; energy: boolean; styleLimit: number; lyricsLimit: number };
+  /** the limits: the sheet's own when set, else the project's (Settings → Project → Lyrics → Lyric sheet) */
+  exportOpts?: { layers: 'header' | 'line' | 'off'; gaps: boolean; energy: boolean; styleLimit?: number; lyricsLimit?: number };
 }
 
 export interface Lyrics {
@@ -610,6 +638,8 @@ export interface BoardItem {
   tags: string[];
   /** explicit links to other cards (ids); `[[title]]` in the text links too */
   links?: string[];
+  /** bad references the person dismissed the warning of (core/boardCheck.ts: BadRef.key); any other still warns */
+  refsOk?: string[];
   /** always given to the lyrics AI as context */
   pinned?: boolean;
   /** library versions of the lyrics this card is about */
@@ -655,7 +685,11 @@ export interface BoardItem {
   /** a nested page: the id of the plan board this card opens. The card is that page's header there; the page's cards are the card's contents */
   page?: string;
   /** provenance for AI-suggested items; `job` = the generation (Plan → Generate) that made it */
-  source?: { model: string; at: string; prompt?: string; job?: string; /** the agent's request it answered (gen/outcome.ts) */ ticket?: string };
+  source?: { model: string; at: string; prompt?: string; job?: string; /** the agent's request it answered (gen/outcome.ts) */ ticket?: string; /** the cards it was generated from (those its prompt is on) */ from?: { board: string; cards: string[] } };
+  /** what the person thinks of a card, generated or not (core/gen.ts: verdictOf); unset: not judged. Not a tag: only the person sets it */
+  verdict?: 'approved' | 'rejected';
+  /** how far the work on it is: a mark on a card, group or frame (core/plan.ts: statusOf); unset: none. What is done fades */
+  status?: 'todo' | 'done';
   /** generated pictures / clips accepted into the footage: the card's file and the media id it became */
   takes?: { src: string; media: string }[];
   /** a card waiting for a generation (server/generateApi.ts): filled in when the job ends; `error` = it ended badly */
@@ -687,13 +721,13 @@ export interface CardSkill {
   /** pictures / clips that go on the result card: the words refer to them as `@Image1`… */
   carry?: string[];
   /** the kind of generation the result is a prompt for */
-  for?: 'text' | 'image' | 'video';
+  for?: 'text' | 'image' | 'video' | 'audio';
 }
 export interface CardAsk { questions: SkillQuestion[]; /** the generation that asked */ job?: string }
 
 export interface CardGen {
   job: string;
-  what: 'text' | 'image' | 'video';
+  what: 'text' | 'image' | 'video' | 'audio';
   /** gateway · model, for the waiting card */
   label: string;
   at: string;
@@ -731,8 +765,12 @@ export interface PlanBoard {
   nested?: boolean;
   /** its cards' `@names` can be used from anywhere in the project (unset: only from this page and the pages under it) */
   global?: boolean;
+  /** its cards' `@names` can be used on this board only: not from its pages, nor anywhere else (never with `global`) */
+  local?: boolean;
   /** how what is on it directly is laid out (unset: a row, `h`); `free`: by their own x / y */
   layout?: BoardLayout;
+  /** where its pictures and clips go when they become footage: a folder in the media folders (`media/scene 2`, or just `scene 2`); unset: that of the board a page is on, else `generated` */
+  mediaDir?: string;
   /** a board the Script stage made for one of its items (a character, a place, a note page, or the script's notes): the Plan marks it and the mark leads back there */
   from?: ScriptFrom;
 }
@@ -751,14 +789,33 @@ export interface Plan {
   mainName?: string;
   /** `PlanBoard.global`, for the default board */
   mainGlobal?: boolean;
+  /** `PlanBoard.local`, for the default board */
+  mainLocal?: boolean;
   /** `PlanBoard.layout`, for the default board */
   mainLayout?: BoardLayout;
+  /** `PlanBoard.mediaDir`, for the default board */
+  mainMediaDir?: string;
   /** set once the boards were put in auto layout (core/plan.ts: flowBoards) */
   flow?: number;
+  /** set once the #approved / #rejected tags of older projects became `BoardItem.verdict` (core/gen.ts: verdictsFromTags) */
+  verdicts?: number;
   /** board order incl. 'main'; missing ids are appended */
   order?: string[];
   /** the plan timeline: the song blocked out into sections, each a card (core/plan.ts: sectionsOf). Boards show them through references. */
   timeline?: { board: BoardItem[] };
+}
+
+export interface MadeBy {
+  job: string;
+  /** gateway · model */
+  model: string;
+  at: string;
+  prompt?: string;
+  /** the generated card */
+  board: string;
+  card: string;
+  /** the cards its prompt was on */
+  from?: { board: string; cards: string[] };
 }
 
 export interface MediaItem {
@@ -772,11 +829,15 @@ export interface MediaItem {
   width: number;
   height: number;
   fps: number;
+  /** a stem audio (core/stems.ts): its folder; `src` is the mix in it */
+  stems?: string;
   /** still used by the project but no longer inside a media folder (kept so clips keep their source) */
   outside?: boolean;
   /** file size and modification time (ms) when last probed: the media scan skips files that still match */
   size?: number;
   mtime?: number;
+  /** a generated picture / clip / recording: the generation that made it, the card it came out on and the cards it was made from */
+  made?: MadeBy;
   /**
    * optical-flow interpolated copy (analyze/flow.py) of source seconds [from, to): `factor`× the frames, same timing;
    * clips with `flow` on play it while what they show lies inside that range

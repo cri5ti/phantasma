@@ -13,14 +13,30 @@ Most clip, effect and generator settings can be keyframed and modulated by the a
 
 ## Dopesheet
 
-The ▸ button on a track head expands one row per animated setting of the clips on that track, including masks.
+The ▸ button on a track head expands one row per animated setting of the clips on that track, including masks. The diamond menu in the
+timeline toolbar picks what is shown: diamonds on the **Selected clips** (normal), **All keyframes** on every clip, the
+**Selected property** (the row last clicked in Properties, on every clip that has it) or **Expand all rows**.
 
-- Clicking a key selects it and moves the playhead to it. Shift-click and Ctrl-click add keys to the selection. Dragging on
+- Clicking a key selects it and moves the playhead to it. Shift-click and Ctrl-click add keys to the selection, across
+  clips and tracks, in the rows and on the clips' own diamonds. With **All keyframes** or **Selected property**, drag
+  across the lower half of the clips to box-select their diamonds (the upper half still moves a clip). Dragging on
   a track box-selects. A box dragged over the clip lanes selects the clips it touches and the keys of any open key rows it
   touches, so keys from several rows can be moved, eased or deleted together.
-- Dragging a key moves the selection (snaps; **Alt** disables snapping). **Delete** removes keys.
+- Dragging a key moves the whole selection. It snaps to the other keyframes on screen (then to clip edges, beats and the
+  rest), with a thin line where it does; **Alt** disables snapping. The playhead stays where it is. **Delete** removes keys.
 - Clicking a track name selects all its keys.
 - Right-click opens the easing menu. The key shape shows the easing: square for hold, circle for bezier.
+
+## Graph view
+
+The curve button in the timeline toolbar swaps the track rows for one graph. The list on the left has every keyframed
+property, by track; each one's curve button puts it in the graph or takes it out.
+The graph view keeps its own choice, apart from the graphs under the tracks.
+
+**Auto fit** (the toolbar button next to it, on by default) makes the values in view fill the height, so panning and zooming
+in time may rescale them. Curves of the same property share a scale; different properties each fill the height (right-click →
+**One value axis for all**). **Alt** + drag on empty space, or Alt + scroll, stretches the values by hand and turns it off;
+plain scroll then moves them up and down.
 
 ## Graph
 

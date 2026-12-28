@@ -14,6 +14,7 @@ import { EDIT_TOOL_SPECS } from '../core/editTools';
 import { onFrame } from '../core/frames';
 import { baseAt, EASINGS, isAnimated, paramLabel, setKey, setMods, simplify, type ParamDef } from '../core/params';
 import { cloneLayer, newCompLayer, newGenLayer, newMediaLayer } from '../core/project';
+import { SCENE3D_GEN } from '../core/scene3dPic';
 import { isRemapped, setRemap, sourceTime } from '../core/remap';
 import { tagsOf } from '../core/tags';
 import { allLayers, canNest, containerOf, fitsTrack, hasInPoint, insertIndex, isAudioClip, isAudioTrack, newTrack, playRate, rippleClamp, rippleSet, trackFree, trimLimits, type Container } from '../core/timeline';
@@ -24,15 +25,16 @@ import type { XY } from '../core/xform';
 import { trackScreen } from './screenActions';
 import { list, seconds, str, type AgentResult, type AgentTool } from './agentTools';
 import { layerDefs } from './dopesheet';
-import { newEffect, removeEffects, worksOn } from './effectActions';
+import { addedEffect, newEffect, removeEffects, worksOn } from './effectActions';
 import { store } from './store';
 import { addTrack, compact, createComp, cur, duplicateComp, deleteClips, deleteTrack, editComp, editTrack, moveTrack, renameComp, showComp, shiftClips, srcSpan } from './tracks';
 import { addTransition, editTransition, removeTransition, setTransType, transRoom } from './transitionActions';
-import { FX_DEFS, newEffect as newDawEffect } from '../core/daw';
+import { FX_DEFS, newEffect as newDawEffect, playableFx, presetParams } from '../core/daw';
 import { newAudioLayer, uid } from '../core/project';
 import type { DawEffect, DawFxType } from '../core/types';
 import { listFiles } from './daw/state';
-import { setSound, setSoundGain, soundLength, splitAudio } from './clipSoundActions';
+import { mixOf, stemDocs } from '../core/stems';
+import { setSound, setSoundGain, soundLength, soundName, splitAudio } from './clipSoundActions';
 
 const P = () => store.state.project;
 const fps = () => P().fps || 30;
@@ -99,6 +101,7 @@ function clipLine(l: Layer, c: Container): string {
   if (off) bits.push(`in ${t2(off)}`);
   if (sp !== 1) bits.push(`×${sp}`);
   if (l.kind === 'audio') { if (l.sound?.gain) bits.push(`${l.sound.gain > 0 ? '+' : ''}${t2(l.sound.gain)} dB`); if (l.params.loop === true) bits.push('loop'); }
+  if (l.sound?.fx?.length) bits.push(`sound fx ${l.sound.fx.map((f) => `${f.type}${f.on ? '' : '(off)'}`).join(',')}`);
   else if (l.kind === 'video' && l.sound?.split) bits.push(`sound split to [${l.sound.split}]`);
   else if (l.kind === 'video' && l.sound?.on) bits.push('plays its sound');
   if (isRemapped(l)) bits.push('time remap');
@@ -190,6 +193,8 @@ export function clipTool(x: Record<string, unknown>): AgentResult {
       '  parameters:',
       ...paramLines(l.params, layerDefs(l), all, '    '),
     );
+    const sfx = playableFx(l.sound?.fx);
+    if (sfx.length) out.push('  sound effects (applied first to last):', ...sfx.map((e) => `    ${e.type} (${e.on ? 'on' : 'off'}) ${Object.entries(e.params).map(([k, v]) => `${k}=${r3(v)}`).join(' ')}`));
     const fx = l.effects ?? [];
     if (fx.length) {
       out.push('  effects (applied first to last):');
@@ -414,12 +419,36 @@ function applyProps(l: Draft<Layer>, props: Record<string, unknown>) {
   l.fadeOut = Math.min(l.fadeOut || 0, Math.max(0, len - l.fadeIn));
 }
 
+/** an effect list as the tools take it (edit_set_clips soundEffects, edit_tracks effects) */
+function readSoundFx(v: unknown, what: string): DawEffect[] {
+  return list<Record<string, unknown>>(v).map((e, i) => {
+    const type = str(e.type), who = `${what}[${i}]`;
+    if (!Object.hasOwn(FX_DEFS, type)) throw new Error(`${who}: type is ${Object.keys(FX_DEFS).join(' | ')}`);
+    const fx = newDawEffect(uid('fx'), type as DawFxType);
+    if (e.on === false) fx.on = false;
+    if (e.preset !== undefined) {
+      const presets = FX_DEFS[fx.type].presets ?? [];
+      const pr = presets.find((q) => q.name.toLowerCase() === str(e.preset).trim().toLowerCase());
+      if (!pr) throw new Error(`${who} ${type}: ${presets.length ? `preset is ${presets.map((q) => q.name).join(' | ')}` : 'has no presets'}`);
+      fx.params = presetParams(fx.type, pr.params);
+    }
+    for (const [k, val] of Object.entries(obj(e.params))) {
+      const d = FX_DEFS[fx.type].params.find((p) => p.key === k);
+      if (!d) throw new Error(`${who} ${type}: no parameter "${k}" (${FX_DEFS[fx.type].params.map((p) => p.key).join(', ')})`);
+      fx.params[k] = Math.max(d.min, Math.min(d.max, num(val, `${who}.${k}`)));
+    }
+    return fx;
+  });
+}
+
 export async function setClipsTool(x: Record<string, unknown>): Promise<AgentResult> {
   const ls = clipsOf(x.ids);
   const props = readProps(x);
   // the clips' own sound (video clips; turning it on extracts the video's audio the first time)
   const snd: string[] = [];
-  if (x.sound !== undefined || x.soundGain !== undefined || x.speed !== undefined || x.in !== undefined || x.loop !== undefined) {
+  // checked before anything changes
+  const soundFx = x.soundEffects === undefined ? undefined : readSoundFx(x.soundEffects, 'soundEffects');
+  if (x.sound !== undefined || x.soundGain !== undefined || x.speed !== undefined || x.in !== undefined || x.loop !== undefined || soundFx) {
     const auds = ls.filter((l) => l.kind === 'audio');
     // audio clips: their level, speed, in-point and loop (the rest — fades, on / off — are the common properties)
     if (auds.length) {
@@ -448,9 +477,21 @@ export async function setClipsTool(x: Record<string, unknown>): Promise<AgentRes
       for (const l of withSnd) setSoundGain(l.id, db, `agent-sound-${Date.now()}`);
       snd.push(`sound level ${db} dB on ${withSnd.length} clip(s)`);
     }
+    if (soundFx) {
+      // read again: turning the sound on a moment ago is what gives a video clip something to put them on
+      const ids = new Set(cur().layers.filter((l) => ls.some((q) => q.id === l.id) && l.sound).map((l) => l.id));
+      if (!ids.size) throw new Error('soundEffects: these clips have no sound (video clips: sound true first)');
+      edit('Set a clip\'s sound effects', (c) => {
+        for (const l of c.layers) {
+          if (!ids.has(l.id) || !l.sound) continue;
+          if (soundFx.length) l.sound.fx = soundFx.map((f) => ({ ...f, id: uid('fx'), params: { ...f.params } })); else delete l.sound.fx;
+        }
+      });
+      snd.push(`sound effects ${soundFx.map((f) => f.type).join(', ') || 'removed'} on ${ids.size} clip(s)`);
+    }
     if (!Object.keys(props).length) return { content: `${snd.join('; ')}.`, summary: snd.join('; ') };
   }
-  if (!Object.keys(props).length) throw new Error('nothing to set (name, enabled, solo, locked, blend, fadeIn, fadeOut, clipBelow, tag, color, sound, soundGain)');
+  if (!Object.keys(props).length) throw new Error('nothing to set (name, enabled, solo, locked, blend, fadeIn, fadeOut, clipBelow, tag, color, sound, soundGain, soundEffects)');
   // a clip can always be unlocked; the other properties are left alone on a locked clip
   const unlocking = Object.keys(props).length === 1 && props.locked === false;
   const { ok, note } = unlocking ? { ok: ls, note: '' } : editable(ls);
@@ -520,6 +561,8 @@ export function addClipsTool(x: Record<string, unknown>): AgentResult {
       if (!g) throw new Error(`${who}: no generator "${str(it.generator)}" (edit_list_edit_options what=generators)`);
       if (asked === undefined) throw new Error(`${who}: a generator needs end or duration`);
       layer = newGenLayer(g.id, a, asked, it.name !== undefined ? str(it.name) : g.name);
+      // a 3D scene clip made here plays at the project's rate unless its fps is given (pasted ranges carry the scene's own)
+      if (g.id === SCENE3D_GEN) layer.params.fps = f;
     }
     if (layer.end < layer.start + 1 / f - 1e-6) throw new Error(`${who}: the clip would be shorter than a frame (start ${t2(a)}, end ${t2(layer.end)})`);
     if (inPoint && (layer.kind === 'video' || layer.kind === 'comp')) layer.params.offset = r3(inPoint);
@@ -756,7 +799,7 @@ export function addEffectTool(x: Record<string, unknown>): AgentResult {
   edit(`Add ${def.name} effect${usable.length > 1 ? ` to ${usable.length} clips` : ''}`, (c) => {
     for (const l of c.layers) {
       if (!usable.some((u) => u.id === l.id)) continue;
-      const e = newEffect(type, params) as Draft<Effect>;
+      const e = addedEffect(type, params) as Draft<Effect>;
       made.set(l.id, e.id);
       if (!Array.isArray(l.effects)) l.effects = [];
       if (pos === undefined || pos >= l.effects.length) l.effects.push(e); else l.effects.splice(pos, 0, e);
@@ -904,14 +947,7 @@ export function tracksTool(x: Record<string, unknown>): AgentResult {
     const strip: Record<string, unknown> = {};
     if (x.volume !== undefined) strip.volume = Math.max(-60, Math.min(12, num(x.volume, 'volume')));
     if (x.pan !== undefined) strip.pan = Math.max(-1, Math.min(1, num(x.pan, 'pan')));
-    if (x.effects !== undefined) strip.fx = list<Record<string, unknown>>(x.effects).map((e, i) => {
-      const type = str(e.type);
-      if (!(type in FX_DEFS)) throw new Error(`effects[${i}]: type is ${Object.keys(FX_DEFS).join(' | ')}`);
-      const fx = newDawEffect(uid('fx'), type as DawFxType);
-      if (e.on === false) fx.on = false;
-      for (const [k, v] of Object.entries((e.params ?? {}) as Record<string, unknown>)) { if (!(k in fx.params)) throw new Error(`effects[${i}] ${type}: no parameter "${k}" (${Object.keys(fx.params).join(', ')})`); fx.params[k] = num(v, `effects[${i}].${k}`); }
-      return fx;
-    });
+    if (x.effects !== undefined) strip.fx = readSoundFx(x.effects, 'effects');
     if (Object.keys(strip).length && !isAudioTrack(t)) throw new Error(`"${t.name}" is a video track: volume, pan and effects are for audio tracks`);
     if (!Object.keys(props).length && !Object.keys(strip).length) throw new Error('nothing to set (name, hidden, solo, locked, color; audio tracks: volume, pan, effects)');
     editTrack(t.id, (q) => {
@@ -1022,6 +1058,7 @@ export async function listSoundsTool(x: Record<string, unknown>): Promise<AgentR
   const hit = (s: string) => !q || s.toLowerCase().includes(q);
   const part = (head: string, files: string[]) => (files.filter(hit).length ? [`${head}:`, ...files.filter(hit).map((s) => `  ${s}`)] : []);
   const lines = [
+    ...part('Stem audios (DAW sessions that play as one sound; the person edits their stems in the DAW stage)', stemDocs(store.state.project).map(mixOf)),
     ...part('Sounds (audio/)', f.sounds ?? []), ...part('Project folder', f.audio), ...part('Stems', f.stems),
     ...part('Sound split off videos', (store.state.project.layers.concat(...(store.state.project.comps ?? []).map((k) => k.layers))).flatMap((l) => (l.kind === 'video' && l.sound?.src && !l.sound.src.startsWith('wave:') ? [l.sound.src] : [])).filter((s, i, a) => a.indexOf(s) === i)),
   ];
@@ -1054,7 +1091,7 @@ export async function addAudioTool(x: Record<string, unknown>): Promise<AgentRes
       const natural = Math.max(0.05, (len - inPoint) / speed);
       const b = it.end !== undefined ? fr(seconds(it.end, `${who} end`)) : it.duration !== undefined ? fr(a + num(it.duration, `${who} duration`)) : fr(a + natural);
       if (!(b > a)) throw new Error(`${who}: it would end before it starts`);
-      const l = newAudioLayer(str(it.name).trim() || file.split('/').pop()!.replace(/\.[^.]+$/, ''), file, len, a, b, it.gain !== undefined ? Math.max(-36, Math.min(12, num(it.gain, `${who} gain`))) : undefined);
+      const l = newAudioLayer(str(it.name).trim() || soundName(file), file, len, a, b, it.gain !== undefined ? Math.max(-36, Math.min(12, num(it.gain, `${who} gain`))) : undefined);
       if (inPoint) l.params.offset = r3(inPoint);
       if (speed !== 1) l.params.speed = r3(speed);
       if (it.loop === true) l.params.loop = true;

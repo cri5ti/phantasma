@@ -9,6 +9,7 @@
 import type { ParamDef, Values } from '../core/params';
 import { loadStarted } from '../core/loading';
 import { reportProblem } from '../render/problems';
+import { getSetting } from '../editor/settingsStore';
 import { bumpLoaded } from './assets';
 import type { FrameCtx, GenDef } from './types';
 
@@ -152,9 +153,9 @@ export function htmlRequest(id: string, p: Values, layerT: number, W: number, H:
   const x0 = Math.max(cx, 0), y0 = Math.max(cy, 0), x1 = Math.min(cx + cw, PW), y1 = Math.min(cy + ch, PH);
   if (!(x1 - x0 > 0.01 && y1 - y0 > 0.01)) return null;
   const dest = { x: ox + (x0 - cx) * sx, y: oy + (y0 - cy) * sy, w: (x1 - x0) * sx, h: (y1 - y0) * sy };
-  // the density: output pixels per page pixel, unless the clip says (and never more than the server takes)
+  // the density: output pixels per page pixel, unless the clip says (and never more than the server takes: Settings → Machine → Performance)
   let dpr = Number(p.dpr) > 0 ? Number(p.dpr) : Math.max(sx, sy) * genScale;
-  dpr = Math.max(0.1, Math.min(dpr, 8192 / Math.max(x1 - x0, y1 - y0)));
+  dpr = Math.max(0.1, Math.min(dpr, getSetting('perf.maxSide') / Math.max(x1 - x0, y1 - y0)));
   const rect = `x=${r3(x0)}&y=${r3(y0)}&w=${r3(x1 - x0)}&h=${r3(y1 - y0)}`;
   const tt = Math.round(t * 10000) / 10000;
   // the page's own controls, as the clip has them now

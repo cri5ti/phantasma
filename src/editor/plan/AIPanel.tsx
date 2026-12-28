@@ -9,10 +9,11 @@ import { promptPlace } from '../../core/gen';
 import { imageUrl, SECTIONS_MIME, TIMELINE } from '../../core/plan';
 import { findSkill, invocationOf, openInputs } from '../../core/skills';
 import type { SkillAnswer, SkillQuestion } from '../../core/types';
+import { setSetting, useSetting } from '../settingsStore';
 import { useLLM } from '../usePersist';
 import { store, useStore } from '../store';
 import { genInfo, imageSize, pinImageCard, pinTextCards, uploadImage, isImageFile, type GenInfo } from './actions';
-import { STEP_CHOICES, attachFiles, detachFile, setFiles, isTextFile, type ChatFile, setAct, aiNow, clearPins, dropSkill, pinFirst, randomSeed, setOpts, deleteMsg, redoIdeas, redoImages, stopImages, userBefore, stopSlot, loadAI, newThread, pin, pinnedPictures, pinSelection, resolvePins, selectionPins, pinsFor, isPinned, sendIdeas, sendImages, setBoardCtx, setTab, stopIdeas, togglePin, unpin, useAI, type Msg, type Tab } from './ai';
+import { STEP_CHOICES, setSteps, attachFiles, detachFile, setFiles, isTextFile, type ChatFile, setAct, aiNow, clearPins, dropSkill, pinFirst, randomSeed, setOpts, deleteMsg, redoIdeas, redoImages, stopImages, userBefore, stopSlot, loadAI, newThread, pin, pinnedPictures, pinSelection, resolvePins, selectionPins, pinsFor, isPinned, sendIdeas, sendImages, setBoardCtx, setTab, stopIdeas, togglePin, unpin, useAI, type Msg, type Tab } from './ai';
 import { useAtOptions } from './Card';
 import { Lightbox } from './Lightbox';
 import { FileChips, TextPreview } from '../ChatFiles';
@@ -55,10 +56,13 @@ export const AIPanel: React.FC = () => {
   usePlan((s) => s.secSel); // re-render as sections are selected on the plan timeline (counted in selCount)
   const board = usePlan((s) => s.board);
   const project = useStore((s) => s.project);
-  const [llm, setLLM] = useLLM();
+  const [llm, setLLM] = useLLM('ideas'); // this chat's model, acting or not: its picker sets it (Settings → AI → Models)
   const [svc, setSvc] = useState<Record<Provider, { available: boolean; model: string; models?: string[]; why?: string }> | null>(null);
   const [info, setInfo] = useState<GenInfo | null>(null);
-  const [size, setSize] = useState(() => localStorage.getItem('mv.imgsize') ?? '16:9');
+  // the picture size and steps: Settings → AI → Generation → Local pictures (the pickers here set them)
+  const size = useSetting('gen.localSize');
+  const setSize = (v: string) => setSetting('gen.localSize', v as never);
+  const steps = useSetting('gen.localSteps');
   const [count, setCount] = useState(() => Number(localStorage.getItem('mv.imgcount')) || 1);
   const [text, setText] = useState('');
   const [over, setOver] = useState(false);
@@ -131,7 +135,7 @@ export const AIPanel: React.FC = () => {
       const hit = m.req.size && info?.sizes.find((q) => q.w === m.req!.size!.w && q.h === m.req!.size!.h);
       if (m.req.ref) setEdSize(hit ? hit.id : 'match'); else if (hit) setSize(hit.id);
       setCount(m.req.n);
-      if (m.req.steps) setOpts({ steps: m.req.steps });
+      if (m.req.steps) setSteps(m.req.steps);
     }
     setTimeout(() => { inRef.current?.focus(); inRef.current?.setSelectionRange(m.text.length, m.text.length); }, 30);
   };
@@ -180,7 +184,7 @@ export const AIPanel: React.FC = () => {
       </div>
       {tab === 'ideas' ? (
         <div className="ai-sub">
-          <select value={provider} onChange={(e) => setLLM({ ...llm, provider: e.target.value as Provider, model: undefined })} title="the language model (the same choice as the Lyrics AI)">
+          <select value={provider} onChange={(e) => setLLM({ ...llm, provider: e.target.value as Provider, model: undefined })} title="the language model of this chat (Settings → AI → Models)">
             {(['claude', 'openai'] as Provider[]).map((p) => <option key={p} value={p} disabled={!!svc && !svc[p]?.available}>{p === 'claude' ? 'Claude' : 'OpenAI'}{svc ? ` · ${svc[p]?.available ? svc[p].model : 'no key'}` : ''}</option>)}
           </select>
           {svc?.[provider]?.models && svc[provider].models!.length > 1 ? (
@@ -234,7 +238,7 @@ export const AIPanel: React.FC = () => {
                 {(info?.sizes ?? []).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
               </select>
             ) : (
-              <select value={sz.id} onChange={(e) => { setSize(e.target.value); localStorage.setItem('mv.imgsize', e.target.value); }} title="smaller is faster">
+              <select value={sz.id} onChange={(e) => setSize(e.target.value)} title="smaller is faster">
                 {(info?.sizes ?? []).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
               </select>
             )}
@@ -243,7 +247,7 @@ export const AIPanel: React.FC = () => {
               {[1, 2, 4].map((n) => <option key={n} value={n}>×{n}</option>)}
             </select>
             <span className="ai-kebab">
-              <button className={menu || opts.seedMode === 'keep' || opts.steps !== 4 ? 'on' : ''} onClick={() => setMenu((v) => !v)} title="more options"><L.EllipsisVertical /></button>
+              <button className={menu || opts.seedMode === 'keep' || steps !== 4 ? 'on' : ''} onClick={() => setMenu((v) => !v)} title="more options"><L.EllipsisVertical /></button>
               {menu ? <OptionsMenu onClose={() => setMenu(false)} /> : null}
             </span>
           </div>
@@ -311,6 +315,7 @@ export const AIPanel: React.FC = () => {
 /** the ⋮ menu: a floating panel of small options (images: the seed). Closes on an outside click or Esc. */
 const OptionsMenu: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const opts = useAI((s) => s.opts);
+  const steps = useSetting('gen.localSteps');
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest('.ai-kebab > button')) onClose(); };
@@ -322,9 +327,9 @@ const OptionsMenu: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   return (
     <div className="ai-menu" ref={ref}>
       <div className="ai-menu-h">Image options</div>
-      <div className="ai-menu-sec">Steps <span className="dim">{opts.steps === 4 ? 'default' : opts.steps < 4 ? 'faster, rougher' : 'slower'}</span></div>
+      <div className="ai-menu-sec">Steps <span className="dim">{steps === 4 ? 'default' : steps < 4 ? 'faster, rougher' : 'slower'}</span></div>
       <div className="ai-steps" title="denoising steps: time grows with them. The model is distilled for 4; 2 is a decent draft, more than 4 adds little.">
-        {STEP_CHOICES.map((n) => <button key={n} className={opts.steps === n ? 'on' : ''} onClick={() => setOpts({ steps: n })}>{n}</button>)}
+        {STEP_CHOICES.map((n) => <button key={n} className={steps === n ? 'on' : ''} onClick={() => setSteps(n)}>{n}</button>)}
       </div>
       <div className="ai-menu-sec">Seed</div>
       <label><input type="radio" checked={opts.seedMode === 'random'} onChange={() => setOpts({ seedMode: 'random' })} /> random each time</label>

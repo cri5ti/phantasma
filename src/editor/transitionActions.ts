@@ -9,6 +9,7 @@ import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
 import { reverseKeyed, rigIdOf, saveRig, type MorphPair } from '../gen/morph';
 import { store } from './store';
+import { getSetting } from './settingsStore';
 import { cur, editCur, shiftClipKeys, shiftClips } from './tracks';
 
 // ---- the last used transition (new ones start from it) ------------------------------------------------------------
@@ -18,16 +19,20 @@ const PER_TYPE = (t: TransitionType) => `mv.trans.p.${t}`;
 const read = <T,>(k: string): T | null => { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : null; } catch { return null; } };
 const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 
-/** what a new transition looks like: the last one used, or a 1 s cross fade */
+/**
+ * what a new transition looks like: the last one used, or a cross fade (Settings → Stages → Edit: which, and its
+ * length each side)
+ */
 export function lastTransition(type?: TransitionType): Transition {
-  const last = read<Transition>(LAST);
+  const keep = getSetting('edit.transition') === 'last', secs = getSetting('edit.transitionSecs');
+  const last = keep ? read<Transition>(LAST) : null;
   const t: TransitionType = type && knownTrans(type) ? type : last && knownTrans(last.type) ? last.type : 'crossfade';
   if (last && last.type === t) return { type: t, a: last.a, b: last.b, params: { ...transDefaults(t), ...(last.params ?? {}) } };
   // another type than the last one: that type's own last settings, the last duration
-  const own = read<Transition>(PER_TYPE(t));
+  const own = keep ? read<Transition>(PER_TYPE(t)) : null;
   const sides = t in TRANSITIONS ? TRANSITIONS[t as keyof typeof TRANSITIONS].sides : undefined;
   // (a type with a length of its own keeps that one; the others take the last duration used)
-  const a = sides !== undefined ? own?.a ?? sides : last?.a ?? own?.a ?? 0.5, b = sides !== undefined ? own?.b ?? sides : last?.b ?? own?.b ?? 0.5;
+  const a = sides !== undefined ? own?.a ?? sides : last?.a ?? own?.a ?? secs, b = sides !== undefined ? own?.b ?? sides : last?.b ?? own?.b ?? secs;
   return { type: t, a, b, params: { ...transDefaults(t), ...(own?.params ?? {}) } };
 }
 

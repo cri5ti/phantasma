@@ -24,9 +24,20 @@ import numpy as np
 VERSION = 2
 DEFORM = {'ARMATURE', 'LATTICE', 'CURVE', 'HOOK', 'SURFACE_DEFORM', 'MESH_DEFORM', 'SIMPLE_DEFORM', 'CAST', 'WAVE', 'WARP', 'DISPLACE', 'SHRINKWRAP',
           'MESH_CACHE', 'MESH_SEQUENCE_CACHE', 'NODES', 'CLOTH', 'SOFT_BODY', 'CORRECTIVE_SMOOTH', 'LAPLACIANDEFORM', 'SMOOTH', 'OCEAN'}
-MAX_INSTANCES = 5000
-MAX_OBJ_VERTS = 1_500_000    # per deforming object: vertices × frames
-MAX_ALL_VERTS = 12_000_000   # all of them together
+
+
+def _limit(key, default):
+    """a limit from Settings → Machine → Performance (MV_SETTINGS, from the server; Blender's Python can't import mvsettings)"""
+    try:
+        v = json.loads(os.environ.get('MV_SETTINGS') or '{}').get(key)
+    except Exception:
+        v = None
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else default
+
+
+MAX_INSTANCES = _limit('blender.maxInstances', 5000)
+MAX_OBJ_VERTS = _limit('blender.maxObjectVerts', 1_500_000)    # per deforming object: vertices × frames
+MAX_ALL_VERTS = _limit('blender.maxVerts', 12_000_000)         # all of them together
 MESHLIKE = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META', 'CURVES'}
 
 

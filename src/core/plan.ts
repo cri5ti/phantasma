@@ -26,6 +26,8 @@ export interface BoardRef {
   from?: ScriptFrom;
   /** its `@names` can be used from anywhere */
   global: boolean;
+  /** its `@names` can be used on it only */
+  local: boolean;
 }
 
 /** a page's name: its card's title, else the card's words without #tags */
@@ -54,7 +56,7 @@ export function boardsOf(p: Pick<Project, 'plan'>): BoardRef[] {
     if (seen.has(b.id)) return; // a page that (wrongly) holds its own card: shown once, not forever
     seen.add(b.id);
     const own = owners.get(b.id);
-    out.push({ id: b.id, name: own ? pageLabel(own.card) : b.name, board: b.board, depth, parent, from: (b as { from?: ScriptFrom }).from, global: !!(b.id === MAIN ? p.plan?.mainGlobal : (b as { global?: boolean }).global) });
+    out.push({ id: b.id, name: own ? pageLabel(own.card) : b.name, board: b.board, depth, parent, from: (b as { from?: ScriptFrom }).from, global: !!(b.id === MAIN ? p.plan?.mainGlobal : (b as { global?: boolean }).global), local: !!(b.id === MAIN ? p.plan?.mainLocal : (b as { local?: boolean }).local) });
     for (const c of b.board) {
       const kid = c.page ? byId.get(c.page) : undefined;
       if (kid && owners.get(kid.id)?.card === c) visit(kid, depth + 1, b.id);
@@ -71,6 +73,13 @@ export const boardCards = (p: Pick<Project, 'plan'>, id: string): BoardItem[] =>
   id === MAIN ? p.plan?.main?.board ?? NO_CARDS : id === TIMELINE ? p.plan?.timeline?.board ?? NO_CARDS : p.plan?.boards.find((b) => b.id === id)?.board ?? NO_CARDS;
 
 export const boardExists = (p: Pick<Project, 'plan'>, id: string) => id === MAIN || !!p.plan?.boards.some((b) => b.id === id);
+
+/** the media folder a board's pictures and clips go to when they become footage: its own, else that of the board a page is on (undefined: the usual one) */
+export function boardMediaDir(p: Pick<Project, 'plan'>, id: string): string | undefined {
+  const own = (b: string) => { const d: unknown = b === MAIN ? p.plan?.mainMediaDir : p.plan?.boards.find((x) => x.id === b)?.mediaDir; return typeof d === 'string' && d.trim() ? d.trim() : undefined; };
+  for (const b of [id, ...pageChain(p, id)]) { const d = own(b); if (d) return d; }
+  return undefined;
+}
 
 /** the boards a page sits in, nearest first (a top-level board has none) */
 export function pageChain(p: Pick<Project, 'plan'>, id: string): string[] {
@@ -98,6 +107,8 @@ export interface TreeNode {
   frame?: string;
   /** boards and pages: their `@names` can be used from anywhere */
   global?: boolean;
+  /** boards and pages: their `@names` can be used on them only */
+  local?: boolean;
   /** boards made by the Script stage: what they belong to */
   from?: ScriptFrom;
   name: string;
@@ -140,7 +151,7 @@ export function planTree(p: Pick<Project, 'plan'>): TreeNode[] {
       const page = c.page ? byId.get(c.page) : undefined;
       if (page && owners.get(page.id)?.card === c && !seen.has(page.id)) {
         seen.add(page.id);
-        put(at, { key: page.id, type: 'page', board: page.id, global: page.global, name: page.name, count: page.board.length, host: board, card: c.id, kids: kidsOf(page.id) });
+        put(at, { key: page.id, type: 'page', board: page.id, global: page.global, local: page.local, name: page.name, count: page.board.length, host: board, card: c.id, kids: kidsOf(page.id) });
       }
     }
     // in the order the frame lays them out (the board's own: the order of its list)
@@ -151,7 +162,7 @@ export function planTree(p: Pick<Project, 'plan'>): TreeNode[] {
     for (const n of frames.values()) n.kids = shown(n.kids);
     return shown(under.get('') ?? []);
   };
-  return list.filter((b) => b.depth === 0).map((b) => ({ key: b.id, type: 'board', board: b.id, global: b.global, from: b.from, name: b.name, count: b.board.length, kids: kidsOf(b.id) }));
+  return list.filter((b) => b.depth === 0).map((b) => ({ key: b.id, type: 'board', board: b.id, global: b.global, local: b.local, from: b.from, name: b.name, count: b.board.length, kids: kidsOf(b.id) }));
 }
 
 /** drop nested pages that nothing opens any more (their card was deleted, with its page inside it), and `page` links to pages that are gone. Works on a draft. */
@@ -756,6 +767,11 @@ export function sectionOfRef(p: Pick<Project, 'plan' | 'duration'>, ref: BoardIt
 
 /** a block: a frame standing for a section of the plan timeline */
 export const isBlock = (c: Pick<BoardItem, 'kind' | 'ref'>) => c.kind === 'frame' && c.ref?.board === TIMELINE;
+
+export type Status = 'todo' | 'done';
+export const statusOf = (b: Pick<BoardItem, 'status'>): Status | undefined => (b.status === 'todo' || b.status === 'done' ? b.status : undefined);
+/** what one more press makes of them: none → to do → done → none. Several move together: the one least far along moves on, the others join it. */
+export const nextStatus = (now: (Status | undefined)[]): Status | undefined => (now.some((s) => !s) ? 'todo' : now.includes('todo') ? 'done' : undefined);
 /** a new block's size; one drawn from an older reference card starts as wide as that card was, and short */
 export const BLOCK_W = 480, BLOCK_H = 160;
 

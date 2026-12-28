@@ -2,13 +2,14 @@
 // rename, duplicate, delete — in the row's right-click menu; drop cards on a row to move / Alt-copy them there) and the tag filter for the open board.
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { awaitsVerdict } from '../../core/gen';
+import { awaitsVerdict, verdictState, type VerdictFilter } from '../../core/gen';
 import type { BoardItem } from '../../core/types';
 import { boardCards, boardsOf, cardTags, MAIN, planTree, withMembers, type TreeNode } from '../../core/plan';
 import { useStore } from '../store';
-import { createBoard, deleteBoard, deleteEmptyBoards, duplicateBoard, editBoard, moveBoard, placeNode, removeFrame, renameBoard, renameFrame, sendCards, setGlobal, GLOBAL_HINT } from './actions';
+import { createBoard, deleteBoard, deleteEmptyBoards, duplicateBoard, editBoard, moveBoard, placeNode, removeFrame, renameBoard, renameFrame, sendCards, mediaDirItem, setReach, GLOBAL_HINT, LOCAL_HINT } from './actions';
 import { goToCard } from './gen/goto';
 import { setVerdict } from './gen/verdict';
+import { useIssues, warned } from './check';
 import { ContextMenu, type MenuItem } from './Menu';
 import { pl, usePlan } from './state';
 import { openInScript } from '../script/goto';
@@ -34,12 +35,12 @@ const holds = (n: TreeNode, key: string): boolean => n.key === key || n.kids.som
 interface Waiting { board: string; card: string }
 
 /** for each row, the cards `waits` under it, in order: on its board (a frame: inside it), then in the pages below it */
-function waitingByRow(project: Parameters<typeof boardCards>[0], tree: TreeNode[], waits: (c: BoardItem) => boolean): Map<string, Waiting[]> {
+function waitingByRow(project: Parameters<typeof boardCards>[0], tree: TreeNode[], waits: (c: BoardItem, board: string) => boolean): Map<string, Waiting[]> {
   const out = new Map<string, Waiting[]>();
   const walk = (n: TreeNode): { list: Waiting[]; pages: Waiting[] } => {
     const cards = boardCards(project, n.board);
     const inside = n.frame ? new Set(withMembers([n.frame], cards)) : null;
-    const own = cards.filter((c) => waits(c) && (!inside || inside.has(c.id))).map((c) => ({ board: n.board, card: c.id }));
+    const own = cards.filter((c) => waits(c, n.board) && (!inside || inside.has(c.id))).map((c) => ({ board: n.board, card: c.id }));
     const pages: Waiting[] = [];
     for (const k of n.kids) { const r = walk(k); pages.push(...(k.type === 'page' ? r.list : r.pages)); }
     const list = [...own, ...pages];
@@ -49,6 +50,12 @@ function waitingByRow(project: Parameters<typeof boardCards>[0], tree: TreeNode[
   tree.forEach(walk);
   return out;
 }
+
+const VERDICTS: [VerdictFilter, string, React.ReactNode, string][] = [
+  ['approved', 'approved', <L.ThumbsUp />, 'show the cards you approved'],
+  ['rejected', 'rejected', <L.ThumbsDown />, 'show the cards you rejected'],
+  ['open', 'not judged', <L.CircleDashed />, 'show the generated cards you have not approved or rejected yet'],
+];
 
 const ICON = { board: <L.LayoutDashboard />, page: <L.FileText />, frame: <L.Frame /> };
 const HINT = {
@@ -63,12 +70,18 @@ export const PlanSide: React.FC = () => {
   const sel = usePlan((s) => s.sel);
   const fTags = usePlan((s) => s.tags);
   const any = usePlan((s) => s.any);
+  const fVerdicts = usePlan((s) => s.verdicts);
   const boards = useMemo(() => boardsOf(project), [project.plan]);
   const tree = useMemo(() => planTree(project), [project.plan]);
   const media = useStore((s) => s.media);
   const toSend = useMemo(() => waitingByRow(project, tree, (c) => !!c.proposal), [tree, project.plan]);
   const toJudge = useMemo(() => waitingByRow(project, tree, (c) => awaitsVerdict(c, media)), [tree, project.plan, media]);
   const making = useMemo(() => waitingByRow(project, tree, (c) => !!c.gen && !c.gen.error), [tree, project.plan]);
+  const issues = useIssues();
+  const bad = useMemo(() => {
+    const by = new Map([...issues].map(([id, l]) => [id, new Set(warned(l).map((i) => i.card.id))]));
+    return waitingByRow(project, tree, (c, board) => !!by.get(board)?.has(c.id));
+  }, [tree, issues]);
   const [rename, setRename] = useState<string | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; n: TreeNode } | null>(null);
   const [more, setMore] = useState<{ x: number; y: number } | null>(null);
@@ -87,6 +100,12 @@ export const PlanSide: React.FC = () => {
     const m = new Map<string, number>();
     cur.board.forEach((b) => cardTags(b).forEach((t) => m.set(t, (m.get(t) ?? 0) + 1)));
     return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [cur.board]);
+  /** the open board's cards by what the person made of them */
+  const verdicts = useMemo(() => {
+    const n = { approved: 0, rejected: 0, open: 0 };
+    for (const b of cur.board) { const v = verdictState(b); if (v) n[v]++; }
+    return n;
   }, [cur.board]);
 
   // ---- dragging a row: it moves among the rows that share its parent ---------------------------------------------
@@ -132,15 +151,17 @@ export const PlanSide: React.FC = () => {
     // results nobody judged yet, here and below: one verdict for all of them
     const open = toJudge.get(n.key) ?? [];
     const judge: MenuItem[] = open.length ? [
-      { label: `Approve ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsUp />, title: 'mark them all as liked (#approved); nothing else changes', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'approved') },
-      { label: `Reject ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsDown />, title: 'fade them all and tag them #rejected', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'rejected') },
+      { label: `Approve ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsUp />, title: 'mark them all as liked; nothing else changes', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'approved') },
+      { label: `Reject ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsDown />, title: 'fade them all', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'rejected') },
       { sep: true },
     ] : [];
     if (n.frame) return [...judge, rn, { label: 'Hide from outline', icon: <L.EyeOff />, run: () => editBoard(n.board, (d) => { const f = d.board.find((c) => c.id === n.frame); if (f) delete f.outline; }, { label: 'Hide frame from outline' }) }, { sep: true }, { label: 'Delete frame', icon: <L.Trash2 />, danger: true, title: 'what is in it stays', run: () => removeFrame(n.board, n.frame!) }];
     return [
       ...judge,
       rn,
-      { label: 'Global references', icon: <L.Globe />, on: n.global, title: GLOBAL_HINT, run: () => setGlobal(n.board, !n.global) },
+      { label: 'Global references', icon: <L.Globe />, on: n.global, title: GLOBAL_HINT, run: () => setReach(n.board, n.global ? undefined : 'global') },
+      { label: 'Local only references', icon: <L.Lock />, on: n.local, title: LOCAL_HINT, run: () => setReach(n.board, n.local ? undefined : 'local') },
+      { ...mediaDirItem(n.board), icon: <L.FolderInput /> },
       { label: 'Duplicate', icon: <L.Copy />, run: () => pl.open(duplicateBoard(n.board)) },
       ...(n.board !== MAIN ? [{ sep: true } as MenuItem, { label: n.type === 'page' ? 'Delete page' : 'Delete board', icon: <L.Trash2 />, danger: true, title: n.type === 'page' ? 'its cards go too; Ctrl+Z brings them back' : 'Ctrl+Z brings it back', run: () => deleteBoard(n.board) } as MenuItem] : []),
     ];
@@ -214,6 +235,8 @@ export const PlanSide: React.FC = () => {
               onClick={(e) => { e.stopPropagation(); openInScript(n.from!); }} onDoubleClick={(e) => e.stopPropagation()} draggable={false}><L.ScrollText /></button>
           ) : null}
           {n.global ? <span className="ps-global" title={`global references: ${GLOBAL_HINT}`}><L.Globe /></span> : null}
+          {n.local ? <span className="ps-global" title={`local only references: ${LOCAL_HINT}`}><L.Lock /></span> : null}
+          {badge(n, bad, 'bad', <L.TriangleAlert />, 'card', 'with bad references')}
           {badge(n, making, 'making', <L.Loader />, 'card', 'under generation')}
           {badge(n, toSend, 'send', <L.Bot />, 'request', 'an agent proposed, waiting for you to send or discard')}
           {badge(n, toJudge, 'judge', <L.ThumbsUp />, 'result', 'made by a generation, waiting for your verdict: approve or reject')}
@@ -241,6 +264,13 @@ export const PlanSide: React.FC = () => {
       ]} /> : null}
       {ctx ? <ContextMenu x={ctx.x} y={ctx.y} items={menuItems(ctx.n)} close={() => setCtx(null)} /> : null}
       {cur.id === MAIN ? <div className="ps-note dim">“{cur.name}” is the main board: the Lyrics stage shows it too.</div> : null}
+
+      {verdicts.approved + verdicts.rejected + verdicts.open || fVerdicts.length ? <>
+        <div className="ps-h"><b>Verdict</b><span className="grow" />{fVerdicts.length ? <button onClick={() => pl.set({ verdicts: [] })} title="clear the filter">clear</button> : null}</div>
+        <div className="ps-tags ps-verdicts">
+          {VERDICTS.map(([v, label, icon, title]) => <span key={v} className={`chip ${fVerdicts.includes(v) ? 'on' : ''}`} title={title} onClick={() => pl.set({ verdicts: fVerdicts.includes(v) ? fVerdicts.filter((x) => x !== v) : [...fVerdicts, v] })}>{icon} {label} <i>{verdicts[v]}</i></span>)}
+        </div>
+      </> : null}
 
       <div className="ps-h"><b>Tags</b><span className="grow" />
         {fTags.length ? <button onClick={() => pl.set({ tags: [] })} title="clear the filter">clear</button> : null}

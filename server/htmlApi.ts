@@ -10,10 +10,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureRuntime, HtmlCapture, listHtml, mimeOf, siteFile } from './htmlCapture';
+import { projectFileIn } from './layout';
+import { setting } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
 const num = (v: string | null, d: number) => { const n = Number(v); return v !== null && v !== '' && Number.isFinite(n) ? n : d; };
+
+/** the template for a new animation: its title, and the project's size and frame rate when Settings → Project → Pictures
+ *  and videos says so (else the template's 1920×1080 at 30 fps) */
+function newPage(root: string, project: string, title: string): string {
+  let html = fs.readFileSync(path.join(root, 'src', 'gen', 'html-template.html'), 'utf8').replace('<title>NAME</title>', `<title>${title}</title>`);
+  if (setting('gen.htmlFromProject', project)) {
+    try {
+      const p = JSON.parse(fs.readFileSync(projectFileIn(project), 'utf8'));
+      const ok = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+      if (ok(p?.width) && ok(p?.height) && ok(p?.fps)) html = html.replace(/width=\d+ height=\d+ fps=\d+/, `width=${Math.round(p.width)} height=${Math.round(p.height)} fps=${+(+p.fps).toFixed(3)}`);
+    } catch { /* no readable project file: the template's size */ }
+  }
+  return html;
+}
 
 export function htmlApi(root: string, project: string) {
   const cap = new HtmlCapture(root, project);
@@ -43,7 +59,7 @@ export function htmlApi(root: string, project: string) {
       const file = path.join(project, rel);
       if (fs.existsSync(file)) { send(res, 409, { error: `${rel} already exists` }); return true; }
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, fs.readFileSync(path.join(root, 'src', 'gen', 'html-template.html'), 'utf8').replace('<title>NAME</title>', `<title>${base}</title>`));
+      fs.writeFileSync(file, newPage(root, project, base));
       ensureRuntime(root, project);
       send(res, 200, { file: rel });
       return true;

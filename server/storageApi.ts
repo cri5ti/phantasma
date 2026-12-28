@@ -1,3 +1,4 @@
+// POST /api/storage/clean — every Keep limit of Settings → Project → Storage at once (server/retention.ts) → { freed, parts }.
 // GET /api/storage — what the project folder takes on disk (Settings → Storage): every file is put in one TYPE of
 // phantasma's own (footage, audio, 3D scenes, renders, the preview cache, source control, …), not by file extension.
 // Sizes are the space the files really take (allocated blocks, what `du` and Finder show); a file with several hard
@@ -7,7 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Storage } from '../src/core/storage';
 import { mediaFolders } from './mediaFolders';
-import { AUDIO_EXT, WORK_DIR } from './projectApi';
+import { AUDIO_EXT } from './projectApi';
+import { BACKUP_DIR, DERIVED_DIR, WORK_DIR } from './layout';
+import { cleanProject } from './retention';
 
 type Send = (res: any, code: number, body: unknown) => void;
 type StoragePart = Storage['types'][number]['parts'][number];
@@ -27,8 +30,8 @@ const TYPES: { id: string; label: string; hint: string }[] = [
   { id: 'renders', label: 'Renders', hint: 'Finished videos in out/' },
   { id: 'previewcache', label: 'Preview cache', hint: 'Rendered preview frames on disk (the green bar), oldest dropped at the disk budget' },
   { id: 'proxies', label: 'Proxies & thumbnails', hint: 'Small copies of footage made for fast scrubbing' },
-  { id: 'caches', label: 'Analysis & other caches', hint: 'Song analysis, media scan, tracking, optical flow and job history' },
-  { id: 'history', label: 'History & backups', hint: 'Named snapshots and automatic backups of the project' },
+  { id: 'caches', label: 'Analysis & other caches', hint: 'Song analysis, tracking, job history, and optical flow (derived/: slow to make again)' },
+  { id: 'history', label: 'History & backups', hint: 'Named snapshots, automatic backups and deleted boards and script pages (_backup/)' },
   { id: 'git', label: 'Source control', hint: 'The .git folder, including git-annex content' },
   { id: 'project', label: 'Project & other', hint: 'The project file, lyrics, settings and everything else' },
 ];
@@ -54,9 +57,10 @@ export function classify(rel: string, folders: string[]): { type: string; part: 
     if (sub === 'fcache') return is('previewcache', true);
     if (sub === 'proxies' || sub === 'thumbs') return is('proxies', true);
     if (sub === 'blender') return is('scenes3d', true);
-    if (sub === 'backups' || /^mv\.project\.before-/.test(sub)) return is('history');
     return is('caches', true);
   }
+  if (top === BACKUP_DIR) return is('history');
+  if (top === DERIVED_DIR) return is('caches'); // not rebuilt on its own: made on request, slowly
   if (BLEND.test(rel) || top === 'rigs') return is('scenes3d');
   if (top === 'out') return is('renders');
   if (top === 'history' || (top === 'lyrics' && seg[1] === 'versions')) return is('history');
@@ -150,6 +154,10 @@ export async function scanStorage(project: string): Promise<Storage> {
 export function storageApi(project: string) {
   let running: Promise<Storage> | null = null;
   return async (req: any, res: any, url: URL, send: Send): Promise<boolean> => {
+    if (url.pathname === '/api/storage/clean' && req.method === 'POST') {
+      try { send(res, 200, cleanProject(project)); } catch (e: any) { send(res, 500, { error: String(e?.message ?? e) }); }
+      return true;
+    }
     if (url.pathname !== '/api/storage' || req.method !== 'GET') return false;
     // one scan at a time: asks that arrive meanwhile share it
     running ??= scanStorage(project).finally(() => { running = null; });

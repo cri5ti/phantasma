@@ -71,7 +71,7 @@ export function freeCameraData(c: FreeCam): CameraAt {
 }
 
 /** the pose that goes with a frame of three axes (looking `f`, right `r`, up `u`) */
-function fromAxes(pos: V3, f: V3, r: V3, like: FreeCam): FreeCam {
+export function fromAxes(pos: V3, f: V3, r: V3, like: FreeCam): FreeCam {
   const tilt = Math.asin(clamp(f[2], -1, 1));
   let pan = like.pan;
   const flat = Math.hypot(f[0], f[1]);
@@ -94,13 +94,14 @@ export function seatOn(c: CameraAt): FreeCam {
   return fromAxes(base.pos, f, r, base);
 }
 
-/** a camera for a scene that has none (or a first look): outside the scene's box, looking at its middle, in a normal lens */
-export function defaultFree(box: [V3, V3] | null): FreeCam {
+/** a camera for a scene that has none (or a first look): outside the scene's box, looking at its middle, in a normal lens
+ *  (`lens` mm: the editor passes Settings → Stages → 3D) */
+export function defaultFree(box: [V3, V3] | null, lens: number): FreeCam {
   const lo = box?.[0] ?? [-2, -2, 0], hi = box?.[1] ?? [2, 2, 2];
   const mid: V3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   const d = Math.max(1, len(sub(hi as V3, lo as V3)));
   const pos: V3 = [mid[0], mid[1] - d * 0.9, mid[2] + d * 0.25];
-  const c: FreeCam = { pos, pan: 0, tilt: 0, roll: 0, lens: 35, shiftX: 0, shiftY: 0, sensorW: 36, sensorH: 24, fit: 'AUTO', near: 0.05, far: Math.max(100, d * 20) };
+  const c: FreeCam = { pos, pan: 0, tilt: 0, roll: 0, lens, shiftX: 0, shiftY: 0, sensorW: 36, sensorH: 24, fit: 'AUTO', near: 0.05, far: Math.max(100, d * 20) };
   return lookAt(c, mid);
 }
 

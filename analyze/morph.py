@@ -35,6 +35,8 @@ from PIL import Image
 from scipy import ndimage as ndi
 from scipy import optimize
 
+from mvsettings import device
+
 # python.org builds of Python on macOS ship without a CA bundle, so torch's weight download (urllib) fails with
 # CERTIFICATE_VERIFY_FAILED; point it at certifi's or the system bundle unless the user set one
 if not os.environ.get("SSL_CERT_FILE"):
@@ -132,7 +134,7 @@ def raft_flows(imA, imB, iters, log):
     import torch
     from torchvision.models.optical_flow import Raft_Large_Weights, raft_large
 
-    dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+    dev = device(torch)
     model = raft_large(weights=Raft_Large_Weights.C_T_SKHT_V2).eval().to(dev)
     H, W = imA.shape[:2]
     ph, pw = (-H) % 8, (-W) % 8

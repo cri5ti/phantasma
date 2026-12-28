@@ -1,7 +1,7 @@
 // 3D stage state: which .blend is open, the scene read from it, the frame (the timeline's playhead), playback, which camera
 // looks. The scene is read by Blender on the server (server/blenderApi.ts) once per saved version of the file; here it is
-// fetched and parsed (src/core/blenderScene.ts). Nothing of it is in the project file: the open file and camera are the
-// stage's own settings, kept per browser.
+// fetched and parsed (src/core/blenderScene.ts). The open file and camera are the stage's own, kept per browser; the look and
+// the free camera's options are the project's settings (see hydrate).
 import { useRef, useSyncExternalStore } from 'react';
 import { activeCamera, frameAt, frameCount, timeOf, type BlenderScene } from '../../core/blenderScene';
 import { readBlend } from '../../render/sceneFiles';
@@ -12,6 +12,7 @@ import { holdPictures } from '../../core/storyboardOps';
 import { setSceneRange } from '../../core/storyboardPics';
 import { applyCombined, combine } from '../../core/storyboardScenes';
 import { store } from '../store';
+import { getSetting, setSetting, settingSource } from '../settingsStore';
 import { toast } from '../toast';
 
 export interface BlendFile { file: string; size: number; mtime: number }
@@ -63,9 +64,29 @@ const LS = 'mv.3d.';
 const lsGet = (k: string): string | null => { try { return localStorage.getItem(LS + k + location.pathname); } catch { return null; } };
 const lsSet = (k: string, v: string | null) => { try { v === null ? localStorage.removeItem(LS + k + location.pathname) : localStorage.setItem(LS + k + location.pathname, v); } catch { /* ignore */ } };
 
-function readLook(): Look {
-  try { return lookOf(JSON.parse(lsGet('look') ?? 'null')); } catch { return { ...DEFAULT_LOOK }; }
+// The look, the shadows switch and the free camera's options are the project's (phantasma.json → settings, saved with it,
+// not undo steps): read when the stage is entered (hydrate), written as they change. Where the free camera stands is this
+// browser's (localStorage, per project page).
+const AS_SETTING = { look: '3d.scene.look', shadows: '3d.scene.shadows', freeopts: '3d.scene.freeopts' } as const;
+let hydrated = false;
+function hydrate() {
+  if (hydrated || !store) return;
+  hydrated = true;
+  // what this browser kept for the project before these were settings, taken over once
+  for (const [k, key] of Object.entries(AS_SETTING)) {
+    const raw = lsGet(k);
+    if (raw === null) continue;
+    if (settingSource(key) !== 'set') {
+      try { setSetting(key, (k === 'shadows' ? raw !== '0' : JSON.parse(raw)) as never); } catch { /* junk: dropped */ }
+    }
+    lsSet(k, null);
+  }
+  ui = { ...ui, shadows: getSetting('3d.scene.shadows'), look: lookOf(getSetting('3d.scene.look')), ...freeOptsOf(getSetting('3d.scene.freeopts')) };
+  subs.forEach((f) => f());
 }
+
+/** only what differs from the defaults is kept (all default: the setting is unset) */
+const diff = <T extends object>(v: T, def: T): Partial<T> => Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== (def as Record<string, unknown>)[k])) as Partial<T>;
 
 /** change some of the look's settings (the switches, what outline / random go by, the line's thickness) */
 export function setLook(p: Partial<Look>) { s3.set({ look: lookOf({ ...ui.look, ...p }) }); }
@@ -78,8 +99,8 @@ export function toggleLook(k: 'shaded' | 'light' | 'outline' | 'wire' | 'random'
 }
 
 /** the free camera's own settings (a switch each, and the fly speed), and where it stood in a file */
-function readFreeOpts() {
-  const o = (() => { try { return JSON.parse(lsGet('freeopts') ?? 'null') ?? {}; } catch { return {}; } })();
+const FREE_DEFAULTS = { glide: true, guides: false, rigs: true, speed: 0 };
+function freeOptsOf(o: Record<string, unknown>) {
   return { glide: o.glide !== false, guides: o.guides === true, rigs: o.rigs !== false, speed: typeof o.speed === 'number' && o.speed > 0 ? o.speed : 0 };
 }
 export function savedPose(file: string): FreeCam | null {
@@ -89,17 +110,24 @@ export const savePose = (file: string, cam: FreeCam | null) => lsSet('freecam', 
 
 let ui: Scene3DUI = {
   files: [], blender: true, file: null, scene: null, base: '', busy: null, error: null, frame: 1, playing: false,
-  loop: true, camera: null, shadows: lsGet('shadows') !== '0', look: readLook(), range: null, link: null, ppf: 4, scroll: 0,
-  free: false, cam: null, pivot: null, flying: false, ...readFreeOpts(),
+  loop: true, camera: null, shadows: true, look: { ...DEFAULT_LOOK }, range: null, link: null, ppf: 4, scroll: 0,
+  free: false, cam: null, pivot: null, flying: false, ...FREE_DEFAULTS,
 };
+// a wheel turn changes the fly speed many times a second: the project gets the last one
+let freeTimer: ReturnType<typeof setTimeout> | null = null;
 const subs = new Set<() => void>();
 export const s3 = {
   get: () => ui,
   set(p: Partial<Scene3DUI>) {
     ui = { ...ui, ...p };
-    if ('shadows' in p) lsSet('shadows', ui.shadows ? '1' : '0');
-    if ('look' in p) lsSet('look', JSON.stringify(ui.look));
-    if ('glide' in p || 'guides' in p || 'rigs' in p || 'speed' in p) lsSet('freeopts', JSON.stringify({ glide: ui.glide, guides: ui.guides, rigs: ui.rigs, speed: ui.speed }));
+    if (hydrated) {
+      if ('shadows' in p) setSetting('3d.scene.shadows', ui.shadows);
+      if ('look' in p) setSetting('3d.scene.look', diff(ui.look, DEFAULT_LOOK));
+      if ('glide' in p || 'guides' in p || 'rigs' in p || 'speed' in p) {
+        if (freeTimer) clearTimeout(freeTimer);
+        freeTimer = setTimeout(() => { freeTimer = null; setSetting('3d.scene.freeopts', diff({ glide: ui.glide, guides: ui.guides, rigs: ui.rigs, speed: ui.speed }, FREE_DEFAULTS)); }, 300);
+      }
+    }
     subs.forEach((f) => f());
   },
   subscribe: (f: () => void) => { subs.add(f); return () => void subs.delete(f); },
@@ -162,6 +190,7 @@ export function closeScene() {
 
 /** on entering the stage: the file list, and the file of last time (or the only one there is) */
 export async function enter(): Promise<void> {
+  hydrate();
   const files = await refreshFiles();
   if (ui.scene || ui.busy) return;
   const last = lsGet('file');

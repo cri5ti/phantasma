@@ -10,18 +10,23 @@ import { morphApi } from './morphApi';
 import { scriptApi } from './scriptApi';
 import { boardFiles, inline } from './boardFiles';
 import { storyboardFiles } from './storyboardFiles';
+import { stemFiles } from './stemFiles';
+import { STEMS_FILE } from '../src/core/stems';
 import { importApi } from './importApi';
 import { exportApi } from './exportApi';
-import { mediaFolders } from './mediaFolders';
+import { firstMediaDir } from './mediaFolders';
+import { BACKUP_DIR, BAKED_AUDIO_SUBDIR, CLIP_AUDIO_SUBDIR, LEGACY_PROJECT_FILE, MEDIA_FILE, PROJECT_FILE, projectFileIn, WORK_DIR } from './layout';
+import { PROJECT_VERSION } from '../src/core/types';
 import { PRECOMP_SUBDIR } from '../src/core/precomp';
 import { generating } from './generateApi';
 import { jobs, jobsApi } from './jobs';
 import { chromaApi } from './chromaApi';
 import { storageApi } from './storageApi';
+import { gitApi } from './gitApi';
+import { setting, tool } from './settings';
 
 export const AUDIO_EXT = ['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg'];
-export const WORK_DIR = '_phantasma';
-export const PROJECT_FILE = 'mv.project.json';
+export { PROJECT_FILE, WORK_DIR };
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -49,29 +54,41 @@ export const send: Send = (res, code, body) => {
 };
 
 /** the project's main song: the one the project file names (Settings → Main audio), else the first audio file in the project's root folder.
- *  Only the root counts: sounds in footage/, audio/, stems/ are never taken for the song. */
+ *  Only the root counts: sounds in media/, audio/, stems/ are never taken for the song. */
 const mainAudio = (dir: string): string | undefined => {
   try {
     const roots = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXT.includes(path.extname(e.name).toLowerCase())).map((e) => e.name).sort();
-    const named = JSON.parse(fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8'))?.audio;
+    const named = JSON.parse(fs.readFileSync(projectFileIn(dir), 'utf8'))?.audio;
     return roots.includes(named) ? named : roots[0];
   } catch { return undefined; }
 };
 
 export function projectApi(root: string, project: string) {
   const WORK = path.join(project, WORK_DIR);
+  /** where the project is written; read from projectFileIn(project) (mv.project.json until the folder is migrated) */
   const FILE = path.join(project, PROJECT_FILE);
+  /** the folder's format, as its project file says (1 when it does not say); null without a project file */
+  const versionOnDisk = (): number | null => {
+    const f = projectFileIn(project);
+    if (!fs.existsSync(f)) return null;
+    try { return Number(JSON.parse(fs.readFileSync(f, 'utf8'))?.version) || 1; } catch { return null; }
+  };
+  /** the rolling backups of the project file, and the copies kept whole before a change of format */
+  const BACKUPS = path.join(project, BACKUP_DIR, 'project');
   const story = projectRoutes(root, project);
   const morph = morphApi(root, project);
   const script = scriptApi(project);
   const boards = boardFiles(project);
   const storyboards = storyboardFiles(project);
-  /** mv.project.json is written without the storyboard's clips: they go to script/fountain/<chapter>/storyboard.json (storyboardFiles.ts) */
+  /** the project file is written without the storyboard's clips: they go to script/fountain/<chapter>/storyboard.json (storyboardFiles.ts) */
   const writeProject = (j: any) => { const rest = storyboards.save(j); fs.writeFileSync(FILE + '.tmp', JSON.stringify(rest, null, 1)); fs.renameSync(FILE + '.tmp', FILE); };
-  const importer = importApi(root, project);
+  /** the stem audios' sessions, in the project the editor has, in their own folders on disk */
+  const stems = stemFiles(project);
+  const importer = importApi(root, project, stems);
   const exporter = exportApi(project);
   const chroma = chromaApi(root, project);
   const storage = storageApi(project);
+  const vc = gitApi(project);
 
   // ---- render: exports run in the page (src/render/export.ts) and stream into out/ (exportApi.ts) ----
 
@@ -84,12 +101,20 @@ export function projectApi(root: string, project: string) {
   function prepare(retry: boolean): PrepState {
     if (prep?.state === 'running' || (prep?.state === 'error' && !retry)) return prep;
     const steps: { cmd: string; args: string[]; cwd: string; label: string }[] = [];
+    // a folder of an older format (its project file's version, or still mv.project.json) is brought up to date first,
+    // before the editor loads it: no page can save the old paths back meanwhile
+    const v = versionOnDisk();
+    if (v !== null && (v < PROJECT_VERSION || path.basename(projectFileIn(project)) === LEGACY_PROJECT_FILE)) {
+      steps.push({ cmd: process.execPath, args: [path.join(root, 'scripts', 'migrate-layout.mjs'), project], cwd: root, label: `Updating the project folder to version ${PROJECT_VERSION}` });
+    }
     if (!fs.existsSync(path.join(WORK, 'analysis.json'))) {
       const audio = mainAudio(project);
       // lyrics-first: no song yet — the editor opens on the Lyrics stage
-      if (audio) steps.push({ cmd: 'python', args: [path.join(root, 'analyze', 'analyze.py'), path.join(project, audio), WORK], cwd: root, label: `Analysing ${audio}` });
+      if (audio) steps.push({ cmd: tool('python'), args: [path.join(root, 'analyze', 'analyze.py'), path.join(project, audio), WORK], cwd: root, label: `Analysing ${audio}` });
     }
-    if (!fs.existsSync(path.join(WORK, 'media.json'))) {
+    // the media list is the project's (the ids the clips use); its thumbnails and proxies are caches: a fresh copy of the
+    // project (a clone, or _phantasma/ deleted) has the list but not them
+    if (!fs.existsSync(path.join(project, MEDIA_FILE)) || !fs.existsSync(path.join(WORK, 'thumbs'))) {
       steps.push({ cmd: process.execPath, args: [path.join(root, 'scripts', 'media.mjs'), project], cwd: root, label: 'Scanning media and building proxies' });
     }
     if (!steps.length) return (prep = { state: 'ready', log: prep?.log ?? [] });
@@ -116,63 +141,70 @@ export function projectApi(root: string, project: string) {
     if (await morph(req, res, u, json, send)) return true;
     if (await script(req, res, u, send)) return true;
     if (await importer(req, res, u, json, send)) return true;
+    if (await stems.handle(req, res, u, json, send)) return true;
     if (await exporter(req, res, u, json, send)) return true;
     if (await chroma(req, res, u, send)) return true;
     if (await storage(req, res, u, send)) return true;
+    if (await vc(req, res, u, json, send)) return true;
     if (url === '/api/info') {
       // the song files of the project's root folder; the main one (the one the project names, else the first) leads
       const main = mainAudio(project);
       const audio = fs.readdirSync(project, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXT.includes(path.extname(e.name).toLowerCase())).map((e) => e.name).sort().sort((a, b) => +(b === main) - +(a === main));
-      send(res, 200, { dir: project, name: path.basename(project), audio, hasProject: fs.existsSync(FILE) });
+      send(res, 200, { dir: project, name: path.basename(project), audio, hasProject: fs.existsSync(projectFileIn(project)) });
       return true;
     }
     if (url === '/api/project' && req.method === 'GET') {
-      if (!fs.existsSync(FILE)) { send(res, 404, { error: 'no project' }); return true; }
+      const READ = projectFileIn(project);
+      if (!fs.existsSync(READ)) { send(res, 404, { error: 'no project' }); return true; }
       // the boards of the Plan are folders of their own (boards/, server/boardFiles.ts): put back in the project the editor gets. Reading
       // files what the boards show (pictures from the inbox ideas/ go to their board's folder) and cuts a project that still holds its boards inside
-      const raw = storyboards.join(JSON.parse(fs.readFileSync(FILE, 'utf8'))); // the chapters' storyboard clips back in
+      const raw = storyboards.join(JSON.parse(fs.readFileSync(READ, 'utf8'))); // the chapters' storyboard clips back in
       let whole = raw;
       if (raw?.plan) {
-        const was = fs.readFileSync(FILE, 'utf8');
+        const was = fs.readFileSync(READ, 'utf8');
         const r = boards.save(boards.join(raw));
         const text = JSON.stringify(storyboards.cut(r.rest).rest, null, 1);
         if (text !== was) {
           if (inline(raw)) { // the old file is kept whole, once
-            const before = path.join(WORK, 'mv.project.before-board-files.json');
-            fs.mkdirSync(WORK, { recursive: true });
-            if (!fs.existsSync(before)) fs.copyFileSync(FILE, before);
+            const before = path.join(BACKUPS, 'mv.project.before-board-files.json');
+            fs.mkdirSync(BACKUPS, { recursive: true });
+            if (!fs.existsSync(before)) fs.copyFileSync(READ, before);
           }
           writeProject(r.rest);
         }
         whole = r.whole;
       }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify(whole));
+      res.end(JSON.stringify(stems.join(whole)));
       return true;
     }
     if (url === '/api/project' && req.method === 'PUT') {
       const body = await readBody(req);
-      JSON.parse(body); // validate
+      const next = stems.save(JSON.parse(body)); // (validates) the stem audios' sessions go to their folders
+      const READ = projectFileIn(project);
+      // the folder's format is the server's: kept as it is on disk (a page loaded before a migration must not claim it),
+      // the current one for a new project
+      next.version = versionOnDisk() ?? PROJECT_VERSION;
       // the first save of a project made before the storyboard was removed: keep the old file whole, once
       // (its AI shot list and stock picks have no place in the new shape)
-      const legacyCopy = path.join(WORK, 'mv.project.before-storyboard-removal.json');
-      if (fs.existsSync(FILE) && !fs.existsSync(legacyCopy) && /"storyboard"\s*:/.test(fs.readFileSync(FILE, 'utf8')) && !/"storyboard"\s*:/.test(body)) {
-        fs.mkdirSync(WORK, { recursive: true });
-        fs.copyFileSync(FILE, legacyCopy);
+      const legacyCopy = path.join(BACKUPS, 'mv.project.before-storyboard-removal.json');
+      if (fs.existsSync(READ) && !fs.existsSync(legacyCopy) && /"storyboard"\s*:/.test(fs.readFileSync(READ, 'utf8')) && !/"storyboard"\s*:/.test(body)) {
+        fs.mkdirSync(BACKUPS, { recursive: true });
+        fs.copyFileSync(READ, legacyCopy);
       }
-      if (fs.existsSync(FILE)) {
-        // rolling backups, at most one per minute, keep 40
-        const bdir = path.join(WORK, 'backups');
+      if (fs.existsSync(READ)) {
+        // rolling backups, at most one per minute, the newest kept (Settings → Project → Storage → Keep; 40 by default)
+        const bdir = BACKUPS;
         fs.mkdirSync(bdir, { recursive: true });
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
         const bfile = path.join(bdir, `project-${stamp}.json`);
-        if (!fs.existsSync(bfile)) { // the whole project, boards in (restoring it: copy it over mv.project.json, the boards are cut out again)
-          try { const old = storyboards.join(JSON.parse(fs.readFileSync(FILE, 'utf8'))); fs.writeFileSync(bfile, JSON.stringify(old?.plan ? boards.join(old) : old, null, 1)); } catch { fs.copyFileSync(FILE, bfile); }
+        if (!fs.existsSync(bfile)) { // the whole project, boards in (restoring it: copy it over phantasma.json, the boards are cut out again)
+          try { const old = storyboards.join(JSON.parse(fs.readFileSync(READ, 'utf8'))); fs.writeFileSync(bfile, JSON.stringify(old?.plan ? boards.join(old) : old, null, 1)); } catch { fs.copyFileSync(READ, bfile); }
         }
         const all = fs.readdirSync(bdir).filter((f) => /^project-.*\.json$/.test(f)).sort(); // not backups/boards/ and the like (unlinking a folder threw: the save failed, every time)
-        all.slice(0, Math.max(0, all.length - 40)).forEach((f) => fs.unlinkSync(path.join(bdir, f)));
+        all.slice(0, Math.max(0, all.length - setting('keep.projectBackups', project))).forEach((f) => fs.unlinkSync(path.join(bdir, f)));
       }
-      const saved = boards.save(JSON.parse(body)); // the boards to their folders first, then the project without them
+      const saved = boards.save(next); // the boards to their folders first, then the project without them
       writeProject(saved.rest);
       send(res, 200, { ok: true, remap: saved.remap }); // remap: pictures that moved, [from, to]: the editor follows them
       return true;
@@ -231,7 +263,7 @@ export function projectApi(root: string, project: string) {
     if (url === '/api/daw/files' && req.method === 'GET') {
       // DAW stage: stems (stems/ or Stems/, any depth) + other audio in the project root
       const walk = (d: string, depth: number, out: string[]) => {
-        if (!fs.existsSync(d) || depth > 3) return;
+        if (!fs.existsSync(d) || depth > 3 || fs.existsSync(path.join(d, STEMS_FILE))) return; // (a stem audio is one sound: Media lists it)
         for (const e of fs.readdirSync(d, { withFileTypes: true })) {
           if (e.name.startsWith('.')) continue;
           if (e.isDirectory()) walk(path.join(d, e.name), depth + 1, out);
@@ -274,15 +306,17 @@ export function projectApi(root: string, project: string) {
       return true;
     }
     if (url === '/api/clipaudio' && req.method === 'POST') {
-      // a video's sound as a WAV (48 kHz stereo) → _phantasma/clipaudio/<name>-<hash>.wav, made once per file version
+      // a video's sound as a WAV (48 kHz stereo) → <first media folder>/clips/<name>-<hash>.wav, made once per file version.
+      // The hash is of the file's name and size, not its folder or date: the WAV is versioned with the project, and a clone
+      // or a moved folder must find it again
       const src = String((await json()).src ?? '').replace(/\\/g, '/');
       const abs = path.resolve(project, src);
       if (!src || !abs.startsWith(project + path.sep) || !fs.existsSync(abs)) { send(res, 400, { error: `no such file in the project (${src})` }); return true; }
       const st = fs.statSync(abs);
       let h = 0x811c9dc5;
-      for (const ch of `${src}|${st.size}|${st.mtimeMs}`) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193); }
+      for (const ch of `${path.basename(src)}|${st.size}`) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193); }
       const base = path.basename(src, path.extname(src)).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'clip';
-      const d = path.join(WORK, 'clipaudio');
+      const d = path.join(project, firstMediaDir(project), CLIP_AUDIO_SUBDIR);
       const out = path.join(d, `${base}-${(h >>> 0).toString(36)}.wav`);
       const rel = path.relative(project, out).split(path.sep).join('/');
       if (fs.existsSync(out)) { send(res, 200, { path: rel }); return true; }
@@ -290,7 +324,7 @@ export function projectApi(root: string, project: string) {
       const tmp = `${out}.tmp.wav`;
       const err = await new Promise<string | null>((ok) => {
         let e = '';
-        const p = spawn('ffmpeg', ['-y', '-v', 'error', '-i', abs, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', tmp]);
+        const p = spawn(tool('ffmpeg'), ['-y', '-v', 'error', '-i', abs, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', tmp]);
         p.stderr.on('data', (x) => { e += x; });
         p.on('error', (x) => ok(String(x.message)));
         p.on('exit', (c) => ok(c === 0 ? null : e || `ffmpeg exited ${c}`));
@@ -306,12 +340,12 @@ export function projectApi(root: string, project: string) {
       return true;
     }
     if (url === '/api/daw/bake' && req.method === 'PUT') {
-      // a baked group of DAW blocks (pauses included) or a baked Wave edit → _phantasma/daw/baked/<name>-<n>.wav, never
+      // a baked group of DAW blocks (pauses included) or a baked Wave edit → <first media folder>/audio/baked/<name>-<n>.wav, never
       // overwriting; `near` (a project file: the song a Wave edit was made from) puts it in that file's folder instead
       const base = (u.searchParams.get('name') ?? 'joined').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'joined';
       const near = u.searchParams.get('near');
       const nearAbs = near ? path.resolve(project, near) : '';
-      const d = nearAbs && nearAbs.startsWith(project + path.sep) ? path.dirname(nearAbs) : path.join(WORK, 'daw', 'baked');
+      const d = nearAbs && nearAbs.startsWith(project + path.sep) ? path.dirname(nearAbs) : path.join(project, firstMediaDir(project), BAKED_AUDIO_SUBDIR);
       fs.mkdirSync(d, { recursive: true });
       let n = 1, file = path.join(d, `${base}.wav`);
       while (fs.existsSync(file)) file = path.join(d, `${base}-${++n}.wav`);
@@ -328,13 +362,13 @@ export function projectApi(root: string, project: string) {
       return true;
     }
     if (url === '/api/media') {
-      const f = path.join(WORK, 'media.json');
+      const f = path.join(project, MEDIA_FILE);
       send(res, 200, fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { media: [] });
       return true;
     }
     if (url === '/api/precomps' && req.method === 'GET') {
       // prerendered compositions: <first media folder>/precomps/
-      const rel = `${mediaFolders(project).folders[0] ?? 'footage'}/${PRECOMP_SUBDIR}`;
+      const rel = `${firstMediaDir(project)}/${PRECOMP_SUBDIR}`;
       const dir = path.join(project, rel);
       const files = fs.existsSync(dir)
         ? fs.readdirSync(dir).filter((f) => /\.mp4$/i.test(f)).map((f) => {

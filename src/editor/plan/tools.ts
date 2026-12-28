@@ -8,10 +8,10 @@ import type { Draft } from 'immer';
 import { cardLabel } from '../../core/lyricBoard';
 import { uid } from '../../core/project';
 import {
-  asShown, boardCards, boardsOf, boundaryRange, cardTags, FRAME_H, FRAME_W, fmt, frameMap, GRID, holderMap, isBox, MAIN, parentMap,
+  asShown, boardCards, boardMediaDir, boardsOf, boundaryRange, cardTags, FRAME_H, FRAME_W, fmt, frameMap, GRID, holderMap, isBox, MAIN, parentMap,
   cardFiles, cardImages, isVideoSrc, isAudioSrc, plainText, refTarget, SECTION_MIN, sectionCard, sectionsOf, snapTo, songEnd, splitSections, tileSections, TIMELINE, wOf,
   BLOCK_H, BLOCK_W, fitBlock, isBlock, setFrame, withAlt, withImages, enclosingFrame, picAlts, type Section,
-  boardLayout, flowKids, flowsOf, insertCards, ROOT, type Flows,
+  boardLayout, flowKids, flowsOf, insertCards, ROOT, statusOf, type Flows, type Status,
 } from '../../core/plan';
 import { PLAN_TOOL_SPECS, type ToolSpec } from '../../core/planTools';
 import { SheetClock, sorted as sheetBlocks } from '../../core/sheet';
@@ -21,17 +21,18 @@ import { chromaFrom, keyOf, type Chroma } from '../../core/tonality';
 import { SCALARS } from '../../core/audio';
 import { DAW_DIR, feedsVideo } from '../../core/daw';
 import { mixState } from '../daw/mixdown';
-import { generatedFiles } from '../../core/gen';
+import { generatedFiles, mediaName, verdictState } from '../../core/gen';
 import type { BoardItem, Cue, Project } from '../../core/types';
 import { list, seconds, str, type AgentResult, type AgentTool, type ToolCtx } from '../agentTools';
 import { store } from '../store';
-import { createBoard, deleteBoard, editBoard, flowPlace, generateFile, genInfo, makePages, nextFree, pageFromSelection, renameBoard, sendCards, setBoardLayout, unmakePage, uploadCardFile } from './actions';
+import { createBoard, deleteBoard, editBoard, flowPlace, generateFile, genInfo, makePages, nextFree, pageFromSelection, renameBoard, sendCards, setBoardLayout, setMediaDir, unmakePage, uploadCardFile } from './actions';
 import { assetsOf, blockCards, makeMain, unmark } from './blocks';
 import { takeOff, intoFrame, scrollIn } from './frames';
 import { cropName, findGrid, fromFractions, loadImage, saveCrop, type Box } from './imageOps';
 import { historyTool, jobTool, modelsTool, prepareBatch, prepareGeneration } from './gen/agent';
 import { waitTool } from './gen/wait';
 import { addToFootage, confirmUnapproved, isLooseFile, moveToFootage, unapprovedAmong } from './gen/verdict';
+import { dismissed, readIssues, warned } from './check';
 import { pl } from './state';
 
 const P = () => store.state.project;
@@ -120,11 +121,14 @@ export function planContext(o: { bars?: boolean; lyrics?: boolean } = {}): strin
     ? `Plan timeline sections (${secs.length}):\n${secs.map((s) => `[${s.card.id}] ${s2(s.start)}–${s2(s.end)} "${secName(s)}"${refs.get(s.card.id) ? ` · ${refs.get(s.card.id)} block(s) on boards` : ''}${plainText(s.card.text).trim() ? ` · notes: ${clip(one(plainText(s.card.text)), 120)}` : ''}`).join('\n')}`
     : 'Plan timeline: not blocked out yet (the whole song is one unsplit block).');
   out.push((p.cues ?? []).length ? `Cues: ${(p.cues ?? []).map(cueText).join('; ')}` : 'Cues: none.');
-  out.push(`Boards (pages are indented under the board they are on):\n${boardsOf(p).map((b) => `${'  '.repeat(b.depth)}[${b.id}] "${b.name}" · ${b.board.filter((c) => !isBox(c)).length} cards${b.id === ui.board ? ' (open)' : ''}`).join('\n')}`);
+  out.push(`Boards (pages are indented under the board they are on):\n${boardsOf(p).map((b) => `${'  '.repeat(b.depth)}[${b.id}] "${b.name}" · ${b.board.filter((c) => !isBox(c)).length} cards${b.id === ui.board ? ' (open)' : ''}${b.global ? ' · global: its @names can be used on every board' : b.local ? ' · local only: its @names can be used on it alone' : ''}${mediaDirText(b.id)}`).join('\n')}`);
   return out.join('\n');
 }
 
 // ---- boards and cards ------------------------------------------------------------------------------------------
+
+/** the file footage is, for the tools' answers */
+const fileOf = (media: string) => { const m = store.state.media.find((x) => x.id === media); return m ? ` (${m.src})` : ''; };
 
 /** a board by id or name (none: the open one) */
 function boardOf(v: unknown): string {
@@ -183,6 +187,10 @@ function cardLine(c: BoardItem, frames: Map<string, string>, full = false, flows
   if (c.page) bits.push(`PAGE [${c.page}] (${boardCards(P(), c.page).length} cards inside)`);
   const tags = cardTags(c);
   if (tags.length && !isBox(c)) bits.push(`#${tags.join(' #')}`);
+  const v = verdictState(c);
+  if (v) bits.push(`${generatedFiles(c).length ? 'GENERATED, ' : ''}${VERDICT_TEXT[v]}`);
+  const st = statusOf(c);
+  if (st) bits.push(st === 'todo' ? 'status TO DO' : 'status DONE');
   const m = metaText(c.meta);
   if (m) bits.push(`meta {${m}}`);
   if (c.links?.length) bits.push(`links → ${c.links.join(', ')}`);
@@ -193,6 +201,10 @@ function cardLine(c: BoardItem, frames: Map<string, string>, full = false, flows
   if (c.w !== undefined && !isBox(c)) bits.push(`w${c.w}`);
   return bits.join(' · ');
 }
+
+const VERDICT_TEXT = { approved: 'APPROVED by the person', rejected: 'REJECTED by the person', open: 'not judged yet' } as const;
+/** where a board's pictures and clips go in the footage, for the tools' answers */
+const mediaDirText = (id: string) => { const d = boardMediaDir(P(), id); return d ? ` · its footage goes to "${d}"` : ''; };
 
 /** a card in full, for plan_get_cards */
 function cardFull(board: string, c: BoardItem): string {
@@ -626,7 +638,7 @@ async function analysisText(o: { bars?: unknown; beats?: unknown; key?: unknown 
 const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<AgentResult>> = {
   plan_get_overview: () => ({ content: planContext({ bars: false, lyrics: false }), summary: 'read the plan' }),
 
-  plan_get_board: (x) => {
+  plan_get_board: async (x) => {
     const id = boardOf(x.board);
     const cards = boardCards(P(), id);
     if (!cards.length) return { content: `Board "${boardLabel(id)}" [${id}] is empty. It lays out what is put on it as ${LAYOUT_NAME[boardLayout(P(), id)]}.`, summary: `read ${boardLabel(id)}` };
@@ -647,22 +659,42 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
       }
     };
     walk(ROOT, 0);
+    const bad = warned((await readIssues()).get(id));
     const held = holderMap(cards);
     for (const c of cards) if (!done.has(c.id)) lines.push(cardLine(c, held, false, flows));
     return {
-      content: `Board "${boardLabel(id)}" [${id}], ${cards.length} item(s). It lays out what is on it as ${LAYOUT_NAME[root]}; each frame lays out what it holds (shown indented under it). Positions and sizes are automatic: the order is what counts (plan_put_in_frame changes it).\n${lines.join('\n')}`,
+      content: `Board "${boardLabel(id)}" [${id}], ${cards.length} item(s)${mediaDirText(id)}. It lays out what is on it as ${LAYOUT_NAME[root]}; each frame lays out what it holds (shown indented under it). Positions and sizes are automatic: the order is what counts (plan_put_in_frame changes it).\nValidation: ${bad.length ? `${bad.length} card(s) with bad references: ${bad.slice(0, 20).map((i) => `[${i.card.id}]`).join(', ')}${bad.length > 20 ? ` (+${bad.length - 20})` : ''} — plan_validate_board says what is wrong` : 'no issues'}.\n${lines.join('\n')}`,
       summary: `read ${boardLabel(id)}`,
+    };
+  },
+
+  plan_validate_board: async (x) => {
+    const id = boardOf(x.board);
+    const all = (await readIssues()).get(id) ?? [];
+    const open = warned(all), gone = dismissed(all);
+    const text = (list: typeof all, of: 'open' | 'dismissed') => list.map((i) => `[${i.card.id}] "${clip(one(i.name), 50)}"\n${i[of].map((r) => `  ${r.ref}: ${r.why}`).join('\n')}`).join('\n');
+    return {
+      content: [
+        `Board "${boardLabel(id)}" [${id}]: ${open.length ? `${open.length} card(s) with bad references.\n${text(open, 'open')}` : 'no issues.'}`,
+        gone.length ? `Dismissed by the person (${gone.length} card(s)):\n${text(gone, 'dismissed')}` : '',
+      ].filter(Boolean).join('\n'),
+      summary: open.length ? `checked ${boardLabel(id)}: ${open.length} card(s) with bad references` : `checked ${boardLabel(id)}: no issues`,
     };
   },
 
   plan_find_cards: (x) => {
     const words = one(str(x.query)).toLowerCase().split(' ').filter(Boolean);
-    const tags = cleanTags(x.tags);
+    // a verdict asked for as the tag it once was still means the verdict
+    const asked = str(x.verdict).trim().toLowerCase();
+    if (asked && !['approved', 'rejected', 'open'].includes(asked)) throw new Error('verdict is "approved", "rejected" or "open" (not judged yet)');
+    const all = cleanTags(x.tags);
+    const verdict = asked || all.find((t) => t === 'approved' || t === 'rejected');
+    const tags = asked ? all : all.filter((t) => t !== verdict);
     const only = str(x.board).trim() ? boardOf(x.board) : '';
     const max = Math.max(1, Math.min(300, Number(x.limit) || 60));
     const hay = (c: BoardItem) => [c.title, plainText(c.text), ...picsWithAlt(c).map((q) => q.alt), ...Object.entries(c.meta ?? {}).flat(), ...cardTags(c).map((t) => `#${t}`)].join(' ').toLowerCase();
     const hits = everyCard().filter(({ board, c }) => (!only || board === only) && !isBox(c) && c.kind !== 'ref'
-      && words.every((w) => hay(c).includes(w)) && tags.every((t) => cardTags(c).includes(t)) && (!x.pictures || cardImages(c).length > 0));
+      && words.every((w) => hay(c).includes(w)) && tags.every((t) => cardTags(c).includes(t)) && (!verdict || verdictState(c) === verdict) && (!x.pictures || cardImages(c).length > 0));
     const frames = new Map<string, Map<string, string>>();
     const fr = (b: string) => frames.get(b) ?? frames.set(b, holderMap(boardCards(P(), b))).get(b)!;
     return {
@@ -836,21 +868,36 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
     // pictures the person put on the board (not generated): the file itself moves into the footage
     const loose = picked.filter((c) => !generatedFiles(c).length).flatMap((c) => cardImages(c).filter(isLooseFile).filter((f) => !x.image || f === str(x.image)));
     if (!made.length && !loose.length) throw new Error('none of those cards has a picture or clip to add (footage the person put in the media folders is footage already)');
-    if (x.use_unapproved !== true) { const bad = unapprovedAmong(made.map((c) => ({ board: id, id: c.id }))); if (bad.length) throw confirmUnapproved(bad); }
+    if (x.use_unapproved !== true) { const bad = unapprovedAmong(picked.map((c) => ({ board: id, id: c.id }))); if (bad.length) throw confirmUnapproved(bad); }
     const only = x.image ? [str(x.image)] : undefined;
     if (only && picked.length !== 1) throw new Error('image names one picture: give one card with it');
     if (only && made.length && !generatedFiles(made[0]).includes(only[0])) throw new Error(`card [${made[0].id}] has no ${only[0]} — it has: ${generatedFiles(made[0]).join(', ')}`);
     if (only && !made.length && !loose.length) throw new Error(`card [${picked[0].id}] has no picture ${only[0]} that is not footage already`);
     const lines: string[] = [];
-    for (const c of made) for (const [src, media] of await addToFootage({ board: id, id: c.id }, only)) lines.push(`[${c.id}] ${src} → footage ${media}`);
-    for (const [src, media] of await moveToFootage(loose)) lines.push(`${src} moved → footage ${media}`);
+    const nm = mediaName(x.name);
+    const files = made.reduce((n, c) => n + (only ? 1 : generatedFiles(c).length), 0) + loose.length;
+    let k = 0;
+    /** the folder and name asked for; several cards share the name, numbered */
+    const to = (n: number) => { const i = (k += n); return { dir: str(x.folder).trim() || undefined, name: nm ? (files > n ? `${nm}-${i - n + 1}` : nm) : undefined }; };
+    for (const c of made) for (const [src, media] of await addToFootage({ board: id, id: c.id }, only, to(only ? 1 : generatedFiles(c).length))) lines.push(`[${c.id}] ${src} → footage ${media}${fileOf(media)}`);
+    if (loose.length) for (const [src, media] of await moveToFootage(loose, id, to(loose.length))) lines.push(`${src} moved → footage ${media}${fileOf(media)}`);
     return { content: `In the footage now:\n${lines.join('\n')}`, summary: `added ${lines.length} file(s) to the footage` };
   },
 
   plan_create_board: (x) => {
     const id = createBoard(str(x.name));
+    if (str(x.media_folder).trim()) setMediaDir(id, str(x.media_folder));
     if (x.open) pl.open(id);
-    return { content: `Board [${id}] "${boardLabel(id)}" created${x.open ? ' and opened' : ''}.`, summary: `new board ${boardLabel(id)}` };
+    return { content: `Board [${id}] "${boardLabel(id)}" created${x.open ? ' and opened' : ''}${mediaDirText(id)}.`, summary: `new board ${boardLabel(id)}` };
+  },
+
+  plan_set_media_folder: (x) => {
+    const id = boardOf(x.board);
+    const was = boardMediaDir(P(), id);
+    setMediaDir(id, str(x.folder));
+    const now = boardMediaDir(P(), id);
+    if (str(x.folder).trim() && now === was && !now?.endsWith(str(x.folder).trim().replace(/\/+$/, ''))) throw new Error(`not a folder name: ${str(x.folder)}`);
+    return { content: now ? `What goes to the footage from "${boardLabel(id)}" and its pages goes to "${now}" from now on (footage already there stays where it is).` : `"${boardLabel(id)}" has no media folder of its own: its footage goes to the usual one.`, summary: now ? `media folder of ${boardLabel(id)}: ${now}` : `no media folder for ${boardLabel(id)}` };
   },
 
   plan_rename_board: (x) => { const id = boardOf(x.board); const was = boardLabel(id); renameBoard(id, str(x.name)); return { content: `Renamed [${id}] to "${boardLabel(id)}".`, summary: `renamed ${was} → ${boardLabel(id)}` }; },
@@ -901,11 +948,13 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
 
   plan_update_cards: (x) => {
     const id = boardOf(x.board);
-    const items = list<{ id: string; title?: string; text?: string; append_text?: string; drop_pictures?: boolean; pictures?: string[]; tags?: string[]; meta?: Record<string, unknown>; w?: number; x?: number; y?: number; layout?: { w?: unknown; x?: unknown; y?: unknown; absolute?: unknown } }>(x.items);
+    const items = list<{ id: string; title?: string; text?: string; append_text?: string; drop_pictures?: boolean; pictures?: string[]; tags?: string[]; meta?: Record<string, unknown>; status?: string; w?: number; x?: number; y?: number; layout?: { w?: unknown; x?: unknown; y?: unknown; absolute?: unknown } }>(x.items);
     const cards = boardCards(P(), id);
     for (const it of items) {
       const c = cards.find((q) => q.id === it.id);
       if (!c) throw new Error(`no card [${it.id}] on "${boardLabel(id)}"`);
+      if (it.status !== undefined && !['todo', 'done', 'none'].includes(it.status)) throw new Error('status is "todo", "done" or "none"');
+      if (it.status !== undefined && c.kind === 'ref') throw new Error(`[${c.id}] is a reference: set the status on the card it stands for (${c.ref ? `[${c.ref.id}] on [${c.ref.board}]` : 'which is gone'})`);
       if (it.pictures) { const has = cardImages(c); const bad = list<string>(it.pictures).filter((s) => !has.includes(s)); if (bad.length) throw new Error(`card [${c.id}] has no ${bad.join(', ')} — it has: ${has.join(', ') || 'no pictures'} (plan_add_images puts new ones on)`); }
     }
     const words = (c: Draft<BoardItem>, it: (typeof items)[number]) => {
@@ -930,6 +979,7 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
         if (it.pictures) { const w = withImages(c as BoardItem, list<string>(it.pictures)); c.text = w.text; c.image = w.image; }
         if (it.tags) c.tags = cleanTags(it.tags);
         if (it.meta) { const m = mergeMeta(c.meta, it.meta); if (m) c.meta = m; else delete c.meta; }
+        if (it.status === 'none') delete c.status; else if (it.status) c.status = it.status as Status;
         const lay = objOf(it.layout);
         const w = Number(lay.w ?? it.w);
         if (w >= 120) c.w = snapTo(w);
@@ -1242,7 +1292,7 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
     const edit = str(x.edit).trim() || undefined;
     const size = edit ? null : { w: Math.max(256, Math.min(2048, Number(x.width) || 1024)), h: Math.max(256, Math.min(2048, Number(x.height) || 1024)) };
     const seed0 = Math.floor(Math.random() * (2 ** 31 - 64));
-    const outs = await Promise.all(Array.from({ length: n }, (_, i) => generateFile(prompt, size, { seed: seed0 + i, ref: edit })));
+    const outs = await Promise.all(Array.from({ length: n }, (_, i) => generateFile(prompt, size, { seed: seed0 + i, ref: edit, name: mediaName(x.name) || undefined })));
     const alt = altText(prompt);
     const target = str(x.card).trim();
     if (target) {

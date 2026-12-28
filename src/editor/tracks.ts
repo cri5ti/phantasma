@@ -12,6 +12,7 @@ import {
 import type { Comp, Layer, MediaItem, ParamMap, Project, Track } from '../core/types';
 import { addAudioClips } from './clipSoundActions';
 import { store } from './store';
+import { getSetting } from './settingsStore';
 
 // ---- the open composition ------------------------------------------------------------------------------------
 
@@ -179,7 +180,7 @@ export const setDragSrc = (s: Src | null) => { dragSrc = s; };
 
 export const srcKey = (s: Src) => (s.kind === 'comp' ? `comp:${s.id}` : s.id);
 
-/** natural length of a source when dropped at t: a video / comp at its own length, an image to the section end (else 8 s) */
+/** natural length of a source when dropped at t: a video / comp at its own length, an image to the section end (or a set length) */
 export function srcSpan(src: Src, t: number, comp: string | null = store.state.comp): [number, number] {
   const s = store.state, p = s.project;
   const dur = containerOf(p, comp).duration;
@@ -191,9 +192,9 @@ export function srcSpan(src: Src, t: number, comp: string | null = store.state.c
   if (m?.kind === 'audio' && m.duration > 0) return [t, t + m.duration]; // a sound: all of it
   // footage: the whole frames it has
   if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * p.fps + 0.01)) / p.fps];
-  // images: to the end of the song section under t (main timeline), else 8 s
-  const sec = !comp ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
-  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + 8), p.fps)];
+  // images: to the end of the song section under t (main timeline), else a fixed length (Settings → Stages → Edit)
+  const sec = !comp && getSetting('edit.stillToSection') ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
+  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + getSetting('edit.stillSecs')), p.fps)];
 }
 
 export function srcName(src: Src): string {
@@ -270,10 +271,10 @@ export const exitIsolation = () => store.set({ isolate: null });
 
 // ---- compositions -----------------------------------------------------------------------------------------------
 
-/** a new empty composition (length: the A/B range, else 8 s); returns its id */
+/** a new empty composition (length: the A/B range, else Settings → Stages → Edit); returns its id */
 export function createComp(name?: string, duration?: number): string {
   const s = store.state;
-  const d = duration ?? (s.inPoint !== null && s.outPoint !== null && s.outPoint > s.inPoint ? s.outPoint - s.inPoint : 8);
+  const d = duration ?? (s.inPoint !== null && s.outPoint !== null && s.outPoint > s.inPoint ? s.outPoint - s.inPoint : getSetting('edit.compSecs'));
   const c = newComp(s.project, name, +d.toFixed(3));
   store.edit((p) => { (p.comps ??= []).push(c as Draft<Comp>); });
   store.set({ mediaSel: `comp:${c.id}` });
@@ -368,7 +369,7 @@ export function openComp(id: string, from?: Layer) {
   if (!c || s.comp === id) return;
   const local = !from ? 0 : isRemapped(from) ? sourceTime(from, store.time, c.duration) : Math.max(0, Math.min(c.duration, store.time - from.start + compOffset(from)));
   const trail = [...s.compTrail, { comp: s.comp, t: store.time, zoom: s.zoom, scroll: s.scroll }];
-  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, mediaSel: `comp:${id}` });
+  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], viewGraph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, mediaSel: `comp:${id}` });
   store.setTime(local);
   // the player picks up the new length on its next render
   setTimeout(() => store.seek(local), 0);
@@ -381,7 +382,7 @@ export function exitComp(i = store.state.compTrail.length - 1) {
   // a timeline of its own has no way back: "to the start" then means the main timeline
   if (!back) { if (i === 0 && s.comp) showComp(null); return; }
   compNav.restoring = true;
-  store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
+  store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], graph: [], viewGraph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
   store.setTime(back.t);
   setTimeout(() => store.seek(back.t), 0);
 }
@@ -404,7 +405,7 @@ export function showComp(id: string | null) {
   if (here) { openComp(id!, here); return; }
   const path = compPath(compTree(p), id) ?? [id];
   const trail = path.slice(0, -1).map((c) => s.compTrail.find((x) => x.comp === c) ?? (c === s.comp ? { comp: c, t: store.time, zoom: s.zoom, scroll: s.scroll } : { comp: c, t: 0, zoom: s.zoom, scroll: 0 }));
-  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, isolate: null, ...(id ? { mediaSel: `comp:${id}` } : {}) });
+  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], viewGraph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, isolate: null, ...(id ? { mediaSel: `comp:${id}` } : {}) });
   store.setTime(0);
   setTimeout(() => store.seek(0), 0);
 }
