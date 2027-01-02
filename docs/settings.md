@@ -33,8 +33,8 @@ the next job.
 
 ## General
 
-- **Interface**: the chime when a long task finishes (volume, and only after tasks longer than a few seconds), how long
-  messages stay, how times are shown (`m:ss.ss`, timecode, frames, or bars and beats), zoom speed and direction for the mouse and
+- **Interface**: the chime when a long task finishes (volume, and only after tasks longer than a few seconds), the one when
+  an agent requests a generation, how long messages stay, how times are shown (`m:ss.ss`, timecode, frames, or bars and beats), zoom speed and direction for the mouse and
   trackpad, the media panel's hover preview, and whether snap, auto-key and loop are remembered between sessions.
 - **Keyboard**: not implemented yet. The shortcuts are listed in [Keyboard shortcuts](shortcuts.md).
 - **New projects**: the picture size, frame rate and background of a new project, its length when there is no song, how many
@@ -109,6 +109,7 @@ the next job.
 
 ## Stages
 
+- **Plan**: whether finished shots, earlier takes and long texts [fold](plan.md#folding).
 - **Edit**: snap distances and what snaps; how long new pictures, generators and compositions last; the first transition
   and its length; how far the arrow keys move the playhead and a lyric word.
 - **Wave & DAW**: the tempo and beats per bar of a DAW session made without a song, and fades for new blocks. Two buttons

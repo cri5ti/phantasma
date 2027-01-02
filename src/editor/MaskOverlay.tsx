@@ -13,11 +13,12 @@
 // Coordinates: an SVG in stage units over the letterboxed player; getScreenCTM handles fit + zoom / pan. Points live in the
 // mask's space (the clip's, or the canvas's): maskFrame carries them to the player, and back for editing.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lockedBy } from './templateActions';
 import { inside, nearestOnEdge, shapePts, smoothHandles, splitAt, svgPath, type Pt } from '../core/maskPath';
 import { containerOf } from '../core/timeline';
 import type { MaskPoint, MaskShape } from '../core/types';
 import { addShape, editPts, editPtsOf, editTopology, maskFrame, removeShape, round1, setMaskEdit } from './maskEdit';
-import { store, useStore, useTempo, useTime } from './store';
+import { store, useStore, useTempo, useTime, outOf } from './store';
 import { hideTip, tip } from './toast';
 
 type Which = 'i' | 'o';
@@ -63,8 +64,8 @@ const Editor: React.FC = () => {
   const shapeId = useStore((s) => s.sel.shapeId);
   const drawing = useStore((s) => s.maskDraw);
   useStore((s) => s.project.camera);
-  const W = useStore((s) => s.project.width);
-  const H = useStore((s) => s.project.height);
+  const W = useStore((s) => outOf(s).width);
+  const H = useStore((s) => outOf(s).height);
   const t = useTime();
   const tempo = useTempo();
   const svg = useRef<SVGSVGElement>(null);
@@ -76,7 +77,8 @@ const Editor: React.FC = () => {
   const [picks, setPicks] = useState<ReadonlySet<string>>(new Set()); // the selected points ("shape:index"), when there are several
   const [box, setBox] = useState<{ a: Pt; b: Pt } | null>(null); // the selection box, in stage units
   const [k, setK] = useState(1); // stage units per screen px
-  const path = layer && mask?.kind === 'path' ? mask : null;
+  const template = useStore(() => lockedBy(layer)?.name);
+  const path = layer && !template && mask?.kind === 'path' ? mask : null;
   const layerId = layer?.id, maskId = path?.id;
   // each shape's path as it is at the playhead (points stored in an older form are read as they are, and rewritten when edited)
   const shapes = (path?.shapes ?? []).map((s) => ({ ...s, pts: shapePts(s, path?.params, t) }));
@@ -133,6 +135,7 @@ const Editor: React.FC = () => {
     return () => window.removeEventListener('keydown', key, true);
   }, []);
 
+  if (template) return <div className="mesh-msg">this mask is set by the template “{template}”: edit the template to change it</div>;
   if (!layer || !path || !layerId || !maskId) return <div className="mesh-msg">select a path mask (Inspector → Masks) to edit its shapes here</div>;
   let M = maskFrame(layer, path, t, tempo);
   let inv = M.inverse();

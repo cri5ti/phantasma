@@ -5,7 +5,7 @@
 The Media stage lists the footage in the project's media folders and the compositions of the project. The same panel is
 available in [Edit](edit.md) on the left of the player.
 
-![Media library in details mode: the composition, the timeline and twenty generated clips with size, duration, frame rate and footage use](screenshots/media.webp)
+![Media library in details mode: the compositions, and the generated clips with folder, size, duration, frame rate, date and footage use](screenshots/media.webp)
 
 ## Library
 
@@ -17,8 +17,10 @@ available in [Edit](edit.md) on the left of the player.
 - The badge on a thumbnail is the number of timeline clips that use the file.
 - A [stem audio](daw.md#stem-audios) is one item with a layers mark. Dragging, renaming and deleting it acts on its whole
   folder; its stems show only in the DAW.
+- Sounds imported while a folder is open here go into it, else into `media/audio/`. They can be in any folder and sub-folder.
 - Clips on the timeline follow a sound file that is moved or renamed here.
-- Views: tiles, list, details (size, duration, fps, last modified; click a column to sort by it). A folder tree on the side lists the media folders. A button adds
+- Views: tiles, list, details (size, duration, fps, last modified; click a column to sort by it, drag the line
+  at its right to resize it, double-click that line to reset it; the widths are remembered). A folder tree on the side lists the media folders. A button adds
   further folders; they are saved in the project.
 - Generated items have a small sparkle icon: click it to go to the card on the Plan board they were generated from. The
   right-click menu also goes to the generated card itself.
@@ -30,6 +32,8 @@ available in [Edit](edit.md) on the left of the player.
 - Filters: all, video, image, **hide used**. The filter box matches names.
 - Hovering a thumbnail shows a larger preview. Moving the pointer across it scrubs a clip; holding still plays it. The
   preview panel button (full view) keeps a permanent preview on the right.
+- **Space** in the Media stage plays and pauses the selected video or sound. A video plays in the preview panel; without the
+  panel it plays in the popup, which stays open until **Esc** or another selection. In Edit, Space plays the timeline.
 - Keys: arrows select (**Shift** extends), **Enter** adds the selection at the playhead, **F2** renames the file,
   **Delete** deletes it, **Ctrl+A** selects all, double-click places on the timeline (compositions: opens them; stem audios: opens their stems in the DAW).
 - Panel sizes in Edit: rail (opens as an overlay), docked, full width. **F2** in Edit hides the panel.

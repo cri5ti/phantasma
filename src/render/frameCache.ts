@@ -97,6 +97,15 @@ export class FrameCache {
     return p;
   }
 
+  /** the frame as a picture of the caller's own (close it), from disk without taking memory; null when it isn't there */
+  async peek(key: string): Promise<ImageBitmap | null> {
+    if (!this.disk.has(key)) return null;
+    try {
+      const r = await fetch(`${this.o.files}/${key}.jpg`);
+      return r.ok ? await createImageBitmap(await r.blob()) : null;
+    } catch { return null; }
+  }
+
   /** keep a frame (the cache owns it from now on); `persist`: also write it to disk */
   put(key: string, bmp: ImageBitmap, persist: boolean) {
     this.keep(key, bmp);

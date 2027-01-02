@@ -73,6 +73,7 @@ export function gradeOps(grades: GradeSpec[], tint: string | null): LookOp[] {
     if (g.tables) ops.push({ kind: 'lut', tables: [table(g.tables[0]), table(g.tables[1]), table(g.tables[2])] });
     if (g.matrix) ops.push(svgMatrix(g.matrix));
     if (g.vibrance) ops.push({ kind: 'vib', v: g.vibrance });
+    if (g.post) ops.push({ kind: 'lut', tables: [table(g.post[0]), table(g.post[1]), table(g.post[2])] });
   }
   if (tint) ops.push(svgMatrix(tint));
   return ops;

@@ -6,11 +6,12 @@ import { isDraft, original } from 'immer';
 import { useSyncExternalStore } from 'react';
 import { generatedFiles, takeOf, verdictOf, verdictState, type Verdict } from '../../../core/gen';
 import { boardCards, boardMediaDir, boardsOf } from '../../../core/plan';
-import type { BoardItem, MadeBy } from '../../../core/types';
-import { scanFootage } from '../../mediaActions';
+import { passOn, shotsText, withShot, type ShotAt } from '../../../core/shots';
+import type { BoardItem, MadeBy, MediaItem, Plan } from '../../../core/types';
+import { reloadMedia, scanFootage } from '../../mediaActions';
 import { fmtTime, store } from '../../store';
 import { clipFromSrc, placeClip, srcSpan, type Src } from '../../tracks';
-import { editBoard } from '../actions';
+import { cardsDraft } from '../actions';
 import { pl } from '../state';
 
 export interface CardAt { board: string; id: string }
@@ -102,6 +103,30 @@ export const isLooseFile = (src: string) => !/^(https?:|data:|blob:)/.test(src) 
 
 const escRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** files that went elsewhere: everything in the project that names them follows, in every state of the undo log, as they are not
+ *  coming back. `ids`: footage ids that changed with them (clips and cards name footage by its id) */
+function repoint(moved: { from: string; to: string }[], ids = new Map<string, string>()) {
+  // a path inside a longer one ("a.png" in "a.png.bak") or a longer name ("a.png" in "ba.png") is not it
+  const swaps = moved.map((m) => ({ ...m, re: new RegExp(`(?<![\\w./-])${escRe(m.from)}(?![\\w/-]|\\.\\w)`, 'g') }));
+  const swap = (k: string, v: string) => (k === 'media' ? ids.get(v) : undefined) ?? swaps.reduce((t, w) => t.replace(w.re, () => w.to), v);
+  const memo = new WeakMap<object, boolean>(); // states of the log share most of the project: look at each part once
+  const has = (o: any, key = ''): boolean => {
+    if (typeof o === 'string') return (key === 'media' && ids.has(o)) || swaps.some((w) => o.includes(w.from));
+    if (!o || typeof o !== 'object') return false;
+    let r = memo.get(o);
+    if (r === undefined) { r = Object.entries(o).some(([k, v]) => has(v, k)); memo.set(o, r); }
+    return r;
+  };
+  const walk = (node: any) => {
+    for (const k of Object.keys(node)) {
+      const v = node[k];
+      if (typeof v === 'string') { const n = swap(k, v); if (n !== v) node[k] = n; }
+      else if (v && typeof v === 'object' && has(isDraft(v) ? original(v) : v)) walk(v);
+    }
+  };
+  store.amend((p) => { if (has(original(p))) walk(p); });
+}
+
 /**
  * Move these files of the board (ideas/…) into the footage: the file itself goes, so there is no second copy, and every
  * card that showed it points at the new path — in every state of the undo log, as the file is not coming back. Resolves
@@ -118,26 +143,8 @@ async function doMove(srcs: string[], board: string, to?: FootagePlace) {
   if (!srcs.length) return out;
   const files = (await accept({ ...acceptBody(srcs, board, to), move: true })).filter((f) => f.path !== f.src);
   if (files.length) {
-    // a path inside a longer one ("a.png" in "a.png.bak") or a longer name ("a.png" in "ba.png") is not it
     // (a save may have filed the picture into its board's folder while the person was picking: its cards say that path by now)
-    const swaps = files.flatMap((f) => [...new Set([f.src, f.from ?? f.src])].map((from) => ({ from, to: f.path, re: new RegExp(`(?<![\\w./-])${escRe(from)}(?![\\w/-]|\\.\\w)`, 'g') })));
-    const swap = (v: string) => swaps.reduce((t, w) => t.replace(w.re, () => w.to), v);
-    const memo = new WeakMap<object, boolean>(); // states of the log share most of the project: look at each part once
-    const has = (o: any): boolean => {
-      if (typeof o === 'string') return swaps.some((w) => o.includes(w.from));
-      if (!o || typeof o !== 'object') return false;
-      let r = memo.get(o);
-      if (r === undefined) { r = Object.values(o).some(has); memo.set(o, r); }
-      return r;
-    };
-    const walk = (node: any) => {
-      for (const k of Object.keys(node)) {
-        const v = node[k];
-        if (typeof v === 'string') { const n = swap(v); if (n !== v) node[k] = n; }
-        else if (v && typeof v === 'object' && has(isDraft(v) ? original(v) : v)) walk(v);
-      }
-    };
-    store.amend((p) => { if (has(original(p))) walk(p); });
+    repoint(files.flatMap((f) => [...new Set([f.src, f.from ?? f.src])].map((from) => ({ from, to: f.path }))));
   }
   await scanFootage();
   const found = () => files.map((f) => ({ src: f.src, media: store.state.media.find((m) => m.src === f.path)?.id }));
@@ -161,17 +168,56 @@ export function addCardsToFootage(cards: CardAt[], to?: FootagePlace) {
   for (const at of cards) void addToFootage(at, undefined, to).then((m) => { if (m.size) pl.toast(`in the footage: ${landed(m)}`); }, failed('not added to the footage'));
 }
 
-/** mark cards approved or rejected (a rejected card fades), or clear the mark (`null`); one undo step per board, however many cards */
+/** footage goes to another folder of the media folders, and gets another name when one is given (several are numbered) */
+export function moveFootage(ids: string[], to: FootagePlace) {
+  const run = queue.then(async () => {
+    let last = '';
+    for (const [i, id] of ids.entries()) {
+      const m = store.state.media.find((x) => x.id === id);
+      if (!m) continue;
+      const name = to.name ? (ids.length > 1 ? `${to.name}-${i + 1}` : to.name) : m.src.split('/').pop()!;
+      const r = await fetch('api/media/rename', { method: 'POST', body: JSON.stringify({ id, name, dir: to.dir, free: true }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error ?? r.statusText);
+      const item = j.item as MediaItem;
+      last = item.src;
+      if (item.src === m.src) continue;
+      repoint([{ from: m.src, to: item.src }], item.id === id ? undefined : new Map([[id, item.id]]));
+      store.set({ media: store.state.media.map((x) => (x.id === id ? item : x)), ...(store.state.mediaSel === id ? { mediaSel: item.id } : {}) });
+      await store.save(); // the files have moved: the project on disk must not name the old ones
+    }
+    await reloadMedia();
+    return last;
+  });
+  queue = run.catch(() => { /* told below */ });
+  void run.then((last) => { if (last) pl.toast(`moved to ${ids.length > 1 ? `${last.slice(0, last.lastIndexOf('/'))}/: ${ids.length} files` : last}`); }, failed('not moved'));
+}
+
+/** mark cards approved or rejected (a rejected card fades), or clear the mark (`null`); one undo step per board, however many cards. Cards cut
+ *  from their pictures follow, unless they were judged themselves (core/shots.ts) */
 export function setVerdict(cards: CardAt[], v: Verdict | null) {
   for (const board of new Set(cards.map((c) => c.board))) {
     const ids = new Set(cards.filter((c) => c.board === board).map((c) => c.id));
-    editBoard(board, (d) => {
-      for (const c of d.board as BoardItem[]) {
-        if (!ids.has(c.id) || verdictOf(c) === (v ?? undefined)) continue;
+    store.edit((p) => {
+      for (const c of (cardsDraft(p, board)?.board ?? []) as BoardItem[]) {
+        if (!ids.has(c.id) || (verdictOf(c) === (v ?? undefined) && !c.verdictFrom)) continue;
         if (v) c.verdict = v; else delete c.verdict;
+        delete c.verdictFrom;
       }
-    }, { label: v === 'approved' ? 'Approve' : v === 'rejected' ? 'Reject' : 'Clear verdict' });
+      passOn(p.plan as Plan | undefined, ids);
+    }, { scope: 'plan', label: v === 'approved' ? 'Approve' : v === 'rejected' ? 'Reject' : 'Clear verdict' });
   }
+}
+
+/** judge one shot of a picture made of several, or write a note on it; cards cut from that shot follow. Typing a note is one undo step */
+export function setShot(at: CardAt, shot: ShotAt, patch: { verdict?: Verdict | null; note?: string }) {
+  store.edit((p) => {
+    const c = (cardsDraft(p, at.board)?.board as BoardItem[] | undefined)?.find((x) => x.id === at.id);
+    if (!c) return;
+    const shots = withShot(c, shot, patch);
+    if (shots) c.shots = shots; else delete c.shots;
+    passOn(p.plan as Plan | undefined, [at.id]);
+  }, { scope: 'plan', label: `${patch.verdict === 'approved' ? 'Approve' : patch.verdict === 'rejected' ? 'Reject' : patch.verdict === null ? 'Clear verdict of' : 'Note on'} shot ${shot.n}` });
 }
 
 /** Ctrl+A and Ctrl+J, and the menu: mark them all, or — when every one has that mark already — take it off them all */
@@ -192,7 +238,7 @@ export function unapprovedAmong(used: CardAt[], srcs: string[] = []): string[] {
     const v = verdictState(c);
     if (seen.has(key) || !v || v === 'approved') return;
     seen.add(key);
-    out.push(`[${c.id}]${c.title ? ` "${c.title.slice(0, 40)}"` : ''}${v === 'rejected' ? ' (REJECTED)' : ''}`);
+    out.push(`[${c.id}]${c.title ? ` "${c.title.slice(0, 40)}"` : ''}${v === 'rejected' ? ' (REJECTED)' : ''}${c.shots ? ` (${shotsText(c)})` : ''}`);
   };
   for (const u of used) { const c = cardNow(u); if (c) check(u.board, c); }
   const want = new Set(srcs);

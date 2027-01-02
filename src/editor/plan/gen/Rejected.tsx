@@ -3,13 +3,14 @@
 import * as L from 'lucide-react';
 import React, { useMemo } from 'react';
 import { rejectedIn, type GenSpec, type RejectedRef } from '../../../core/gen';
+import { withFootage } from '../../../core/plan';
 import { store } from '../../store';
 import { useNames } from '../Card';
 
 const NONE: RejectedRef[] = [];
 export function useRejected(spec: GenSpec | null | undefined): RejectedRef[] {
   const names = useNames(); // made again when a board changes in any way but its layout
-  return useMemo(() => (spec ? rejectedIn(store.state.project, spec) : NONE), [spec, names]);
+  return useMemo(() => (spec ? rejectedIn(withFootage(store.state.project, store.state.media), spec) : NONE), [spec, names]);
 }
 
 /** is this file one of them */

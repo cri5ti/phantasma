@@ -8,7 +8,7 @@ import { projectAudio, projectLyrics, projectGeneration, projectStorage, project
 import { aiModels, aiGeneration, aiAgents } from './ai';
 import { playbackPreview, playbackRender, playbackAudio } from './playback';
 import { machineTools, machinePython, machinePerformance } from './machine';
-import { stagesEdit, stagesDaw, stages3d, stagesTracking, stagesAnalyzers, server } from './stages';
+import { stagesEdit, stagesPlan, stagesDaw, stages3d, stagesTracking, stagesAnalyzers, server } from './stages';
 
 export * from './types';
 export { LLM_SCREENS } from './ai';
@@ -20,7 +20,7 @@ export const SETTINGS = {
   ...aiModels, ...aiGeneration, ...aiAgents,
   ...playbackPreview, ...playbackRender, ...playbackAudio,
   ...machineTools, ...machinePython, ...machinePerformance,
-  ...stagesEdit, ...stagesDaw, ...stages3d, ...stagesTracking, ...stagesAnalyzers, ...server,
+  ...stagesEdit, ...stagesPlan, ...stagesDaw, ...stages3d, ...stagesTracking, ...stagesAnalyzers, ...server,
 };
 
 export type SettingKey = keyof typeof SETTINGS;

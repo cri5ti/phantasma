@@ -2,14 +2,15 @@
 // rename, duplicate, delete — in the row's right-click menu; drop cards on a row to move / Alt-copy them there) and the tag filter for the open board.
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { awaitsVerdict, verdictState, type VerdictFilter } from '../../core/gen';
+import { awaitsVerdict, inRejected, verdictState, type VerdictFilter } from '../../core/gen';
 import type { BoardItem } from '../../core/types';
-import { boardCards, boardsOf, cardTags, MAIN, planTree, withMembers, type TreeNode } from '../../core/plan';
+import { boardCards, boardsOf, cardTags, isBox, MAIN, planTree, withMembers, type TreeNode } from '../../core/plan';
 import { useStore } from '../store';
 import { createBoard, deleteBoard, deleteEmptyBoards, duplicateBoard, editBoard, moveBoard, placeNode, removeFrame, renameBoard, renameFrame, sendCards, mediaDirItem, setReach, GLOBAL_HINT, LOCAL_HINT } from './actions';
 import { goToCard } from './gen/goto';
 import { setVerdict } from './gen/verdict';
 import { useIssues, warned } from './check';
+import { markSeen, useNews } from './news';
 import { ContextMenu, type MenuItem } from './Menu';
 import { pl, usePlan } from './state';
 import { openInScript } from '../script/goto';
@@ -75,8 +76,16 @@ export const PlanSide: React.FC = () => {
   const tree = useMemo(() => planTree(project), [project.plan]);
   const media = useStore((s) => s.media);
   const toSend = useMemo(() => waitingByRow(project, tree, (c) => !!c.proposal), [tree, project.plan]);
-  const toJudge = useMemo(() => waitingByRow(project, tree, (c) => awaitsVerdict(c, media)), [tree, project.plan, media]);
+  const toJudge = useMemo(() => {
+    // (what is in a frame that was rejected as a whole waits for nothing)
+    const out = new Map<string, Set<string>>();
+    const turnedDown = (board: string) => { let s = out.get(board); if (!s) out.set(board, (s = inRejected(boardCards(project, board)))); return s; };
+    return waitingByRow(project, tree, (c, board) => awaitsVerdict(c, media) && !turnedDown(board).has(c.id));
+  }, [tree, project.plan, media]);
   const making = useMemo(() => waitingByRow(project, tree, (c) => !!c.gen && !c.gen.error), [tree, project.plan]);
+  const news = useNews();
+  // (a result nobody judged is counted as that)
+  const unseen = useMemo(() => waitingByRow(project, tree, (c, board) => !!news[board]?.[c.id] && !awaitsVerdict(c, media)), [tree, project.plan, news, media]);
   const issues = useIssues();
   const bad = useMemo(() => {
     const by = new Map([...issues].map(([id, l]) => [id, new Set(warned(l).map((i) => i.card.id))]));
@@ -104,7 +113,7 @@ export const PlanSide: React.FC = () => {
   /** the open board's cards by what the person made of them */
   const verdicts = useMemo(() => {
     const n = { approved: 0, rejected: 0, open: 0 };
-    for (const b of cur.board) { const v = verdictState(b); if (v) n[v]++; }
+    for (const b of cur.board) { const v = isBox(b) ? undefined : verdictState(b); if (v) n[v]++; } // (the filter is for cards)
     return n;
   }, [cur.board]);
 
@@ -155,7 +164,9 @@ export const PlanSide: React.FC = () => {
       { label: `Reject ${open.length} result${open.length === 1 ? '' : 's'}`, icon: <L.ThumbsDown />, title: 'fade them all', run: () => setVerdict(open.map((w) => ({ board: w.board, id: w.card })), 'rejected') },
       { sep: true },
     ] : [];
-    if (n.frame) return [...judge, rn, { label: 'Hide from outline', icon: <L.EyeOff />, run: () => editBoard(n.board, (d) => { const f = d.board.find((c) => c.id === n.frame); if (f) delete f.outline; }, { label: 'Hide frame from outline' }) }, { sep: true }, { label: 'Delete frame', icon: <L.Trash2 />, danger: true, title: 'what is in it stays', run: () => removeFrame(n.board, n.frame!) }];
+    const fresh = unseen.get(n.key) ?? [];
+    if (fresh.length) judge.push({ label: `Mark ${fresh.length} new as seen`, icon: <L.CheckCheck />, title: 'what the AI added or changed, here and in the pages below', run: () => markSeen(fresh) }, { sep: true });
+    if (n.frame) return [...judge, rn, { label: 'Hide from the side list', icon: <L.EyeOff />, run: () => editBoard(n.board, (d) => { const f = d.board.find((c) => c.id === n.frame); if (f) delete f.outline; }, { label: 'Hide frame from outline' }) }, { sep: true }, { label: 'Delete frame', icon: <L.Trash2 />, danger: true, title: 'what is in it stays', run: () => removeFrame(n.board, n.frame!) }];
     return [
       ...judge,
       rn,
@@ -239,6 +250,7 @@ export const PlanSide: React.FC = () => {
           {badge(n, bad, 'bad', <L.TriangleAlert />, 'card', 'with bad references')}
           {badge(n, making, 'making', <L.Loader />, 'card', 'under generation')}
           {badge(n, toSend, 'send', <L.Bot />, 'request', 'an agent proposed, waiting for you to send or discard')}
+          {badge(n, unseen, 'new', null, 'card', 'the AI added or changed since you looked')}
           {badge(n, toJudge, 'judge', <L.ThumbsUp />, 'result', 'made by a generation, waiting for your verdict: approve or reject')}
           <i>{n.count}</i>
         </div>

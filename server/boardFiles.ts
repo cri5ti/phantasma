@@ -249,7 +249,9 @@ export function boardFiles(project: string) {
       // filing: a picture a board shows goes to that board's folder; shown by cards on several boards, to boards/_shared/
       const outside = assetPathsIn(rest);
       const shown = new Map<string, Set<string>>();
-      for (const [id, b] of objs) for (const p of assetPathsIn(b)) (shown.get(p) ?? shown.set(p, new Set()).get(p)!).add(id);
+      // (naming the picture it was cut from is not showing it)
+      const shows = (b: Json) => ({ ...b, board: b.board.map((c: any) => (c?.derived ? { ...c, derived: undefined } : c)) });
+      for (const [id, b] of objs) for (const p of assetPathsIn(shows(b))) (shown.get(p) ?? shown.set(p, new Set()).get(p)!).add(id);
       const ownerOf = new Map([...dirs].map(([id, d]) => [d, id]));
       const file: { from: string; to: string }[] = [];
       for (const [p, ids] of shown) {

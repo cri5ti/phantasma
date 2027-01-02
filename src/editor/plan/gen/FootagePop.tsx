@@ -1,5 +1,6 @@
 // "To footage": a small popup that asks where in the media folders the file goes and what it is called. It starts at the
 // board's own folder (Plan: `mediaDir`) and the file's name, so Enter is enough; it can also set the board's folder.
+// The same popup moves what is footage already to another folder (`from`), starting where it is now.
 // Mounted once, with the dialogs of Generate (Dialogs.tsx).
 import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -10,7 +11,7 @@ import { store } from '../../store';
 import { setMediaDir } from '../actions';
 import type { FootagePlace } from './verdict';
 
-interface Ask { x: number; y: number; board: string; files: string[]; go: (to: FootagePlace) => void }
+interface Ask { x: number; y: number; board: string; files: string[]; /** they are footage: move them, out of this folder */ from?: string; go: (to: FootagePlace) => void }
 let ask: Ask | null = null;
 const subs = new Set<() => void>();
 const show = (v: Ask | null) => { ask = v; subs.forEach((f) => f()); };
@@ -56,10 +57,11 @@ const Pop: React.FC<{ a: Ask }> = ({ a }) => {
     window.addEventListener('keydown', key, true);
     return () => { window.removeEventListener('mousedown', down, true); window.removeEventListener('keydown', key, true); };
   }, []);
-  const start = f ? inMedia(own ?? '', f) || f.accepted || '' : '';
+  const usual = f ? inMedia(own ?? '', f) || f.accepted || '' : '';
+  const start = f ? a.from || usual : '';
   const cur = dir ?? start;
   const byName = f && board && f.accepted ? inMedia(board.replace(/[\\/:*?"<>|]+/g, ' ').trim(), f) : '';
-  const options = f ? [...new Set([start, f.accepted ?? '', byName, ...f.dirs].filter(Boolean))] : [];
+  const options = f ? [...new Set([start, usual, f.accepted ?? '', byName, ...f.dirs].filter(Boolean))] : [];
   const isNew = (d: string) => !!f && !f.dirs.includes(d);
   const final = mediaName(name);
   const go = () => {
@@ -72,7 +74,7 @@ const Pop: React.FC<{ a: Ask }> = ({ a }) => {
   };
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return createPortal(
-    <div className="ftp" ref={ref} style={pos} role="dialog" aria-label="Add to the footage" onMouseDown={stop} onDoubleClick={stop} onContextMenu={stop} onPaste={stop} onWheel={stop}
+    <div className="ftp" ref={ref} style={pos} role="dialog" aria-label={a.from !== undefined ? 'Move to a media folder' : 'Add to the footage'} onMouseDown={stop} onDoubleClick={stop} onContextMenu={stop} onPaste={stop} onWheel={stop}
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'BUTTON') { e.preventDefault(); go(); } }}>
       <label>
         <span>folder</span>
@@ -90,7 +92,7 @@ const Pop: React.FC<{ a: Ask }> = ({ a }) => {
       {err ? <div className="gb-err">{err}</div> : null}
       <div className="ftp-foot">
         <button onClick={() => show(null)}>Cancel</button>
-        <button className="accent" disabled={!f || !cur.trim()} onClick={go}><L.FilePlus2 /> {many ? `Add ${a.files.length}` : 'Add'}</button>
+        <button className="accent" disabled={!f || !cur.trim()} onClick={go}>{a.from !== undefined ? <L.FolderInput /> : <L.FilePlus2 />} {a.from !== undefined ? 'Move' : 'Add'}{many ? ` ${a.files.length}` : ''}</button>
       </div>
     </div>,
     document.body,

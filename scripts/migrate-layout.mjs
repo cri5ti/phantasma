@@ -7,6 +7,7 @@
 //   _phantasma/daw/baked/            → <first media folder>/audio/baked/
 //   _phantasma/clipaudio/            → <first media folder>/clips/
 //   _phantasma/backups/              → _backup/project/, _backup/boards/, _backup/scripts/ (+ mv.project.before-*.json → _backup/project/)
+//   audio/                           → <first media folder>/audio/   (version 3: sounds are media like the rest, in any sub-folder)
 //   boards/.trash/, script/.trash/   → _backup/boards/deleted/, _backup/scripts/deleted/
 //   _phantasma/analysis/ files keyed by a footage/ path are renamed to their media/ key
 // Safe to run again: what has moved already is left alone, and paths an old editor tab saved back are fixed again.
@@ -15,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BACKUP_DIR, FLOW_DIR, LEGACY_PROJECT_FILE, MEDIA_FILE, PROJECT_FILE, PROJECT_VERSION, WORK, projectFileIn } from './lib.mjs';
+import { AUDIO_EXT, BACKUP_DIR, FLOW_DIR, LEGACY_PROJECT_FILE, MEDIA_FILE, PROJECT_FILE, PROJECT_VERSION, WORK, projectFileIn } from './lib.mjs';
 
 const argv = process.argv.slice(2);
 const dry = argv.includes('--dry-run');
@@ -29,6 +30,8 @@ if (!projects.length) throw new Error(`no project folder (with ${PROJECT_FILE} o
 const OLD_MEDIA = 'footage', NEW_MEDIA = 'media';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const OLD_AUDIO = 'audio', STEMS_FILE = 'stems.json';
+const SOUND = AUDIO_EXT.map((e) => e.slice(1)).join('|');
 const isDir = (a) => { try { return fs.statSync(a).isDirectory(); } catch { return false; } };
 
 for (const dir of projects) {
@@ -90,7 +93,7 @@ for (const dir of projects) {
   const fixFolders = (list) => list.map((f) => (media && (f === OLD_MEDIA || f.startsWith(`${OLD_MEDIA}/`)) ? NEW_MEDIA + f.slice(OLD_MEDIA.length) : f));
 
   // ---- the media folders the project file names ----
-  const folders = Array.isArray(project.mediaFolders) ? fixFolders(project.mediaFolders.map(String)) : null;
+  let folders = Array.isArray(project.mediaFolders) ? fixFolders(project.mediaFolders.map(String)) : null;
 
   // ---- the media list ----
   const oldList = `${WORK}/media.json`;
@@ -119,7 +122,8 @@ for (const dir of projects) {
   const known = folders ?? [...new Set(list.filter((m) => !m.remote && m.src && !/^https?:/.test(m.src)).map((m) => (m.src.includes('/') ? m.src.split('/')[0] : m.src)))].map((f) => (media && f === OLD_MEDIA ? NEW_MEDIA : f));
   const candidates = known.length ? known : [NEW_MEDIA];
   const asNow = (f) => (dry && renamed && (f === NEW_MEDIA || f.startsWith(`${NEW_MEDIA}/`)) ? OLD_MEDIA + f.slice(NEW_MEDIA.length) : f);
-  const mediaDir = candidates.find((f) => !has(asNow(f)) || isDir(abs(asNow(f)))) ?? NEW_MEDIA;
+  const inOldAudio = (f) => f === OLD_AUDIO || f.startsWith(`${OLD_AUDIO}/`);
+  const mediaDir = candidates.find((f) => !inOldAudio(f) && (!has(asNow(f)) || isDir(abs(asNow(f))))) ?? NEW_MEDIA;
 
   // ---- optical flow ----
   if (isDir(abs(`${WORK}/flow`))) { moveAll(`${WORK}/flow`, FLOW_DIR); }
@@ -130,6 +134,48 @@ for (const dir of projects) {
   for (const [from, to] of audioMoves) {
     moveAll(from, to, (a, b) => exact.set(a, b));
     prefixes.push([`${from}/`, `${to}/`]);
+  }
+
+  // ---- audio/ → <first media folder>/audio/ ----
+  const audioTo = path.posix.basename(mediaDir) === OLD_AUDIO ? mediaDir : `${mediaDir}/${OLD_AUDIO}`;
+  /** [from, to] of what got another name, then of the folders in it; the rest is matched by its extension ("audio/mpeg" is no path) */
+  const audioRenamed = [], audioDirs = [], moved = [];
+  /** a relative link (a locked git-annex file) points from its new place to what it pointed to; one that moved together with its target is left */
+  const relink = (from, to) => {
+    const st = fs.lstatSync(abs(to));
+    if (st.isDirectory()) { for (const n of fs.readdirSync(abs(to))) relink(`${from}/${n}`, `${to}/${n}`); return; }
+    if (!st.isSymbolicLink()) return;
+    const target = fs.readlinkSync(abs(to));
+    if (path.isAbsolute(target) || fs.existsSync(abs(to))) return;
+    fs.unlinkSync(abs(to));
+    fs.symlinkSync(path.relative(path.dirname(abs(to)), path.resolve(path.dirname(abs(from)), target)), abs(to));
+  };
+  const there = (r) => { try { fs.lstatSync(abs(r)); return true; } catch { return false; } }; // (also a link to nothing)
+  const isStems = (r) => has(`${r}/${STEMS_FILE}`);
+  const noteDirs = (from, to) => { audioDirs.push([from, to]); for (const e of fs.readdirSync(abs(from), { withFileTypes: true })) if (e.isDirectory()) noteDirs(`${from}/${e.name}`, `${to}/${e.name}`); };
+  const moveAudio = (from, to) => {
+    for (const e of fs.readdirSync(abs(from), { withFileTypes: true })) {
+      const a = `${from}/${e.name}`;
+      if (e.name === '.DS_Store') { if (!dry) fs.rmSync(abs(a), { force: true }); continue; }
+      let b = `${to}/${e.name}`;
+      if (there(b)) {
+        // two folders of one name become one, but a stem audio is one thing: it gets a name of its own, like a file
+        if (e.isDirectory() && isDir(abs(b)) && !isStems(a) && !isStems(b)) { audioDirs.push([a, b]); moveAudio(a, b); continue; }
+        const ext = e.isDirectory() ? '' : path.extname(e.name), stem = e.name.slice(0, e.name.length - ext.length);
+        for (let i = 2; there(b); i++) b = `${to}/${stem}-${i}${ext}`;
+        if (!e.isDirectory()) audioRenamed.push([a, b]);
+      }
+      if (e.isDirectory()) noteDirs(a, b);
+      move(a, b);
+      moved.push([a, b]);
+    }
+    if (!dry && !fs.readdirSync(abs(from)).length) fs.rmdirSync(abs(from));
+  };
+  if (mediaDir !== OLD_AUDIO && isDir(abs(OLD_AUDIO))) {
+    moveAudio(OLD_AUDIO, audioTo);
+    if (!dry) for (const [a, b] of moved) relink(a, b); // (once all are in place: a link may point to another of them)
+    // it was one of the media folders itself, or the project's have no folder that holds it: the media folder it is in now is one
+    if (folders) folders = [...new Set([...folders.filter((f) => !inOldAudio(f)), ...(folders.some((f) => audioTo === f || audioTo.startsWith(`${f}/`)) ? [] : [mediaDir])])];
   }
 
   // ---- backups and deleted files ----
@@ -185,6 +231,13 @@ for (const dir of projects) {
   ];
   const fileUrl = pathToFileURL(dir).href;
   if (media) rules.push([new RegExp(esc(`${fileUrl}/${OLD_MEDIA}/`), 'g'), `${fileUrl}/${NEW_MEDIA}/`]);
+  const q = '(^|["(|])';
+  rules.push(
+    ...audioRenamed.map(([a, b]) => [new RegExp(`${q}${esc(a)}(?=["'),|]|$)`, 'g'), (_, p) => p + b]),
+    ...audioDirs.sort((a, b) => b[0].length - a[0].length).map(([a, b]) => [new RegExp(`${q}${esc(a)}(?=["'),|/]|$)`, 'g'), (_, p) => p + b]),
+    [new RegExp(`${q}${OLD_AUDIO}/(?=[^"\\n]*\\.(?:${SOUND})(?:["'),|]|$))`, 'gi'), (_, p) => `${p}${audioTo}/`],
+    [new RegExp(esc(`${fileUrl}/${OLD_AUDIO}/`), 'g'), () => `${fileUrl}/${audioTo}/`],
+  );
   const fix = (text) => rules.reduce((s, [re, to]) => s.replace(re, to), text);
   let files = 0;
   const rewrite = (rel) => {
@@ -210,6 +263,13 @@ for (const dir of projects) {
   // (a dry run reads the files where they are now)
   for (const r of [MEDIA_FILE, 'boards', 'script', 'morph', 'history', 'lyrics', 'timelines', B, FLOW_DIR, `${WORK}/board-moves.json`, `${WORK}/analysis`,
     ...(dry ? [oldList, `${WORK}/flow`, `${WORK}/backups`] : [])]) walkT(r);
+  // a stem audio names the files outside its folder by their project path
+  const walkS = (rel) => {
+    if (!isDir(abs(rel))) return;
+    if (has(`${rel}/${STEMS_FILE}`)) { rewrite(`${rel}/${STEMS_FILE}`); return; }
+    for (const e of fs.readdirSync(abs(rel), { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith('.')) walkS(`${rel}/${e.name}`);
+  };
+  for (const f of new Set([mediaDir, ...(folders ?? candidates)])) walkS(asNow(f));
   if (files) say(`rewrite paths in ${files} file(s)`);
 
   console.log(`\n${path.basename(dir)}${dry ? ' (dry run)' : ''}: ${notes.length ? '' : 'nothing to do'}`);

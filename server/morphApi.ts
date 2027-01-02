@@ -8,7 +8,8 @@ import path from 'node:path';
 import { STEMS_FILE } from '../src/core/stems';
 import { spawn } from 'node:child_process';
 import { jobs } from './jobs';
-import { mediaFolders } from './mediaFolders';
+import crypto from 'node:crypto';
+import { footageDir, mediaFolders } from './mediaFolders';
 import { FLOW_DIR, MEDIA_FILE } from './layout';
 import { childEnv, modelCache, setting, venvPython } from './settings';
 import type { Venv } from '../src/core/settings';
@@ -338,7 +339,8 @@ export function morphApi(root: string, project: string) {
         send(res, 200, { ok: true, moved, clash, remap });
         return true;
       }
-      // rename one file: new file name; the id (slug of the name) follows, so the client rewrites the clips' references
+      // rename one file: new file name; the id (slug of the name) follows, so the client rewrites the clips' references.
+      // `dir`: into that folder of the media folders too; `free`: a name that is taken gets a few random characters
       const list = readList();
       const m = list.find((x) => x.id === String(b.id));
       const base = String(b.name ?? '').trim();
@@ -347,13 +349,21 @@ export function morphApi(root: string, project: string) {
       const stemsAt = stemsDirOf(m); // a stem audio: its folder is renamed
       const from: string = stemsAt ?? m.src;
       const ext = stemsAt ? '' : path.extname(m.src);
-      const file = base.toLowerCase().endsWith(ext.toLowerCase()) ? base : base + ext;
-      const to = path.posix.join(path.posix.dirname(from), file);
-      if (to === from) { send(res, 200, { id: m.id }); return true; }
+      let file = base.toLowerCase().endsWith(ext.toLowerCase()) ? base : base + ext;
+      let dir = path.posix.dirname(from);
+      if (b.dir !== undefined) { try { dir = footageDir(project, b.dir); } catch (e: any) { return bad(e?.message ?? String(e)); } }
+      let to = path.posix.join(dir, file);
+      if (to === from) { send(res, 200, { id: m.id, item: m }); return true; }
+      if (b.free) {
+        const stem = file.slice(0, file.length - ext.length);
+        while (fs.existsSync(path.join(project, to))) { file = `${stem}-${crypto.randomBytes(2).toString('hex')}${ext}`; to = path.posix.join(dir, file); }
+      }
       if (fs.existsSync(path.join(project, to))) return bad(`${to} exists`, 409);
       const slug = (x: string) => x.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60).toLowerCase();
-      let id = slug(stemsAt ? `${file}.x` : file) || m.id;
+      // only moved: it keeps its id
+      let id = file === path.posix.basename(from) ? m.id : slug(stemsAt ? `${file}.x` : file) || m.id;
       while (list.some((x) => x !== m && x.id === id)) id += '-x';
+      fs.mkdirSync(path.join(project, dir), { recursive: true });
       fs.renameSync(path.join(project, from), path.join(project, to));
       const mv = (rel: unknown, next: string) => {
         if (typeof rel !== 'string' || !rel) return rel;
@@ -367,12 +377,13 @@ export function morphApi(root: string, project: string) {
         m.id = id;
         if (m.thumb) m.thumb = mv(m.thumb, `_phantasma/thumbs/${id}.jpg`);
         if (m.proxy) m.proxy = mv(m.proxy, `_phantasma/proxies/${id}.mp4`);
-        // the optical-flow index is keyed by the id
-        const fi = path.join(project, FLOW_DIR, 'index.json');
-        try { const idx = JSON.parse(fs.readFileSync(fi, 'utf8')); if (idx[old]) { idx[id] = { ...idx[old], src: to }; delete idx[old]; writeAtomic(fi, JSON.stringify(idx, null, 2)); } } catch { /* none */ }
       }
+      // the optical-flow index is keyed by the id, and names the file
+      const fi = path.join(project, FLOW_DIR, 'index.json');
+      try { const idx = JSON.parse(fs.readFileSync(fi, 'utf8')); if (idx[old]) { const e = { ...idx[old], src: to }; delete idx[old]; idx[id] = e; writeAtomic(fi, JSON.stringify(idx, null, 2)); } } catch { /* none */ }
+      if (b.dir !== undefined) delete m.outside; // it is in a media folder now
       saveList(list);
-      send(res, 200, { id, remap: [[from, to]] });
+      send(res, 200, { id, item: m, remap: [[from, to]] });
       return true;
     }
     if (p === '/api/media/file' && req.method === 'PUT') {

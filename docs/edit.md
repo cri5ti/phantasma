@@ -6,14 +6,15 @@ The Edit stage is the video timeline. Related pages: [Animation](animation.md), 
 [Effects](effects.md), [Green screen](green-screen.md), [Generators](generators.md), [Morphing](morphing.md),
 [Time remapping](time-remap.md), [Compositions](compositions.md), [Camera, 3D and character layers](camera-and-3d.md).
 
-![Edit stage inside a composition: the Media panel, the player, a clip's inspector with smooth cut transitions and a Channels effect, and the timeline](screenshots/editor.webp)
+![Edit stage inside a composition: the Media panel, the player, the colour wheels of the selected clip in the inspector, and the timeline](screenshots/editor.webp)
 
 ## Layout
 
 - **Media panel** (top left): compositions and footage ([Media](media.md)). Items are dragged onto a track, or onto the edge
   between tracks for a new track. **Alt+drop** onto a clip replaces its source. **F2** hides the panel.
 - **Player** (centre): live preview. **Space** plays. Below the player: frame counter, beat lamps, tempo label,
-  **transform** ([Camera, 3D and character layers](camera-and-3d.md#transform-handles)), the **master volume** (speaker:
+  **transform** ([Camera, 3D and character layers](camera-and-3d.md#transform-handles)), **mask**, **compare**
+  ([two frames](#compare-two-frames)), **scopes** ([the waveform](#scopes)), the **master volume** (speaker:
   mute; slider: double-click for full; the pulse button shows or hides the stereo peak meter — a listening setting of this
   browser, never part of a render), loop, **A / B** range, **auto-key**. On a narrow player the beat lamps and then the
   meter hide.
@@ -21,6 +22,70 @@ The Edit stage is the video timeline. Related pages: [Animation](animation.md), 
   button next to it shows only rows with keyframes.
 - **Timeline** (bottom): tracks of clips, with analysis lanes above them.
 - **Properties** toggle (**F4**) hides the inspector.
+
+
+## Compare two frames
+
+**X**, or the compare button under the player, puts a blue marker on the timeline at the playhead and splits the player: the
+marker's frame on the left, the playhead's on the right. Move the playhead and the left one stays.
+
+![Two shots side by side in the player: the marker's frame at 2:23.90 and the playhead's at 2:21.90, with the red playhead and the blue marker on the timeline](screenshots/edit-compare.webp)
+
+- Drag the blue flag in the ruler to compare with another frame, or right-click the timeline → **Compare with this frame**.
+- **Shift+X** (or a double-click on the flag) swaps the playhead and the marker, to work on the other shot.
+- Both sides are live: a change to either clip shows at once. Zooming and panning move both.
+- The marker belongs to the composition it was set in. It is not saved, and never part of a render. **X** closes the comparison.
+
+### Match areas
+
+When the same thing has another colour in the next shot (a jacket, a wall, skin), mark it in both pictures and the clip at the playhead
+is corrected to look like the one at the marker. Press the circles button between the two pictures, then:
+
+![Two pairs of circles, on the jacket and on skin in both shots, and the strip below with the two pairs, Amount, Brightness and Save](screenshots/edit-match-areas.webp)
+
+- **Press** on the thing in one picture, then on the same thing in the other. That is a pair, and the clip on the right changes at once.
+  The colour is the average inside the circle: drag out from the centre for a bigger one.
+- **Add more pairs** for a better match. One area says little about the rest of the picture; two or three different ones, such as
+  the jacket, skin and a wall, hold it together.
+- **Drag** a circle to move it, or its edge to change its size. The correction follows as you drag, in one undo step.
+- The strip at the bottom shows each pair: the reference, and the clip as it is now. Click one to go to the two frames it was picked
+  in. × removes it.
+- **Amount** is how much of the correction applies. It can have keyframes, like any setting.
+- **Brightness** off matches the colours only, for shots that are meant to be lighter or darker.
+- ↻ reads the colours again, when either clip was graded since. The bin removes all areas and the correction.
+- **Save** when you are happy with it: the correction stays, the areas are cleared and the strip closes. From then on it is an ordinary
+  Color correction, and the next match on this clip makes a new one after it. Undo brings the areas back.
+- **Esc** drops a half picked pair, then closes the areas without clearing them.
+
+It corrects the selected clip when that is at the playhead, otherwise the topmost footage there. The result is a
+[Color correction](effects.md#colour-effects) of its own, after the clip's other effects, so a grade you already made stays. Its card says
+**Matched by … areas** until you save: click that to come back to the circles. They are faint on other frames of the clip, where the thing may have
+moved; drag one there to pick it in that frame.
+
+A correction is for the whole picture, so it can't change a red jacket and leave another thing of the same red alone. For that, use
+[Replace colour](effects.md#replace-colour). Two frames of one clip can't be matched, and in a timeline that holds your cut as one
+composition clip, open the composition first.
+
+## Scopes
+
+**W**, or the scopes button, opens the RGB waveform under the player. Drag its top edge for the height.
+
+![The RGB waveforms of two compared shots, each under its picture](screenshots/edit-scopes.webp)
+
+- **Overlay**: how bright red, green and blue are (0 to 1023, dark at the bottom), from left to right as in the picture. Where the
+  three agree it is white; a colour cast shows as separate coloured traces. It follows the picture while it plays.
+- **Parade**: the same, with the channels beside each other.
+- **Over time**: how the levels change along the part of the timeline in view. Zoom or scroll the timeline and the graph goes with
+  it; once the view has been still for a moment, the missing columns fill in, roughly first. Zoomed in far enough, every frame has
+  its own column. A jump at a cut, a light that drifts or a grade that comes in shows as a step or a slope. After an edit, what is
+  not up to date yet is dimmed. Click or drag in it to move the playhead.
+
+![The levels over time above the timeline: every cut shows as a step, and the shot at the playhead stands out in red](screenshots/edit-scopes-time.webp)
+
+While two frames are compared, Overlay and Parade show both, the marker's on the left.
+
+With a clip selected, the small colour wheel at the top right goes to its [Color correction](effects.md#colour-effects) in the
+Properties panel, and adds one when the clip has none.
 
 ## Tracks and clips
 
@@ -43,7 +108,7 @@ The timeline is a stack of tracks. A track holds any number of clips: footage (v
 - Dropping files from the desktop onto a track, onto a track edge (new track) or onto a track head, or pasting with **⌘V**.
   Files are copied to a media folder, scanned and placed end to end. Alt+drop onto a clip replaces its source. **Sound
   files** (wav, mp3, m4a…) dropped anywhere on the timeline become audio clips: on the audio track you point at, else on a
-  free one (a new one if none is free), at the pointer's time. They are copied to the project's `audio/` folder.
+  free one (a new one if none is free), at the pointer's time. They are copied into the Media folder that is open, else `media/audio/`.
 - **S** splits the selected clip at the playhead. **Ctrl+D** or **Alt+drag** duplicates. **Delete** removes.
 
 ### Moving and trimming
@@ -120,8 +185,9 @@ Without a selection the inspector shows the project:
 
 ![Project inspector](screenshots/edit-project.webp)
 
-- **Output**: size (1920×1080, 3840×2160, 1080×1920, 1080×1080, 1280×720), FPS (24, 25, 30, 50, 60), duration, background
-  colour and **Scaling**.
+- **Output**: size (1920×1080, 3840×2160, 1080×1920, 2160×3840, 1080×1080, 1280×720), FPS (24, 25, 30, 50, 60), duration,
+  background colour and **Scaling**. Compositions have the same size and FPS unless they
+  [set their own](compositions.md#a-size-and-frame-rate-of-its-own).
   <a id="scaling"></a>**Scaling** is how footage and pictures are enlarged when the canvas is bigger than they are (720p on a 4K
   canvas): *Bilinear* is the GPU's plain filter and the softest, *Bicubic* (the default) is cleaner and sharper, *Lanczos* is
   the sharpest and the slowest. Ringing along edges is held back in both. Shrinking is not affected. A composition has its own
@@ -159,6 +225,38 @@ For a selected clip the sections are:
 
 Numeric fields accept typing, dragging (dragging up or down gives 5× finer steps; hold **Shift** for 10× slower, **Alt+Shift** for 100× slower, **Cmd** for 10× faster) and **← →** (**Shift**: ×10).
 Most fields can be keyframed and modulated ([Animation](animation.md)).
+
+## Clip templates
+
+A template is a clip's settings under a name, shared by as many clips as you like: change the template and all of them change.
+
+The small button beside the clip's name, at the top of the inspector, has the menu:
+
+![The template menu of a clip that uses the template "Photo booth grade", with its settings locked behind it](screenshots/edit-templates.webp)
+
+- **Create template…** makes one from the clip, which uses it from then on.
+- **Use template** lists the project's templates and how many clips use each. With several clips selected, all of them take it.
+  What the clip had set itself is replaced (undo brings it back).
+- **Edit template**, **Rename…**, **Detach** (the clip keeps the settings it has, as its own) and **Delete a template…** (so do
+  its clips).
+
+On a clip that uses a template, everything the template sets is read-only: in the inspector, in the dopesheet and graph, and on
+the player. The bar under the name says which template it is. **Edit template** makes the panel live again; what you change on this
+clip then changes on every clip that uses the template, in all compositions, until you press **Done** or select something else.
+
+| The template sets | The clip keeps its own |
+| --- | --- |
+| Opacity, position, scale, rotation, look, blend, clip to below | Start, end, track, name, tag, on / off |
+| Fades | In-point, speed, loop, hold, time remap, optical flow |
+| Fit, focus and flip, trails and feedback | The footage or sound, and a generator's own settings |
+| Effects and masks | Transitions |
+| Sound level, level automation, sound effects | |
+
+- **Keyframes** and modulation are part of the template. Keys count from the start of the clip, so each clip plays the same
+  animation from where it starts. Trimming a clip leaves its keys where they are, as on any clip.
+- Splitting a clip leaves no fade at the cut.
+- Templates made from picture clips (video, images, compositions, generators) are for picture clips, and those made from audio
+  clips for audio clips. The sound settings are in a picture template only when the clip it was made from plays its sound.
 
 ## Masks
 
@@ -317,18 +415,21 @@ Sound is edited on the timeline like pictures: as clips on audio tracks, next to
   [Wave](wave.md) editor; **Bake** there swaps the clip's file for the edited WAV (the clip keeps its place). A clip of a [stem audio](daw.md#stem-audios) opens its stems in the DAW
   instead.
 - **Generating a picture**: right-click a video track → **Generate a picture here…** opens the Generate popup; the picture is added to the footage and placed on that track at the time you clicked.
-- **Adding sounds**: drop files on the timeline, right-click a track → **Add sounds…** (from the computer, the project's
-  `audio/` folder, or the DAW stems), the Import panel's **A sound**, or **Split audio to its own track** on a video clip:
+- **Adding sounds**: drop files on the timeline, right-click a track → **Add sounds…** (from the computer, the sounds
+  of the media folders in any sub-folder, or the DAW stems), the Import panel's **A sound**, or **Split audio to its own track** on a video clip:
   the video's audio is extracted once to a WAV in `media/clips/` (shared by every clip of that file), and the audio
   clip points into it with its in-point and speed, so it can be trimmed longer again. The video clip then shows a split icon;
   moving the video does not move its audio (no linking yet).
 - **Clip inspector**: level, speed, in-point, loop, fades, and the track it is on.
-- **Track = mixer strip**: select an audio track for its **level** (dB), **pan** and **effects**, the same effect rack
-  as the [DAW](daw.md) (EQ, compressor, reverb…). The head's speaker mutes it and **S** solos it; soloing an audio track
+- **Track = mixer strip**: select an audio track for its **level** (dB), **pan** and **track effects**, the same effects
+  as in the [DAW](daw.md) (EQ, compressor, reverb…). The head's speaker mutes it and **S** solos it; soloing an audio track
   silences all other sound, including video clips' own sound.
-- **Clip effects**: an audio clip (or a video clip playing its sound) has its own effect rack in the inspector, with the
+- **Clip effects**: an audio clip (or a video clip playing its sound) has its own **Sound effects** in the inspector, with the
   [same effects](daw.md#mixing), applied before its track's. A reverb's or delay's tail rings on after the clip ends.
   Use it for one line that sounds different: a voice on a bad call, a shout in a stairwell.
+- **Sound effects work like video effects**: sliders, [keyframes](animation.md#keyframes) and [copy and paste](effects.md#copy-and-paste).
+  A clip's keys show on the clip, in its keyframe rows and in the graph, and move with it. A track's keys are on the timeline's clock and
+  show in the inspector only. A few settings [take one value](daw.md#mixing) and have no diamond.
 - The **Audio** row at the top (the song, or the DAW mix) is unchanged: it still drives the audio-reactive animation and the
   analysers. Audio clips play in the preview and are mixed into the render.
 - Audio clips are not in the FCPXML export.
@@ -362,9 +463,11 @@ ones in brackets that `edit_get_timeline` prints.
   clip or of one of its effects: a plain value, or keyframes with easing, or modulation by a beat / band /
   audio source, or `clear`; `at` keys the value at a time, `relative` adds to the current value), `edit_add_effect`,
   `edit_set_effect` (on / off, order in the stack, remove), `edit_pin_screen` (pin a clip onto a screen that other footage shows while its camera moves: it adds the Screen pin effect, sets the corners and starts the track), `edit_set_transition` (the cut into a clip: type, length, parameters).
+- **Templates:** `edit_templates` (list, create from a clip, use, detach, rename, delete). What a [template](#clip-templates) sets
+  is left as it is and the answer says so, unless the call has `template: true`, which changes the template and all its clips.
 - **Sound:** `edit_list_sounds` (audio files of the project), `edit_add_audio` (a file as an audio clip: start, track or a new
   one, in-point, speed, loop, level), `edit_split_audio` (a video clip's sound onto its own audio track). On audio
-  clips `edit_set_clips` takes `soundGain`, `speed`, `in` and `loop`, and `soundEffects` (also for a video clip's sound).
+  clips `edit_set_clips` takes `soundGain`, `speed`, `in` and `loop`, and `soundEffects` (also for a video clip's sound; a setting is a number or keyframes).
 - **Structure:** `edit_tracks` (add, rename, hide, solo, lock, colour, move, delete; `kind: "audio"`, `volume`, `pan` and
   `effects` on audio tracks), `edit_composition` (create, open, duplicate,
   rename, length), `edit_set_project` (background, camera, output), `edit_go_to` (playhead and selection).

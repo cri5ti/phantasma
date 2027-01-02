@@ -5,15 +5,17 @@
 Plan is a canvas of cards with a timeline beneath it. Cards hold ideas, references and prompts. The timeline blocks the
 song out into sections, and each section can be put on a board to plan around it.
 
-![Plan stage: a board of character and location reference sheets, the boards list on the left and the song as sections on the timeline below](screenshots/plan.webp)
+![Plan stage: a board with a scene of a music video, its shots folded to their approved clips, the boards list on the left and the song as sections on the timeline below](screenshots/plan.webp)
 
 Related pages: [Generation](generate.md), [Skills](skills.md). Design notes: [design/plan.md](../design/plan.md).
 
 ## Toolbar
 
 - **+ Card**, **Images**, the frame button, **Generate…** ([Generation](generate.md)), **Footage…** (adds a footage clip as a
-  card), a filter box.
-- **snap**, zoom percentage, **fit**, **Tidy ▾** (arrange cards).
+  card; a video plays there like any clip: move across it to scrub, click it when selected for full screen), a filter box.
+- **n new** (only when there is something): the next card an AI added or changed, see [What is new](#what-is-new). The
+  [outline](#outline) button, and the [fold](#folding) button.
+- The eye (zoom, **Fit all in view**, snap), **Tidy ▾** (arrange cards).
 - Toggles on the right: boards and tags panel, timeline, AI panel, inspector.
 
 ## Cards
@@ -47,6 +49,22 @@ A card holds text and, optionally, pictures. Cards have no type. Meaning comes f
   - Names are shown with a thumbnail of the card they refer to.
 - Pictures are added by pasting or dropping onto the canvas or into a card's text. They are stored in the board's own folder (`boards/<board>/`; a picture that cards on several boards show is in `boards/_shared/`). A card with
   only pictures displays as the picture. With one card selected, pasted or dropped pictures are added to that card.
+- Click a selected card's picture to see it full screen. **←** and **→** go to the previous and next picture or clip in the same
+  frame or group (or directly on the board), and from the last one back to the first.
+- **Shot by shot**: for a picture made of several, such as a storyboard grid, press the grid button at the top right of the full screen
+  view, or **G**. Each shot fills the screen: **←** and **→** go through them, **↑** and **↓** go to the other pictures at the same shot,
+  to compare versions. The grid is found from the gutters. When there is none to find you are asked for the rows × columns (e.g. `2x3`);
+  **Shift+G** asks for them at any time.
+  No files or cards are made. To make cards, use **Split into cards**.
+
+  ![The fourth shot of a 3 × 3 storyboard grid on its own, with the shots' numbers, Approve, Reject and the note below](screenshots/plan-shots.webp)
+
+- **Judge a grid shot by shot**: in that view a bar under the picture has the shots' numbers, **Approve** (**Ctrl/⌘ + A**), **Reject**
+  (**Ctrl/⌘ + J**) and a **note** (**N**; **Enter** keeps it, **Esc** takes back what you typed). The same button again takes the mark off. The
+  card then shows how many shots you approved and rejected (`2 ✓ 1 ✕`), and no longer waits for a verdict of its own.
+- **Cards cut from a picture** (**Split into cards**, a crop, or cut by an agent) remember where they were cut from and take over the verdict: that
+  of their shot, or else that of the whole picture. It follows when you change your mind, until you judge the cut card itself. Cards
+  cut before this was added have no such link.
 - Copy a block in the DAW with **Ctrl+C** or **Cmd+C**, then paste on the Plan board or into a card. Plan saves a
   playable WAV of the trimmed block with its gain and fades. The card shows the waveform and duration. Name it
   `@voice` (or another name) to use its audio from another card or the Generate prompt.
@@ -70,45 +88,95 @@ Editing:
 ### Status
 
 Any card, frame or group can be marked **to do** or **done**: **Ctrl/⌘ + T** moves the selected ones on (to do → done → none), or
-right-click → **Status**. The icon is in the card's corner, or on the frame's label; clicking it moves that one on. What is
+right-click → **Status**. The icon is in the card's corner, or on the frame's label; clicking it moves that one on. A marked frame whose top
+is scrolled out of view keeps its label at the top of the view. What is
 done fades (a done frame with everything in it) until the pointer is on it or it is selected.
 
+- **Approved** and **Rejected** are in the same menu, for cards, frames and groups (**Ctrl/⌘ + A** and **Ctrl/⌘ + J**). Reject a whole frame
+  to fade it with everything in it; the results in it no longer count as waiting for your verdict. An item can have a verdict and
+  a to do / done mark at once. **None** takes both off. See [Results](generate.md#results).
 - Several selected together get the same status: the one least far along moves on, and the rest join it.
 - Selecting a frame marks the frame, not the cards in it. A reference shown as its card marks the original.
 - Chrome keeps **⌘T** (**Ctrl+T** on Windows and Linux) for a new tab in a normal browser window. On a Mac press **Ctrl+T**.
-- AI agents see the status, and can set it.
+- AI agents see these marks. They can set to do and done, not approved or rejected.
 
 ## Auto layout
 
 Boards and frames place what is in them by themselves, so cards never need to be lined up or resized by hand:
 
-- A board is a **row**: its frames and cards side by side, left to right. A frame on it is a **column**, a frame inside
-  that column is a row again, and so on. Each one can be set otherwise: right-click the board's empty space →
-  **Board layout**, or a frame's edge → **Layout**: **Row**, **Column**, **Wrap** (rows that wrap inside the frame's
-  width) or **Free** (no auto layout: everything stays where it is put, as on a canvas). A frame's **Auto** goes across
+- A board is a **row**: its frames and cards side by side, left to right. A frame on it is a **column**. On a board or in a
+  frame that is a column, a frame lays out what it holds in **rows that wrap**. Each one can be set otherwise: right-click the board's empty space →
+  **Board layout**, or a frame's edge → **Layout**: **Row**, **Column**, **Wrap** (rows that wrap at the frame's
+  width, or at 2000 when it has none) or **Free** (no auto layout: everything stays where it is put, as on a canvas). A frame's **Auto** goes across
   what it sits in.
 - The layout buttons on the board's toolbar change the layout of what is selected: the selected frame or group, or the
   frame or group the selected cards are in; with nothing selected, the board itself. **Ctrl/⌘ + 1** row, **2** column,
   **3** wrap, **4** free, **0** a frame's auto.
-- What is laid out fills the other direction: the cards of a column are as wide as the column, the frames of a row as
-  tall as the row. A column is as wide as its widest card until its side is dragged; then its cards follow its width.
+- The cards of a column are as wide as the column. In a row everything keeps its own height. A column is as wide as its widest card until its side is dragged; then its cards follow its width.
   A frame is always as tall as what it holds.
 - **Order is what you arrange.** Drag a card, and a line shows where it will go: between two cards, into another frame,
   onto the board itself. **Shift+arrows** move the selection one place earlier or later. New cards go where they are made
   (double-click, paste, drop), as wide as most cards around them.
 - **Absolute position**: hold **Ctrl/⌘** while letting go of a drag, or right-click → **Absolute position**, and a card
   leaves the auto layout: it sits on top, where you put it, and can be dragged anywhere. The same menu item puts it back.
-- **Tidy** reorders what is laid out (by tag, in timeline order); it moves only what is placed by hand.
+- **Tidy** reorders what is laid out (by tag, in timeline order); it moves only what is placed by hand. **Frames as wide as what
+  they hold** takes away the widths that frames were given, so rows of shots get the room they need.
 - Boards made before auto layout were put in it once, when the project was opened: each frame became a column, a row or
   wrapping rows as its cards were arranged, and everything kept the order it was seen in.
+
+## Folding
+
+A board shows where things stand, and keeps the rest one click away. Nothing is moved, changed or deleted by it.
+
+![A scene with its script card and finished shots: each shows its approved clip and how many stills and prompts are folded away](screenshots/plan-folded.webp)
+
+- **Finished shots.** A frame folds to its result: the approved clips and a line such as **6 more: 1 clip, 3 stills, 2 prompts**. It
+  happens when the board opens, for frames marked done, and for frames with an approved clip in which nothing waits, is not
+  judged yet, or still has to be made again. A frame does not fold while you are looking at it.
+- **Earlier takes.** A rejected result goes behind **n earlier takes** once a newer or an approved take of the same thing is beside it.
+- **Long texts.** A prompt that was used shows its title and its number of words. A text over 180 words shows its first lines.
+- Click the line, the arrow before a frame's label, or the button on the card to open it, and again to fold it. Any frame can
+  be folded by hand, also one that is not finished.
+- **F** folds or opens the selected frames. With nothing selected, or with the fold button on the toolbar, it opens all of the
+  board, and the next press folds what is finished.
+- What is folded opens by itself when you need it: when you filter, go to a card in it from elsewhere, or drop a card on it.
+- Each of the three can be turned off in **Settings → Stages → Plan**.
+
+## What is new
+
+What an AI adds or changes is marked until you have looked at it: the chat, a skill or an outside agent, and results that arrive.
+
+![A card marked as changed, with the reason, the words taken out in red and those put in in green](screenshots/plan-news.webp)
+
+- The card gets a violet edge, and says **new**, **changed**, **renamed** or **result**, with the reason when one was given
+  (*your note: fixed camera*).
+- **Changed words** show in the text: taken out in red, put in in green. When most of a text is different it shows the new one, with a
+  button for the text before.
+- A card counts as seen once you clicked it and then go elsewhere. Undoing the change takes the mark away too. What you change
+  or judge yourself is never marked.
+- **n new** on the toolbar, or **N**, goes to the next one: on this board first, then on the others. Folded frames, and boards in the side
+  list, show how many they have.
+- **Mark n new as seen** is in the right-click menu of a card or frame, of the board's empty space, and of a board in the side list.
+
+The marks are kept with the project, in `_phantasma/news.json`.
+
+## Outline
+
+**O**, or the outline button, shows the board as a list: its sections, scenes and shots in order, how many clips, stills and prompts
+each holds, what is finished, what waits for you, and small pictures of the results. Click a row to go there on the board. **O** or **Esc** closes it.
+
+![The outline of a board: two scenes and their shots in order, with what each holds, a tick on the finished ones and small pictures](screenshots/plan-outline.webp)
+
+Agents read the same list (`plan_get_outline`) and can send one back to put a whole board in order in one undoable step (`plan_arrange`).
 
 ## Frames, groups and pages
 
 - **Frame**: a dotted rectangle around cards that lays them out (see *Auto layout*). Created with the frame button,
   **Ctrl/⌘+F** on a selection (nothing selected: a new frame under the pointer), or right-click → **Frame selection**: the
   frame takes the place of the first card and lays them out as they were spread out. **F2** sets its label. A frame is
-  selected by clicking its edge; dragging a selected frame moves it with its content, dragging its side sets its width.
-  Frames can contain frames. A **Free** frame keeps its own size, and what reaches outside it is reached by scrolling
+  selected by clicking it (its empty space, edge or label); dragging its label moves it with its content, dragging its side
+  sets its width. A drag in the empty space inside it box-selects cards and never moves the frame. A selected frame without
+  a label gets a grip above it to move it by. Frames can contain frames. A **Free** frame keeps its own size, and what reaches outside it is reached by scrolling
   inside it.
 - **Block**: a frame for one section of the plan timeline (see *Put sections on a board* below). Its label shows the
   section's name in its colour, its time in, time out and length, and how many of the pictures and clips in it are on
@@ -134,7 +202,7 @@ Boards and frames place what is in them by themselves, so cards never need to be
 ## Boards and pages
 
 - The side panel is a tree of boards and pages, in layout order. A frame has a row only if you right-click it →
-  **Show in outline** (off by default; the row's menu has **Hide from outline**); what is in a hidden frame shows under the
+  **Show in the side list** (off by default; the row's menu has **Hide from the side list**); what is in a hidden frame shows under the
   row above. Rows are reordered by dragging (a frame moves in its board's or frame's layout). Drag a board or page onto the
   middle of another board to **nest** it there (it becomes a page, opened by a new card), or onto the top / bottom edge of
   a row to put it next to that row; dropping a page at the top level takes it out of its card. Dropping cards on a row
@@ -150,11 +218,13 @@ Boards and frames place what is in them by themselves, so cards never need to be
 
 ## Menus
 
-![Card context menu](screenshots/plan-menu.webp)
+![The right-click menu of a card with a generated clip](screenshots/plan-menu.webp)
 
-The right-click menu of a selection contains: Edit, Text size, Auto height, Generate…, Run skill ▸, Pin to AI, Group, Frame
-selection, Make it a page, add `#tag`, title, Send to board ▸, AI ▸, Pin for the lyrics AI,
-Duplicate (**Ctrl+D**), Duplicate as reference (**Ctrl+Shift+D**), Zoom to selection and Delete.
+The right-click menu of a selection contains: Edit, Approve and Reject, Status ▸, Generate…, Run skill ▸, Pin to AI, Group, Frame
+selection, Make it a page, add `#tag`, title, Send to board ▸, AI ▸, Pin for the lyrics AI, Absolute position,
+Duplicate (**Ctrl+D**), Duplicate as reference (**Ctrl+Shift+D**), Zoom to selection and Delete. A card with text also has its text
+size and height. One with a picture or clip has what can be done with that file: add it to the footage or move it there, place it on
+the timeline, take a frame out of a clip, and, for a generated one, go back to the card it was made from.
 
 ![Canvas menu](screenshots/plan-canvasmenu.webp)
 
@@ -263,6 +333,12 @@ The tools run in the open editor tab, as the chat's do: an agent works only whil
 every change is its own undo step labelled "Agent · …" in the history, and a short note at the bottom of the window
 says what it did. Settings lists the recent actions and every tool.
 
+**What changed.** Changes to cards are logged: which card, when, what it was and what it became, and whether you, an AI or an arriving
+result did it. `plan_get_changes` reads the log: the newest changes, or those since a time or for the last while (`2h`), for one board, only
+yours, or only your reviews (verdicts, shots of a grid with their notes, to do / done). So "I added my reviews" is enough: the agent need
+not read the board again. The log is `_phantasma/card-log.jsonl`; deleting it only forgets the past. An agent can say why it changes a text, and
+you see the reason and the changed words on the card ([What is new](#what-is-new)).
+
 **Generation.** An agent can read what the gateways and their models can do (`plan_list_generation_models`: which are set up,
 which cost money, list prices, the references each takes, every parameter) and what was generated before
 (`plan_list_generations`, `plan_get_generation`: prompt, parameters, size, cost, result files). It cannot start a paid or video
@@ -273,7 +349,7 @@ expected time). Press **Generate** on the card or in the review to send it, or d
 (**Later**, or ✕) keeps the card: it stays on the board, also after a reload, until you send or discard it. So an agent can
 propose several generations in a row and you send them one at a time, stopping as soon as one goes the wrong way. Sent,
 the card waits for the result in the same place and then shows it. Right-click proposal cards to send, review or discard
-several at once.
+several at once. A chime plays when a request arrives; Settings → General → Interface turns it off.
 The agent's call **waits for the outcome**: it answers once you have sent or discarded the request and the generation has
 ended, with `DONE` (the result files and the card), `FAILED` (the error) or `CANCELLED` (you discarded or deleted the card,
 or stopped the job). While it waits it sends progress notes (what it waits for, how far along it is, and how long it should

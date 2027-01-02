@@ -7,6 +7,6 @@ Install: `chrome://extensions` → **Developer mode** → **Load unpacked** → 
 the reload arrow on its tile there, then reload the ChatGPT tab.
 
 - `background.js` talks to the phantasma server on this computer (`server/chatgptExt.ts`). Only `localhost` addresses.
-- `content.js` runs in chatgpt.com tabs: the popup, pasting, and picking up the picture. What it knows of ChatGPT's page is
+- `content.js` runs in chatgpt.com tabs: the popup, pasting, sending (Auto), and picking up the picture. What it knows of ChatGPT's page is
   all in `PAGE`, at the top: the place to mend when ChatGPT changes.
-- `popup.html` is the toolbar button's: connection, how many wait, phantasma's address.
+- `popup.html` is the toolbar button's: connection, how many wait, Auto, phantasma's address.

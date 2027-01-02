@@ -19,11 +19,21 @@ export const openMenu = (x: number, y: number, items: MenuItem[]) => set({ x, y,
 export const askText = (x: number, y: number, title: string, value: string, ok: (v: string) => void, opts: Partial<Ask> = {}) => set({ x, y, ask: { title, value, ok, ...opts } });
 export const closeMenu = () => set(null);
 
+// The timeline stays mounted under the other stages, so there can be two hosts. Only the one mounted last shows the menu:
+// two of them would each take a press in the other for one outside, and close it before the click.
+let hosts: object[] = [];
+
 export const MenuHost: React.FC = () => {
-  const m = useMenu();
+  const [me] = useState(() => ({}));
+  useEffect(() => {
+    hosts = [...hosts, me]; subs.forEach((f) => f());
+    return () => { hosts = hosts.filter((h) => h !== me); subs.forEach((f) => f()); };
+  }, [me]);
+  const last = useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => hosts.at(-1) === me);
+  const open = useMenu(), m = last ? open : null;
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
-  useDismiss(ref, closeMenu);
+  useDismiss(ref, () => { if (last) closeMenu(); });
   useEffect(() => {
     if (!m || !ref.current) return setPos(null);
     const r = ref.current.getBoundingClientRect();

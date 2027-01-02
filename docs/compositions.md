@@ -6,7 +6,7 @@ A composition is a timeline besides the main one. Placed on a track (any number 
 nowhere, it is a timeline of its own, such as an alternate cut or a teaser, that can be [rendered](render.md) on its own.
 All of them are listed in the [Media](media.md) panel.
 
-![Media panel with Comp 1 and its inspector](screenshots/edit-composition.webp)
+![The Media panel with a finished cut and five shorts as compositions, and the inspector of the open one](screenshots/edit-composition.webp)
 
 ## Creating and editing
 
@@ -44,6 +44,27 @@ All of them are listed in the [Media](media.md) panel.
   images and videos pasted or dropped there; they follow the script clip they were put on.
 - Compositions have no picture of their own for shader transitions, so cuts that touch one cross fade. They accept colour
   effects only ([Effects](effects.md#limits)).
+
+## A size and frame rate of its own
+
+A composition has the project's size and FPS until you choose others: open it, select nothing, and set **Size** or **FPS** under
+**Output** in the inspector. **Project's** goes back. This is how a vertical short lives beside a 16:9 film in one project: the
+player, the frame grid and the [render](render.md) of that timeline all follow its own output.
+
+Placed in a timeline of another shape, a composition is fitted by three settings of its clip:
+
+- **Fit**: *cover* (the default) fills the frame and cuts what sticks out, *contain* shows all of it, *fill* stretches it.
+- **Focus X** and **Focus Y**: which part shows where it is cut (0 = left or top, 1 = right or bottom). Keyframe **Focus X** to keep the
+  subject in a narrow frame.
+
+For a short: make a composition of 1080×1920, place the finished cut in it, split it at the cuts and set **Focus X** for each
+part. Changes to the finished cut show in the short too. Set **Audition at** to the second of the song the short starts at, so that it
+plays and renders with that part of the song.
+
+![A 1080 × 1920 short made from parts of the 16:9 cut: the selected part fills the frame, and its Focus X is keyframed](screenshots/edit-short.webp)
+
+A clip that is placed is drawn at the frame rate of the timeline that plays it. **Un-nest** needs both to have the same size. What
+is nested inside such a composition gets its size and rate; one placed in it that has none of its own has the project's.
 
 ## FCPXML import
 

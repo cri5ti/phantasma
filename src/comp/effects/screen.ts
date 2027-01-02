@@ -7,7 +7,8 @@ import { effectsOf } from '../../core/effects';
 import { evalParams, type EvalCtx, type ParamDef } from '../../core/params';
 import { sourceTime } from '../../core/remap';
 import { homography4, parseCorners, screenQuadAt } from '../../core/screenTrack';
-import type { Layer } from '../../core/types';
+import { flowCovers } from '../../core/timeline';
+import type { Layer, MediaItem } from '../../core/types';
 import type { Mat3, XY } from '../../core/xform';
 import { screenFile } from '../../gen/screenData';
 import type { Env } from '../draw';
@@ -34,8 +35,20 @@ export const screenEffects = (l: Pick<Layer, 'effects'>) => effectsOf(l).filter(
 
 type ScreenEnv = Pick<Env, 'layers' | 'media' | 'W' | 'H'>;
 
-/** the screen's four corners on the stage (px; TL TR BR BL as the viewer reads the picture) at this moment; null when there is nothing to pin to yet */
-export function screenCorners(layer: Pick<Layer, 'effects'>, ec: EvalCtx, env: ScreenEnv): XY[] | null {
+/** the source second of the footage frame a clip shows at `t`. A frame stays on screen until the next one comes, and what is pinned to it
+ *  must stay with it: 24 fps footage in a 30 fps composition would otherwise run ahead of its picture (render/frame.ts videoAt picks the frame) */
+export function shownTime(src: Layer, item: MediaItem, t: number): number {
+  const s = sourceTime(src, t, item.duration);
+  if (!(item.fps > 0)) return s;
+  const flow = src.params.flow === true && item.flow && flowCovers(item.flow, src, item) ? item.flow : null;
+  const fps = item.fps * (flow?.factor ?? 1), base = flow?.from ?? 0, end = flow?.to ?? item.duration;
+  const last = end > 0 ? end - 1 / fps : Infinity;
+  return base + Math.floor((Math.max(0, Math.min(s, last) - base) + 1e-4) * fps) / fps;
+}
+
+/** the screen's four corners on the stage (px; TL TR BR BL as the viewer reads the picture) at this moment; null when there is nothing to
+ *  pin to yet. `frame`: the moment of the frame being drawn, when `ec.t` is one within its exposure (motion blur) */
+export function screenCorners(layer: Pick<Layer, 'effects'>, ec: EvalCtx, env: ScreenEnv, frame = ec.t): XY[] | null {
   const e = screenEffect(layer);
   if (!e) return null;
   const v = evalParams(e.params, SCREEN_PARAMS, ec);
@@ -45,8 +58,8 @@ export function screenCorners(layer: Pick<Layer, 'effects'>, ec: EvalCtx, env: S
   const item = src.media ? env.media.get(src.media) : undefined;
   const view = sourceView(src, item, { ...ec, layerStart: src.start, layerEnd: src.end }, env.W, env.H);
   if (!view || !item) return null;
-  const quad = screenQuadAt(file, parseCorners(e.params.corners), sourceTime(src, ec.t, item.duration), Number(v.smooth) || 0);
-  if (!quad) return null;
+  const within = frame === ec.t ? 0 : sourceTime(src, ec.t, item.duration) - sourceTime(src, frame, item.duration);
+  const quad = screenQuadAt(file, parseCorners(e.params.corners, e.params.ref), shownTime(src, item, frame) + within, Number(v.smooth) || 0);
   // a flipped footage clip shows the screen mirrored: the pinned picture stays the right way round
   const ordered = view.flip ? [quad[1], quad[0], quad[3], quad[2]] : quad;
   const stage = ordered.map((p) => pictureToStage(view, p[0], p[1]));
@@ -57,7 +70,7 @@ export function screenCorners(layer: Pick<Layer, 'effects'>, ec: EvalCtx, env: S
 }
 
 /** the stage → the screen, as a homography: null when the clip has no usable Screen pin */
-export function screenPin(layer: Pick<Layer, 'effects'>, ec: EvalCtx, env: ScreenEnv): Mat3 | null {
-  const q = screenCorners(layer, ec, env);
+export function screenPin(layer: Pick<Layer, 'effects'>, ec: EvalCtx, env: ScreenEnv, frame = ec.t): Mat3 | null {
+  const q = screenCorners(layer, ec, env, frame);
   return q ? homography4([[0, 0], [env.W, 0], [env.W, env.H], [0, env.H]], q) : null;
 }

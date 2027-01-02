@@ -5,9 +5,10 @@
 import { audible } from '../../core/daw';
 import { isWaveSrc } from '../../core/wave';
 import { tracked } from '../../core/loading';
-import type { DawBlock, DawSession, DawTrack } from '../../core/types';
+import type { DawBlock, DawEffect, DawSession, DawTrack } from '../../core/types';
 import { peaksOf } from './background';
-import { createFx, dbToGain, fxShape, type FxInst } from './effects';
+import { fxKeySpan } from '../../core/soundFx';
+import { createFx, dbToGain, fxShape, type AutoSpan, type FxInst } from './effects';
 import type { Peaks } from './peaks';
 import { getSetting, onSettings } from '../settingsStore';
 import { applySink } from '../../render/song';
@@ -50,6 +51,9 @@ interface Strip {
   an: AnalyserNode;
   fx: FxInst[];
   fxIds: string[];
+  /** the parameters each of `fx` was last given, and the tempo */
+  fxNow: DawEffect[];
+  fxBpm: number;
   shape: string;
   blocks: DawBlock[] | null;
   voices: Voice[];
@@ -193,7 +197,7 @@ class Engine {
     const ctx = this.ctx;
     s = {
       input: ctx.createGain(), fader: ctx.createGain(), pan: ctx.createStereoPanner(), mute: ctx.createGain(), an: ctx.createAnalyser(),
-      fx: [], fxIds: [], shape: '', blocks: null, voices: [],
+      fx: [], fxIds: [], fxNow: [], fxBpm: 0, shape: '', blocks: null, voices: [],
     };
     s.an.fftSize = 2048;
     s.an.smoothingTimeConstant = 0.7;
@@ -209,7 +213,10 @@ class Engine {
     s.input.disconnect();
     s.fx.forEach((f) => { f.dispose?.(); f.output.disconnect(); });
     const on = t.fx.filter((f) => f.on);
-    s.fx = on.map((f) => createFx(this.ctx, f, this.bpm));
+    const spans = this.spans();
+    s.fx = on.map((f) => createFx(this.ctx, f, this.bpm, spans));
+    s.fxNow = on;
+    s.fxBpm = this.bpm;
     s.fxIds = on.map((f) => f.id);
     if (this.playing) s.fx.forEach((f) => f.start?.(this.t0, this.from));
     let prev: AudioNode = s.input;
@@ -238,13 +245,36 @@ class Engine {
       set(s.pan.pan, t.pan);
       set(s.mute.gain, audible(session, t) ? 1 : 0);
       if (fxShape(t.fx) !== s.shape) this.rewire(s, t);
-      else s.fx.forEach((f, i) => { const d = t.fx.find((x) => x.id === s.fxIds[i]); if (d) f.set(d, bpm); });
+      else this.setFx(s, t);
       if (s.blocks !== t.blocks) {
         s.blocks = t.blocks;
         if (this.playing) this.schedule(t);
       }
     }
     set(this.master!.gain, dbToGain(session.master));
+  }
+
+  /** the clock the effects' keyframes run on: every loop pass scheduled so far, or the playhead's place while stopped */
+  private spans(): AutoSpan[] {
+    if (!this.playing) return [{ when: 0, until: 0, at: this.paused, rate: 1 }];
+    return Array.from({ length: this.passes }, (_, k) => this.span(k));
+  }
+
+  private span(k: number): AutoSpan {
+    const w = this.window(k);
+    return { when: w.cs, until: w.cs + (w.we - w.ws), at: w.ws, rate: 1 };
+  }
+
+  /** give the track's effects their parameters: the ones that changed, or (`all`: the transport moved) every keyframed one */
+  private setFx(s: Strip, t: DawTrack, all = false) {
+    const spans = this.spans(), tempo = s.fxBpm !== this.bpm;
+    s.fxBpm = this.bpm;
+    s.fx.forEach((f, i) => {
+      const d = t.fx.find((x) => x.id === s.fxIds[i]);
+      if (!d || (d === s.fxNow[i] && !tempo && !(all && fxKeySpan(d)))) return;
+      s.fxNow[i] = d;
+      f.update(d, this.bpm, spans);
+    });
   }
 
   /** the live fx instance (compressor meter) */
@@ -279,7 +309,11 @@ class Engine {
     this.lp = l && l.b - l.a > 0.05 && this.from < l.b ? l : null;
     this.passes = 1;
     this.strips.forEach((s) => s.fx.forEach((f) => f.start?.(this.t0, this.from)));
-    for (const t of this.session.tracks) this.schedule(t);
+    for (const t of this.session.tracks) {
+      const s = this.strips.get(t.id);
+      if (s) this.setFx(s, t, true);
+      this.schedule(t);
+    }
     this.pumpLoop();
     this.emit();
   }
@@ -320,8 +354,13 @@ class Engine {
     if (!this.playing || !this.lp || !this.session) return;
     const ahead = this.ctx.currentTime + 0.6;
     while (this.window(this.passes).cs < ahead) {
-      const w = this.window(this.passes++);
-      for (const t of this.session.tracks) { const s = this.strips.get(t.id); if (s) this.scheduleWindow(t, s, w); }
+      const w = this.window(this.passes), span = this.span(this.passes++);
+      for (const t of this.session.tracks) {
+        const s = this.strips.get(t.id);
+        if (!s) continue;
+        s.fx.forEach((f, i) => { const d = s.fxNow[i]; if (d && fxKeySpan(d)) f.update(d, this.bpm, [span], true); });
+        this.scheduleWindow(t, s, w);
+      }
     }
     this.loopTimer = setTimeout(() => this.pumpLoop(), 200);
   }

@@ -4,16 +4,22 @@ import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { GRADE_PRESETS } from '../comp/common';
 import { KEY_PARAMS, type KeyView } from '../comp/chromaKey';
 import { effectDef } from '../comp/effects';
+import { RECOLOR_PARAMS } from '../comp/effects/recolor';
 import { effectRowIds, effectsOf } from '../core/effects';
 import { containerOf } from '../core/timeline';
+import type { ParamDef } from '../core/params';
 import type { Effect, Layer, ParamValue } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { isLibFile, isShaderId, LIB, loadShader, shaderError, shaderFile } from '../gen/userShaders';
 import { applyLook, copyEffects, editEffect, moveEffect, removeEffect, worksOn } from './effectActions';
+import { ColorWheels, GradeRows } from './ColorWheels';
+import { readAreas } from '../core/areaMatch';
+import { openAreas } from './areaMatch';
 import { anchorOf } from './PickMenu';
-import { insp, pickNext, useFiltering, useInsp } from './insp';
+import { EffectShell } from './EffectShell';
+import { insp } from './insp';
 import { ParamField } from './ParamField';
-import { PlainProp, Section } from './Props';
+import { PlainProp, Section, useLocked } from './Props';
 import { store, useStore } from './store';
 import { toast } from './toast';
 import { ScreenControls } from './ScreenControls';
@@ -33,69 +39,49 @@ export const EffectsPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
     store.set({ fxMenu: { anchor: anchorOf(button.current!), opener: button.current!, ids: clips.map((l) => l.id) } });
   };
   const list = effectsOf(layer);
-  const rowIds = effectRowIds(list);
+  const rowIds = effectRowIds(list), order = list.map((e) => e.id);
+  const locked = useLocked('fx.');
   return (
     <Section id="Effects" title={list.length ? `Effects (${list.length})` : 'Effects'}
-      right={<span className="addmask"><button ref={button} className={adding ? 'on' : ''} onClick={toggle} title="add an effect to the clip">+ effect <L.ChevronDown /></button></span>}>
-      <MatchPick layer={layer} ids={clips.map((l) => l.id)} />
+      right={<span className="addmask"><button ref={button} disabled={locked} className={adding ? 'on' : ''} onClick={toggle} title="add an effect to the clip">+ effect <L.ChevronDown /></button></span>}>
+      {locked ? null : <MatchPick layer={layer} ids={clips.map((l) => l.id)} />}
       {list.length ? null : <div className="hint">Colour, green screen, edge blur and shader effects. They apply to the clip's picture from the top down.</div>}
-      {list.map((e, i) => <EffectCard key={e.id} layer={layer} fx={e} rowId={rowIds[i]} first={i === 0} last={i === list.length - 1} />)}
+      {list.map((e, i) => <EffectCard key={e.id} layer={layer} fx={e} rowId={rowIds[i]} order={order} />)}
       {list.length && multi.length ? <div className="btns"><button onClick={() => copyEffects(layer, multi)} title="replace the effects of the other selected clips with these (settings and keyframes)">Copy effects to {multi.length} selected</button></div> : null}
     </Section>
   );
 };
 
-const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; first: boolean; last: boolean }> = ({ layer, fx, rowId, first, last }) => {
+const EffectCard: React.FC<{ layer: Layer; fx: Effect; rowId: string; order: string[] }> = ({ layer, fx, rowId, order }) => {
   const def = effectDef(fx.type);
-  const stored = useInsp((s) => s.open[`fx:${fx.id}`] ?? true);
-  const open = useFiltering() || stored;
   const set = (key: string) => (v: ParamValue | undefined, merge?: string) =>
     editEffect(layer.id, fx.id, (e) => { if (v === undefined) delete e.params[key]; else e.params[key] = v as any; }, merge);
-  const defs = def?.params.filter((d) => !d.hidden && !(def.kind === 'key' && d.key === 'kColor')) ?? [];
+  const defs = def?.params.filter((d) => !d.hidden && !(def.kind === 'key' && d.key === 'kColor') && !(def.kind === 'recolor' && (d.key === 'from' || d.key === 'to' || (d.group === 'Area' && d.key !== 'area' && fx.params.area !== true)))) ?? [];
+  const row = (d: ParamDef) => <ParamField key={d.key} id={`${rowId}.${d.key}`} def={d} raw={fx.params[d.key]} onChange={set(d.key)} mergeKey={`${layer.id}.${fx.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />;
   const grouped = new Set(defs.map((d) => d.group)).size > 1;
-  const picked = useInsp((s) => s.pick?.kind === 'fx' && s.pick.layer === layer.id && s.pick.ids.includes(fx.id));
-  const press = (ev: React.MouseEvent<HTMLElement>) => {
-    if (ev.button !== 0 || (ev.target as HTMLElement).closest('button, input, .mtwist')) return;
-    ev.preventDefault(); // no text selection
-    window.getSelection()?.removeAllRanges();
-    (document.activeElement as HTMLElement | null)?.blur();
-    const list = effectsOf(layer).map((e) => e.id);
-    insp.set({ armed: true, current: null, pick: pickNext(insp.state.pick, layer.id, 'fx', fx.id, list, { toggle: ev.metaKey || ev.ctrlKey, range: ev.shiftKey }) });
-  };
   return (
-    <div className={`mask fx ${open ? 'open' : ''} ${fx.enabled ? '' : 'off'} ${picked ? 'sel' : ''}`}>
-      <div className="mask-h" onMouseDown={press} onContextMenu={(ev) => { if (ev.ctrlKey) ev.preventDefault(); }}
-        title="click: select (⌘ / Ctrl: more, Shift: a range) · ⌘C copies, ⌘V pastes onto the selected clips">
-        <input type="checkbox" checked={fx.enabled} onChange={(ev) => editEffect(layer.id, fx.id, (e) => { e.enabled = ev.target.checked; })} title="on / off" />
-        <span className="mname" onDoubleClick={() => insp.setOpen(`fx:${fx.id}`, !stored)}>
-          <span className="mtwist" onClick={() => insp.setOpen(`fx:${fx.id}`, !stored)} onDoubleClick={(ev) => ev.stopPropagation()} title={open ? 'fold' : 'unfold'}>{open ? <L.ChevronDown /> : <L.ChevronRight />}</span> {def?.name ?? fx.type}
-        </span>
-        <button title="apply earlier (move up)" disabled={first} onClick={() => moveEffect(layer.id, fx.id, -1)}><L.ArrowUp /></button>
-        <button title="apply later (move down)" disabled={last} onClick={() => moveEffect(layer.id, fx.id, 1)}><L.ArrowDown /></button>
-        <button title="reset to the defaults (removes its keyframes)" onClick={() => editEffect(layer.id, fx.id, (e) => { e.params = {}; })}><L.RotateCcw /></button>
-        <button title="remove" onClick={() => removeEffect(layer.id, fx.id)}><L.X /></button>
-      </div>
-      {open ? (
-        <div className="mask-b">
-          {!def ? <div className="hint">Unknown effect “{fx.type}” — it does nothing here.</div> : null}
-          {def && !worksOn(layer, def) ? <div className="hint err">{def.kind === 'cadence' ? 'Choose video footage or enable Precompose on a composition clip.' : "Enable Precompose on the composition clip to use its pixels."}</div> : null}
-          {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
-          {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
-          {def?.kind === 'track' ? <TrackControls layer={layer} fx={fx} /> : null}
-          {def?.kind === 'screen' ? <ScreenControls layer={layer} fx={fx} /> : null}
-          {def?.kind === 'motion' && worksOn(layer, def) ? <div className="hint">Blurs the clip's movement — keyframes, its track and the project camera. A clip that holds still shows no blur.</div> : null}
-          {def?.kind === 'cadence' && worksOn(layer, def) ? <div className="hint">Samples the source pictures before the other effects. Use a shorter shutter if moving edges show double images.</div> : null}
-          {def?.kind === 'sharpen' ? <div className="hint">Enlarges the clip to the size it is shown at and sharpens it there, at its place in the stack: effects above it work on the footage's own pixels, effects below it (film grain, glow) on the sharpened frame-size picture. Raise Radius for footage that is enlarged a lot.</div> : null}
-          {fx.type === 'color' || fx.type === 'tones' ? <LookPick layer={layer} /> : null}
-          {defs.map((d, i) => (
-            <React.Fragment key={d.key}>
-              {grouped && d.group !== defs[i - 1]?.group ? <div className="fxgroup">{d.group}</div> : null}
-              <ParamField id={`${rowId}.${d.key}`} def={d} raw={fx.params[d.key]} onChange={set(d.key)} mergeKey={`${layer.id}.${fx.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
-            </React.Fragment>
-          ))}
-        </div>
-      ) : null}
-    </div>
+    <EffectShell id={fx.id} rowId={rowId} name={def?.name ?? fx.type} on={fx.enabled} owner={layer.id} kind="fx" order={order}
+      setOn={(v) => editEffect(layer.id, fx.id, (e) => { e.enabled = v; })} move={(d) => moveEffect(layer.id, fx.id, d)}
+      reset={() => editEffect(layer.id, fx.id, (e) => { e.params = {}; })} remove={() => removeEffect(layer.id, fx.id)}>
+      {!def ? <div className="hint">Unknown effect “{fx.type}” — it does nothing here.</div> : null}
+      {def && !worksOn(layer, def) ? <div className="hint err">{def.kind === 'cadence' ? 'Choose video footage or enable Precompose on a composition clip.' : "Enable Precompose on the composition clip to use its pixels."}</div> : null}
+      {isShaderId(fx.type) ? <ShaderStatus id={fx.type} /> : null}
+      {def?.kind === 'key' ? <KeyControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
+      {def?.kind === 'recolor' ? <RecolorControls layer={layer} fx={fx} rowId={rowId} set={set} /> : null}
+      {def?.kind === 'track' ? <TrackControls layer={layer} fx={fx} /> : null}
+      {def?.kind === 'screen' ? <ScreenControls layer={layer} fx={fx} /> : null}
+      {def?.kind === 'motion' && worksOn(layer, def) ? <div className="hint">Blurs the clip's movement — keyframes, its track and the project camera. A clip that holds still shows no blur.</div> : null}
+      {def?.kind === 'cadence' && worksOn(layer, def) ? <div className="hint">Samples the source pictures before the other effects. Use a shorter shutter if moving edges show double images.</div> : null}
+      {def?.kind === 'sharpen' ? <div className="hint">Enlarges the clip to the size it is shown at and sharpens it there, at its place in the stack: effects above it work on the footage's own pixels, effects below it (film grain, glow) on the sharpened frame-size picture. Raise Radius for footage that is enlarged a lot.</div> : null}
+      {fx.type === 'color' ? <AreasLine layer={layer} fx={fx} /> : null}
+      {fx.type === 'color' ? <><LookPick layer={layer} fxId={fx.id} /><ColorWheels layer={layer} fx={fx} /></> : null}
+      {fx.type === 'color' ? <GradeRows defs={defs} fx={fx} row={row} /> : defs.map((d, i) => (
+        <React.Fragment key={d.key}>
+          {grouped && d.group !== defs[i - 1]?.group ? <div className="fxgroup">{d.group}</div> : null}
+          {row(d)}
+        </React.Fragment>
+      ))}
+    </EffectShell>
   );
 };
 
@@ -114,7 +100,7 @@ const MatchPick: React.FC<{ layer: Layer; ids: string[] }> = ({ layer, ids }) =>
   return (
     <div className="gradebox">
       <button className={armed === 'shot' ? 'on' : ''} onClick={press(false)} style={{ flex: 1 }}
-        title="grade this clip to look like another: press, then click that clip on the timeline. Its Channels and Color effects are set from a few frames of each (a Tones effect stays as it is)">
+        title="grade this clip to look like another: press, then click that clip on the timeline. Its Color correction is set from a few frames of each: balance and primary wheels (tones and log wheels stay as they are)">
         <L.Pipette /> {armed === 'shot' ? 'Click the clip…' : `Match shot${n}`}
       </button>
       <button className={armed === 'cut' ? 'on' : ''} onClick={press(true)} style={{ flex: 1 }}
@@ -125,9 +111,15 @@ const MatchPick: React.FC<{ layer: Layer; ids: string[] }> = ({ layer, ids }) =>
   );
 };
 
-const LookPick: React.FC<{ layer: Layer }> = ({ layer }) => (
-  <div className="gradebox">
-    <select value="" onChange={(e) => applyLook([layer.id], e.target.value)} title="start from a look: sets this clip's Color and Tones effects">
+/** a correction worked out from areas says so, and goes back to them */
+const AreasLine: React.FC<{ layer: Layer; fx: Effect }> = ({ layer, fx }) => {
+  const n = readAreas(fx.params.areas)?.pairs.length;
+  return n ? <div className="gradebox"><button style={{ flex: 1 }} onClick={() => openAreas(layer)} title="compare the two frames it was matched by, with the areas: move them, add more, or change the amount"><L.CircleDotDashed /> Matched by {n} area{n > 1 ? 's' : ''}</button></div> : null;
+};
+
+const LookPick: React.FC<{ layer: Layer; fxId: string }> = ({ layer, fxId }) => (
+  <div className="gradebox" inert={useLocked('fx.')}>
+    <select value="" onChange={(e) => applyLook([layer.id], e.target.value, fxId)} title="start from a look: sets everything here but the primary wheels">
       <option value="" disabled>Look…</option>
       {Object.keys(GRADE_PRESETS).map((k) => <option key={k} value={k}>{k}</option>)}
     </select>
@@ -166,3 +158,22 @@ const KeyControls: React.FC<{ layer: Layer; fx: Effect; rowId: string; set: (key
   );
 };
 
+/** replace colour: both colours, each picked on the player, and a look at what is selected */
+const RecolorControls: React.FC<{ layer: Layer; fx: Effect; rowId: string; set: (key: string) => (v: ParamValue | undefined, merge?: string) => void }> = ({ layer, fx, rowId, set }) => {
+  const view = useStore((s) => (s.keyView?.id === layer.id && s.keyView.fx === fx.id ? s.keyView : null));
+  useEffect(() => () => { if (store.state.keyView?.fx === fx.id) store.set({ keyView: null }); }, [layer.id, fx.id]);
+  const look = (v: KeyView['view'], param: string) => store.set({ keyView: view?.view === v && view.param === param ? null : { id: layer.id, fx: fx.id, view: v, param } });
+  return (
+    <>
+      {RECOLOR_PARAMS.filter((d) => d.type === 'color').map((d) => (
+        <PlainProp key={d.key} id={`${rowId}.${d.key}`} label={d.label!} search="colour color replace">
+          <div className="keybox">
+            <input type="color" value={String(fx.params[d.key] ?? d.default).slice(0, 7)} title={d.hint} onChange={(e) => set(d.key)(e.target.value, `${layer.id}.${fx.id}.${d.key}`)} />
+            <button className={view?.view === 'pick' && view.param === d.key ? 'on' : ''} onClick={() => look('pick', d.key)} title="click a spot on the player to take its colour (Esc cancels)"><L.Pipette /> Pick</button>
+            {d.key === 'from' ? <button className={view?.view === 'matte' ? 'on' : ''} onClick={() => look('matte', 'from')} title="show on the player what is replaced: white = all of it, black = left alone"><L.Contrast /> Selection</button> : null}
+          </div>
+        </PlainProp>
+      ))}
+    </>
+  );
+};

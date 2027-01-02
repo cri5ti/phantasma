@@ -1,5 +1,6 @@
 // "ChatGPT (Extension)": pictures made in the person's own ChatGPT tab. The request waits in the server's queue
-// (server/chatgptExt.ts); the Chrome extension (chrome/) pastes it into ChatGPT once the person says so, they press Send,
+// (server/chatgptExt.ts); the Chrome extension (chrome/) pastes it into ChatGPT once the person says so, they press Send
+// (or, with Auto on in that tab, it does both),
 // and the picture comes back. ChatGPT's page has no parameters: the shape is asked for in words.
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { checkParams, placeRefs, refFile, type Built, type Gateway, type ModelLi
 
 const MODEL: ModelInfo = {
   id: 'chatgpt', label: 'ChatGPT', what: 'image', owner: 'OpenAI',
-  note: 'Made in your own ChatGPT tab, with the model chosen there: confirm the paste, then press Send. One request at a time. Needs the extension in phantasma’s chrome/ folder.',
+  note: 'Made in your own ChatGPT tab, with the model chosen there: confirm the paste, then press Send, or turn on Auto there. One request at a time. Needs the extension in phantasma’s chrome/ folder.',
   params: [{ key: 'size', label: 'aspect ratio', type: 'size', options: ['auto', '1:1', '16:9', '9:16', '3:2', '2:3', '4:3', '3:4', '21:9'], init: '16:9', main: true, hint: 'asked for in words at the end of the prompt; auto: nothing is said' }],
   slots: [{ role: 'reference', media: 'image', field: 'attachment', list: true, max: 10 }],
 };

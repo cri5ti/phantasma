@@ -17,6 +17,7 @@ import { initStore } from './store';
 import { adoptLocalPrefs, getSetting, loadSettings } from './settingsStore';
 import { startGenWatch } from './plan/gen/watch';
 import { startMcpBridge } from './mcpBridge';
+import { startChangeLog } from './plan/changeLog';
 import { startAutoCheckpoint } from './autoCheckpoint';
 import { applyView, loadView, startViewSync } from './viewState';
 import { installNoSwipeNav } from './noSwipeNav';
@@ -109,6 +110,7 @@ async function boot() {
   project = sceneStoryboards(project); // a storyboard of one comp (before scenes had their own): a comp per scene (core/storyboardScenes.ts)
   const store = initStore(project);
   startGenWatch(); // cards waiting for a generation get their results, whatever stage is open
+  startChangeLog(); // what changed on the Plan's cards, for agents that ask (plan_get_changes)
   startMcpBridge(); // outside agents (MCP) drive the Plan tools in this tab
   startAutoCheckpoint(); // a git commit every few minutes when Settings → Project → Version control asks for it
   store.set({ media, audio, zoom: Math.max(2, (window.innerWidth - 260) / project.duration) });

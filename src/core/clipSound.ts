@@ -58,7 +58,11 @@ export interface SoundSeg {
   /** it carries on from / into the neighbouring stretch of a remapped composition: no de-click there */
   joinIn?: boolean;
   joinOut?: boolean;
-  /** the clip it comes from */
+  /** second t0 on the clock of the clip's own composition, and that clock's seconds per second: where its effects' and its
+   *  track's effects' keyframes are read */
+  local: number;
+  flow: number;
+  /** the clip it comes from (with the composition clips it is inside of: each plays through effects of its own) */
   clip: string;
   /** the clip's own effects, before its track's strip */
   fx?: DawEffect[];
@@ -112,11 +116,11 @@ export function soundSegs(p: Project, media: MediaItem[], compId: string | null,
   const c = compId ? p.comps?.find((x) => x.id === compId) : p;
   if (!c) return [];
   const out: SoundSeg[] = [];
-  collect(p, media, c as Project | Comp, from, to, (t) => t + shift, out, 0, new Set(compId ? [compId] : []));
+  collect(p, media, c as Project | Comp, from, to, (t) => t + shift, out, 0, new Set(compId ? [compId] : []), '');
   return out.sort((a, b) => a.t0 - b.t0);
 }
 
-function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks']; layers: Layer[] }, from: number, to: number, map: (t: number) => number, out: SoundSeg[], depth: number, seen: Set<string>) {
+function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks']; layers: Layer[] }, from: number, to: number, map: (t: number) => number, out: SoundSeg[], depth: number, seen: Set<string>, inside: string) {
   if (depth > 6) return;
   const tracks = new Map(c.tracks.map((t) => [t.id, t]));
   for (const l of soundClips(c)) {
@@ -126,7 +130,7 @@ function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks'];
       const inner = p.comps?.find((x) => x.id === l.comp);
       if (!inner) continue;
       if (isRemapped(l)) {
-        remapped(p, media, l, inner, a, b, map, out, depth, new Set(seen).add(l.comp));
+        remapped(p, media, l, inner, a, b, map, out, depth, new Set(seen).add(l.comp), `${inside}${l.id}/`);
         continue;
       }
       // the comp's clock: clip time t shows comp second off + (t - start), repeating when it loops
@@ -137,7 +141,7 @@ function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks'];
         if (span <= 1e-3) break;
         const c0 = k === 0 ? off : 0;
         const lo = Math.max(a, base), hi = Math.min(b, base + span);
-        if (hi > lo) collect(p, media, inner, c0 + (lo - base), c0 + (hi - base), (t) => map(base + (t - c0)), out, depth + 1, next);
+        if (hi > lo) collect(p, media, inner, c0 + (lo - base), c0 + (hi - base), (t) => map(base + (t - c0)), out, depth + 1, next, `${inside}${l.id}/`);
         base += span;
         if (!compLoops(l)) break;
       }
@@ -151,7 +155,7 @@ function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks'];
     const len = own > 0 ? own : Infinity;
     const loops = l.kind === 'audio' ? l.params.loop === true : l.params.loop !== false;
     const track = l.kind === 'audio' ? tracks.get(l.track ?? '') : undefined;
-    const strip = track ? stripOf(track) : undefined;
+    const strip = track ? { ...stripOf(track), id: `${inside}${track.id}` } : undefined;
     const v = editVer(p, s.src);
     const key = v ? `${s.src}@${v}` : s.src;
     const gain = num(s.gain, 0);
@@ -167,7 +171,7 @@ function collect(p: Project, media: MediaItem[], c: { tracks: Project['tracks'];
         const t0 = map(lo), t1 = map(hi);
         const lv = levelOf(l, lo, hi);
         out.push({
-          src: s.src, key, gain: gain + lv.steady, auto: lv.auto, t0, t1, at: off + (lo - base) * rate, rate, clip: l.id, strip, fx,
+          src: s.src, key, gain: gain + lv.steady, auto: lv.auto, t0, t1, at: off + (lo - base) * rate, rate, local: lo, flow: (hi - lo) / (t1 - t0), clip: `${inside}${l.id}`, strip, fx,
           fadeIn: lo < l.start + fi - 1e-6 ? fi : 0,
           fadeOut: hi > l.end - fo + 1e-6 ? fo : 0,
           inAt: map(l.start), outAt: map(l.end),
@@ -206,7 +210,7 @@ function straights(l: Layer, a: number, b: number): { a: number; b: number; s0: 
 }
 
 /** the sound of a time-remapped composition clip over [a, b]: the composition's own, laid along the curve */
-function remapped(p: Project, media: MediaItem[], l: Layer, inner: Comp, a: number, b: number, map: (t: number) => number, out: SoundSeg[], depth: number, seen: Set<string>) {
+function remapped(p: Project, media: MediaItem[], l: Layer, inner: Comp, a: number, b: number, map: (t: number) => number, out: SoundSeg[], depth: number, seen: Set<string>, inside: string) {
   const len = inner.duration, off = compOffset(l);
   const span = len - off, loops = compLoops(l) && span > 1e-3;
   const first = out.length;
@@ -221,14 +225,14 @@ function remapped(p: Project, media: MediaItem[], l: Layer, inner: Comp, a: numb
       const end = Math.min(w.s1, len + shift);
       if (!(end - s > 1e-6)) break;
       const got: SoundSeg[] = [];
-      collect(p, media, inner, s - shift, end - shift, (t) => t, got, depth + 1, seen);
+      collect(p, media, inner, s - shift, end - shift, (t) => t, got, depth + 1, seen, inside);
       for (const g of got) {
         const t0 = map(at(g.t0 + shift)), t1 = map(at(g.t1 + shift));
         if (t1 - t0 <= 1e-4) continue;
         // inner seconds per second of the clock asked for
         const speed = (g.t1 - g.t0) / (t1 - t0);
         out.push({
-          ...g, t0, t1, rate: g.rate * speed, fadeIn: g.fadeIn / speed, fadeOut: g.fadeOut / speed,
+          ...g, t0, t1, rate: g.rate * speed, flow: g.flow * speed, fadeIn: g.fadeIn / speed, fadeOut: g.fadeOut / speed,
           // the fades are straight in the composition's seconds, so in each stretch they stay straight at its own rate
           inAt: t0 + (g.inAt - g.t0) / speed, outAt: t1 + (g.outAt - g.t1) / speed,
           auto: g.auto && { db: g.auto.db, rate: g.auto.rate * speed },
@@ -246,7 +250,7 @@ function join(out: SoundSeg[], first: number) {
   const last = new Map<string, SoundSeg>();
   for (const s of mine) {
     const q = last.get(s.clip);
-    const carries = q && Math.abs(q.t1 - s.t0) < 1e-4 && Math.abs(q.at + (q.t1 - q.t0) * q.rate - s.at) < 0.05;
+    const carries = q && Math.abs(q.t1 - s.t0) < 1e-4 && Math.abs(q.at + (q.t1 - q.t0) * q.rate - s.at) < 0.05 && Math.abs(q.local + (q.t1 - q.t0) * q.flow - s.local) < 0.05;
     if (q && carries) {
       if (!q.auto && !s.auto && q.gain === s.gain && Math.abs(q.rate - s.rate) < 1e-3) {
         q.t1 = s.t1;
@@ -273,8 +277,23 @@ function levelOf(l: Layer, lo: number, hi: number): { steady: number; auto?: Sou
   return { steady: 0, auto: { db: Array.from({ length: n }, (_, i) => +at(lo + i / rate).toFixed(3)), rate } };
 }
 
+/**
+ * The keyframes' clock over the stretches of one chain of effects: which second of its composition is on when. Between
+ * two stretches it runs on (a tail rings through the keys that follow), and after the last one without end.
+ */
+export function fxSpans(segs: SoundSeg[]): { t0: number; t1: number; local: number; flow: number }[] {
+  const out: { t0: number; t1: number; local: number; flow: number }[] = [];
+  for (const s of [...segs].sort((a, b) => a.t0 - b.t0)) {
+    const q = out[out.length - 1];
+    if (q && Math.abs(q.flow - s.flow) < 1e-3 && Math.abs(q.local + (s.t0 - q.t0) * q.flow - s.local) < 1e-3) continue;
+    if (q) { if (s.t0 - q.t0 < 1e-3) continue; q.t1 = s.t0; }
+    out.push({ t0: s.t0, t1: Infinity, local: s.local, flow: s.flow });
+  }
+  return out;
+}
+
 /** a fingerprint of what the segments play (to notice a change while playing) */
-export const segsKey = (segs: SoundSeg[]) => segs.map((s) => `${s.key}|${s.gain}|${s.t0.toFixed(4)}|${s.t1.toFixed(4)}|${s.at.toFixed(4)}|${s.rate}|${s.fadeIn}|${s.fadeOut}|${s.inAt.toFixed(4)}|${s.outAt.toFixed(4)}|${+!!s.joinIn}${+!!s.joinOut}${s.auto ? `|a${s.auto.db.length}:${s.auto.db.reduce((h, v, i) => h + v * (1 + (i % 7)), 0).toFixed(2)}` : ''}${s.fx ? `|${JSON.stringify(s.fx)}` : ''}${s.strip ? `|${JSON.stringify(s.strip)}` : ''}`).join(';');
+export const segsKey = (segs: SoundSeg[]) => segs.map((s) => `${s.key}|${s.gain}|${s.t0.toFixed(4)}|${s.t1.toFixed(4)}|${s.at.toFixed(4)}|${s.rate}|${s.fadeIn}|${s.fadeOut}|${s.inAt.toFixed(4)}|${s.outAt.toFixed(4)}|${+!!s.joinIn}${+!!s.joinOut}|${s.local.toFixed(4)}|${s.flow.toFixed(4)}${s.auto ? `|a${s.auto.db.length}:${s.auto.db.reduce((h, v, i) => h + v * (1 + (i % 7)), 0).toFixed(2)}` : ''}${s.fx ? `|${JSON.stringify(s.fx)}` : ''}${s.strip ? `|${JSON.stringify(s.strip)}` : ''}`).join(';');
 
 /** for tests: forget the Wave-edit fingerprints */
 export const _resetVer = () => { ver = new WeakMap(); };

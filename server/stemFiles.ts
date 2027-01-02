@@ -16,7 +16,7 @@ import { pipeline } from 'node:stream/promises';
 import { STEMS_FILE, STEMS_MIX, STEMS_VERSION, stemSession, toProject, toRelative } from '../src/core/stems';
 import type { StemDoc } from '../src/core/types';
 import { BACKUP_DIR, DERIVED_DIR, MEDIA_FILE, WORK_DIR } from './layout';
-import { firstMediaDir, mediaFolders } from './mediaFolders';
+import { insideMedia, mediaFolders, soundsDir } from './mediaFolders';
 
 type Json = Record<string, any>;
 const AUDIO = new Set(['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg']);
@@ -103,7 +103,7 @@ export function stemFiles(project: string) {
 
   /** a new folder for one: <parent>/<name>, or <name>-2… when taken */
   function newDir(name: string, parent?: string): string {
-    const base = cleanName(name) || 'Stems', at = parent ?? `${firstMediaDir(project)}/audio`;
+    const base = cleanName(name) || 'Stems', at = parent ?? soundsDir(project);
     let dir = `${at}/${base}`;
     for (let i = 2; fs.existsSync(abs(dir)); i++) dir = `${at}/${base}-${i}`;
     fs.mkdirSync(abs(dir), { recursive: true });
@@ -131,7 +131,7 @@ export function stemFiles(project: string) {
     const tmp = abs(`${rel}.part`);
     try { await pipeline(req, fs.createWriteStream(tmp)); fs.renameSync(tmp, abs(rel)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
   };
-  const inMedia = (dir: string) => !!dir && dir.split('/').every((s) => s && !s.startsWith('.')) && mediaFolders(project).folders.some((r) => dir === r || dir.startsWith(`${r}/`));
+  const inMedia = (dir: string) => insideMedia(project, dir) !== null;
   const clean = (v: unknown) => String(v ?? '').replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
 
   async function handle(req: any, res: any, u: URL, json: () => Promise<any>, send: (res: any, code: number, body: unknown) => void): Promise<boolean> {

@@ -7,6 +7,12 @@ const INLINE = String.raw`(?<!\`)(\`+)(?!\`)[^\n]*?[^\`\n]\1(?!\`)`;
 const CODE = new RegExp(`${FENCE}|${INLINE}`, 'gm');
 const BOLD = /\*\*(?=[^\s*])([^\n]*?[^\s*])\*\*/g;
 
+/** `![alt](path)`: 1 = the description, 2 = the path. A path may have spaces (a media folder called "scene 2") and brackets in pairs when it ends in a
+ *  file extension; anything else ends at the first space or bracket */
+export const PIC_LINK = String.raw`!\[([^\]\n]*)\]\((?!\s)((?:[^()\n"]|\([^()\n"]*\))+\.[A-Za-z0-9]{2,5}|[^)\s]+)\)`;
+/** a fresh expression for every picture in a text */
+export const picLinks = () => new RegExp(PIC_LINK, 'g');
+
 /** the text with every code span blanked out, same length: match on this, slice the original */
 export const maskCode = (text: string) => text.replace(CODE, (m) => '\uE000'.repeat(m.length));
 

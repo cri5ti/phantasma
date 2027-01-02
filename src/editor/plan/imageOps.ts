@@ -151,12 +151,57 @@ function trimBox(s: ReturnType<typeof sample>, [x0, x1]: [number, number], [y0, 
 
 export interface GridFound { rows: number; cols: number; boxes: Box[]; /** found from the gutters, or cut evenly */ how: 'gutters' | 'even' }
 
+/** Grids whose pictures are only a hairline apart: thin black or white lines right across, looked for at full size (made
+ *  smaller, they blur away). A line has to stand out from what is beside it, and the pictures have to be about the same size. */
+function hairGrid(img: HTMLImageElement, trim: boolean): GridFound | null {
+  const s = sample(img, 4096);
+  const cut = (axis: 'x' | 'y', bg: [number, number, number]): [number, number][] => {
+    const cv = cover(s, axis, bg), n = cv.length, out: [number, number][] = [];
+    let at = 0;
+    for (let i = 0; i < n; i++) {
+      if (cv[i] < GUTTER) continue;
+      let j = i; while (j < n && cv[j] >= GUTTER) j++;
+      const edge = i < n * 0.05 || j > n * 0.95;
+      if (edge || (j - i <= Math.max(4, n * 0.01) && cv[i - 4] < 0.7 && cv[j + 3] < 0.7)) {
+        // (the lines beside it are half of its colour)
+        if (i - 1 - at >= n * 0.06) out.push([at, i - 1]);
+        at = Math.min(n, j + 1);
+      }
+      i = j;
+    }
+    if (n - at >= n * 0.06) out.push([at, n]);
+    const sizes = out.map(([a, b]) => b - a);
+    return Math.max(...sizes) <= Math.min(...sizes) * 1.15 ? out : [[0, n]];
+  };
+  let best: GridFound | null = null;
+  for (const bg of [[0, 0, 0], [255, 255, 255]] as [number, number, number][]) {
+    const xs = cut('x', bg), ys = cut('y', bg), n = xs.length * ys.length;
+    if (n < 2 || n <= (best?.boxes.length ?? 0)) continue;
+    const boxes = ys.flatMap((y) => xs.map((x) => (trim ? trimBox(s, x, y, bg) : { x: x[0], y: y[0], w: x[1] - x[0], h: y[1] - y[0] })));
+    best = { rows: ys.length, cols: xs.length, how: 'gutters', boxes: boxes.map((b) => ({ x: Math.round(b.x / s.k), y: Math.round(b.y / s.k), w: Math.round(b.w / s.k), h: Math.round(b.h / s.k) })) };
+  }
+  return best;
+}
+
 /**
  * The cells of a picture made of several (row by row, in full-size pixels). Without rows / cols, the grid is found from
  * the gutters; with them, the gutters are used if that many cells are found, else the picture (its outer margin
  * trimmed) is cut evenly.
  */
 export function findGrid(img: HTMLImageElement, o: { rows?: number; cols?: number; trim?: boolean } = {}): GridFound {
+  let found: GridFound | undefined, why: unknown;
+  try { found = gutterGrid(img, o); } catch (e) { why = e; }
+  // as many pictures as asked for are there
+  if (found?.how === 'gutters' && (o.rows || o.cols)) return found;
+  const thin = hairGrid(img, o.trim !== false);
+  // (the gutters may show in one direction only: the hairlines count when they cut it finer)
+  if (thin && (!o.rows || thin.rows === o.rows) && (!o.cols || thin.cols === o.cols)
+    && (found?.how !== 'gutters' || (thin.rows >= found.rows && thin.cols >= found.cols && thin.boxes.length > found.boxes.length))) return thin;
+  if (found) return found;
+  throw why;
+}
+
+function gutterGrid(img: HTMLImageElement, o: { rows?: number; cols?: number; trim?: boolean }): GridFound {
   const s = sample(img);
   const bg = gutterColour(lineStats(s, 'x'), lineStats(s, 'y'));
   if (!bg && !o.rows && !o.cols) throw new Error('no grid found in this picture — give rows and cols to cut it evenly');
@@ -192,6 +237,18 @@ export function findGrid(img: HTMLImageElement, o: { rows?: number; cols?: numbe
     boxes.push({ x: Math.round(b.x / s.k), y: Math.round(b.y / s.k), w: Math.round(b.w / s.k), h: Math.round(b.h / s.k) });
   }
   return { rows: ys.length, cols: xs.length, boxes, how };
+}
+
+/** `rows × cols` as a person writes it ("2x3", "2 × 3"); undefined: not that, or more than 64 cells */
+export function parseGrid(v: string): { rows: number; cols: number } | undefined {
+  const m = /(\d+)\s*[x×*,\s]\s*(\d+)/i.exec(v), rows = Number(m?.[1]), cols = Number(m?.[2]);
+  return m && rows * cols >= 2 && rows * cols <= 64 ? { rows, cols } : undefined;
+}
+
+/** the cells to look at one by one: as asked, else as found from the gutters (null: no grid found) */
+export function shotsOf(img: HTMLImageElement, want?: { rows: number; cols: number }): GridFound | null {
+  if (want) return findGrid(img, want);
+  try { const g = findGrid(img); return g.boxes.length >= 2 && g.boxes.length <= 64 ? g : null; } catch { return null; }
 }
 
 /** boxes given as fractions of the picture (0–1) → pixels, kept inside it */

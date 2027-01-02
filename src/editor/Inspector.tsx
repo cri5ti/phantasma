@@ -22,10 +22,10 @@ import { openRender, usePrerender } from './RenderScreen';
 import { isAnimated, keyAt, sortedKeys } from '../core/params';
 import { pathKey } from '../core/maskPath';
 import { easeLabel, EasePicker } from './Easing';
-import { useTempo } from './store';
+import { useTempo, outNow, viewNow } from './store';
 import { ParamField } from './ParamField';
 import { insp, useFiltering, useInsp } from './insp';
-import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, keyBeside, neighbour } from './Props';
+import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, keyBeside, neighbour, useLocked } from './Props';
 import { fmtTime, store, useStore, useTime } from './store';
 import { useSetting } from './settingsStore';
 import { TempoPanel } from './TempoPanel';
@@ -37,7 +37,9 @@ import { TransitionPanel, TransSummary } from './TransitionPanel';
 import { mergeAudio, setSound, setSoundGain, splitAudio, splitOf } from './clipSoundActions';
 import { AudioClipInspector, AudioTrackInspector, ClipFx, LevelAuto } from './AudioInspector';
 import { openClip } from './wave/state';
+import { TemplateBar, TemplateButton, TemplateLock } from './Templates';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, showComp, srcKey, type Src } from './tracks';
+import { compOutput } from '../core/output';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
@@ -61,7 +63,7 @@ export const Inspector: React.FC = () => {
     sel.section !== undefined && !comp ? ['tempo', String(sel.section), <TempoPanel index={sel.section} />]
       : sel.groupId ? ['group', sel.groupId, <GroupPanel id={sel.groupId} />]
         : sel.trans ? ['trans', sel.trans, <TransitionPanel id={sel.trans} />]
-          : layer?.kind === 'audio' ? ['audio', layer.id, <AudioClipInspector layer={layer} />]
+          : layer?.kind === 'audio' ? ['audio', layer.id, <PickScope.Provider value={layer.id}><AudioClipInspector layer={layer} /></PickScope.Provider>]
           : layer ? ['layer', layer.id, <PickScope.Provider value={layer.id}><LayerInspector layer={layer} /></PickScope.Provider>]
             : audioTrack ? ['track', audioTrack, <AudioTrackInspector id={audioTrack} />]
             : comp ? ['comp', comp, <CompPanel id={comp} />]
@@ -114,8 +116,8 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
 
   const num = (key: 'start' | 'end' | 'fadeIn' | 'fadeOut', label: string) => {
     // a clip keeps at least a frame; values step (and land) on frames
-    const frame = 1 / store.state.project.fps;
-    const { minStart, maxEnd } = trimLimits(layer, store.state.project, store.state.media);
+    const frame = 1 / outNow().fps;
+    const { minStart, maxEnd } = trimLimits(layer, viewNow(), store.state.media);
     const lo = key === 'end' ? layer.start + frame : key === 'start' ? Math.max(0, minStart) : 0;
     const hi = key === 'start' ? layer.end - frame : key === 'end' && maxEnd < Infinity ? maxEnd : undefined;
     return <NumProp id={`l.${key}`} label={label} value={layer[key]} step={frame} min={lo} max={hi}
@@ -132,12 +134,15 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
 
   return (
     <div className="inspector">
-      {layer.kind !== 'gen' ? <SourcePanel layer={layer} name={<EditName key={layer.id} value={layer.name} onChange={rename} />} /> : (
+      {layer.kind !== 'gen' ? <SourcePanel layer={layer} name={<><EditName key={layer.id} value={layer.name} onChange={rename} /><TemplateButton layer={layer} /></>} /> : (
         <div className="ititle">
           <EditName key={layer.id} value={layer.name} onChange={rename} />
+          <TemplateButton layer={layer} />
           <span className="tag">{gen?.name}</span>
         </div>
       )}
+      <TemplateBar layer={layer} />
+      <TemplateLock layer={layer}>
       {isShaderId(layer.gen) ? (
         <Section title="Shader" key={assetVer}>
           <ShaderStatus id={layer.gen} />
@@ -225,6 +230,7 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         </Section>
       ))}
       <MasksPanel layer={layer} />
+      </TemplateLock>
     </div>
   );
 };
@@ -252,6 +258,7 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
     );
   }
   return (
+    <>
     <Section title="Sound" defaultOpen={on}>
       <BoolProp id="l.sound" label="Play its sound" hint="the video's own audio, mixed with the song (the preview and the render); extracted to a WAV the first time"
         value={on} onChange={(v) => { setBusy(true); void setSound(ids(), v).finally(() => setBusy(false)); }} />
@@ -267,7 +274,6 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
           <NumProp id="l.soundGain" label="Level (dB)" hint="on top of the clip's fades" value={s.gain ?? 0} step={0.1} min={-36} max={12} slider
             onChange={(v) => setSoundGain(layer.id, v)} />
           <LevelAuto layer={layer} />
-          <ClipFx layer={layer} />
           <div className="row">
             <button onClick={() => void openClip(layer.id)} title="cuts, copy / paste, levels on a curve, down to the sample — the clip plays the edit until you bake it"><L.AudioLines /> Edit in Wave{edited ? ' (edited)' : ''}</button>
           </div>
@@ -276,6 +282,8 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
         </>
       ) : null}
     </Section>
+    {s ? <ClipFx layer={layer} /> : null}
+    </>
   );
 };
 
@@ -346,6 +354,7 @@ const opOptions = () => OP_NAMES.map(([v, t]) => [v, t] as [string, string]);
 
 const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   const [adding, setAdding] = useState(false);
+  const locked = useLocked('m0.');
   const pick = (m: Mask) => store.set({ sel: { layerId: layer.id, maskId: m.id } });
   return (
     <Section
@@ -353,7 +362,7 @@ const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
       title={`Masks (${layer.masks.length})`}
       right={
         <span className="addmask">
-          <button onClick={() => { const m = newPathMask(); editLayer(layer.id, (l) => { l.masks.push(m); }); pick(m); setMaskEdit(true); }} title="a mask drawn by hand on the player: shapes of corner and curve points"><L.PenTool /> path</button>
+          <button disabled={locked} onClick={() => { const m = newPathMask(); editLayer(layer.id, (l) => { l.masks.push(m); }); pick(m); setMaskEdit(true); }} title="a mask drawn by hand on the player: shapes of corner and curve points"><L.PenTool /> path</button>
           {adding ? (
             <select autoFocus onBlur={() => setAdding(false)} defaultValue="" onChange={(e) => {
               const m = newMask(e.target.value);
@@ -364,7 +373,7 @@ const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
               <option value="" disabled>mask from…</option>
               {maskGens().map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
-          ) : <button onClick={() => setAdding(true)} title="a mask made by a generator (shape, text, gradient, a visualizer…), as alpha or luminance">+ layer mask</button>}
+          ) : <button disabled={locked} onClick={() => setAdding(true)} title="a mask made by a generator (shape, text, gradient, a visualizer…), as alpha or luminance">+ layer mask</button>}
         </span>
       }
     >
@@ -382,18 +391,19 @@ const dropRow = () => insp.set({ current: null, pick: null });
 /** the bar of a mask: on / off, name, how it combines with the masks above, move, delete */
 const MaskHead: React.FC<{ layer: Layer; mask: Mask; index: number; open: boolean; picked: boolean; name: string; extra?: React.ReactNode }> = ({ layer, mask, index, open, picked, name, extra }) => {
   const em = (fn: (m: Draft<Mask>) => void) => editLayer(layer.id, (l) => { const m = l.masks.find((x) => x.id === mask.id); if (m) fn(m); });
+  const locked = useLocked(`m${index}.`);
   return (
     <div className="mask-h">
-      <input type="checkbox" checked={mask.enabled} onChange={(e) => em((m) => { m.enabled = e.target.checked; })} title="enabled" />
+      <input type="checkbox" checked={mask.enabled} disabled={locked} onChange={(e) => em((m) => { m.enabled = e.target.checked; })} title="enabled" />
       <span className="mname" onClick={() => { dropRow(); store.set({ sel: { layerId: layer.id, maskId: picked ? undefined : mask.id } }); }}>
         {open ? <L.ChevronDown /> : <L.ChevronRight />} {index + 1}. {name}
       </span>
       {extra}
-      <select value={mask.op} onChange={(e) => em((m) => { m.op = e.target.value as Mask['op']; })} title="how this mask combines with the masks above it">
+      <select value={mask.op} disabled={locked} onChange={(e) => em((m) => { m.op = e.target.value as Mask['op']; })} title="how this mask combines with the masks above it">
         {OP_NAMES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
       </select>
-      <button title="move up" disabled={index === 0} onClick={() => editLayer(layer.id, (l) => { const [x] = l.masks.splice(index, 1); l.masks.splice(index - 1, 0, x); })}><L.ArrowUp /></button>
-      <button title="delete" onClick={() => { editLayer(layer.id, (l) => { l.masks.splice(index, 1); }); if (picked) store.set({ sel: { layerId: layer.id }, maskDraw: null }); }}><L.X /></button>
+      <button title="move up" disabled={locked || index === 0} onClick={() => editLayer(layer.id, (l) => { const [x] = l.masks.splice(index, 1); l.masks.splice(index - 1, 0, x); })}><L.ArrowUp /></button>
+      <button title="delete" disabled={locked} onClick={() => { editLayer(layer.id, (l) => { l.masks.splice(index, 1); }); if (picked) store.set({ sel: { layerId: layer.id }, maskDraw: null }); }}><L.X /></button>
     </div>
   );
 };
@@ -469,9 +479,10 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
   const filtering = useFiltering();
   const open = picked || filtering;
   const shapes = Array.isArray(mask.shapes) ? mask.shapes : [];
+  const locked = useLocked(`m${index}.`);
   const em = (fn: (m: Draft<Mask>) => void, merge?: string) => editMask(layer.id, mask.id, fn as (m: Mask) => void, merge);
   const pen = (
-    <button className={editing && picked ? 'on' : ''} title="show / hide the mask controls on the player" onClick={(e) => {
+    <button disabled={locked} className={editing && picked ? 'on' : ''} title="show / hide the mask controls on the player" onClick={(e) => {
       e.stopPropagation();
       if (!picked) store.set({ sel: { layerId: layer.id, maskId: mask.id } });
       setMaskEdit(!(editing && picked));
@@ -481,7 +492,7 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
     <div className={`mask path ${open ? 'open' : ''}`}>
       <MaskHead layer={layer} mask={mask} index={index} open={open} picked={picked} name={`Path · ${shapes.length} ${shapes.length === 1 ? 'shape' : 'shapes'}`} extra={pen} />
       {open ? (
-        <div className="mask-b">
+        <div className={`mask-b ${locked ? 'ro' : ''}`}>
           <SelectProp id={`m${index}.$space`} label="Positioning" hint="Clip: the mask moves, scales and turns with the clip. Canvas: it stays where it is in the frame whatever the clip does. Switching keeps the mask where it is at the playhead."
             value={mask.space ?? 'clip'} options={[['clip', 'Clip'], ['canvas', 'Canvas']]} onChange={(v) => setMaskSpace(layer.id, mask.id, v as 'clip' | 'canvas')} />
           <div className="btns">
@@ -525,7 +536,7 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
 };
 
 /** the size choices (Settings → General → New projects): `WxH` entries, junk skipped; the project's own size always there */
-function sizeChoices(list: string[], p: Project): string[] {
+function sizeChoices(list: string[], p: Pick<Project, 'width' | 'height'>): string[] {
   const out = list.flatMap((s) => {
     const m = /^\s*(\d+)\s*[x×]\s*(\d+)\s*$/i.exec(s);
     const w = m ? Number(m[1]) : 0, h = m ? Number(m[2]) : 0;
@@ -534,7 +545,7 @@ function sizeChoices(list: string[], p: Project): string[] {
   return [...new Set([...out, `${p.width}x${p.height}`])];
 }
 /** the frame-rate choices, the same way */
-function fpsChoices(list: string[], p: Project): string[] {
+function fpsChoices(list: string[], p: Pick<Project, 'fps'>): string[] {
   const out = list.flatMap((s) => { const f = Number(s.trim()); return s.trim() && f > 0 && f <= 240 ? [String(f)] : []; });
   return [...new Set([...out, String(p.fps)])];
 }
@@ -720,18 +731,30 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
   const c = useStore((s) => s.project.comps?.find((x) => x.id === id));
   const project = useStore((s) => s.project);
   const canBack = useStore((s) => s.compTrail.length > 0);
+  const sizePresets = useSetting('new.sizePresets');
+  const fpsPresets = useSetting('new.fpsPresets');
   if (!c) return <ProjectPanel />;
   const uses = compUses(project, id);
   const aud = auditionOf(project, id);
   const ec = (fn: (d: Draft<Comp>) => void, merge?: string) => editComp(id, fn, merge);
+  const out = compOutput(project, c);
+  const ownSize = !!(c.width || c.height);
   return (
     <div className="inspector">
       <div className="ititle">
         <EditName key={id} value={c.name} onChange={(v) => renameComp(id, v)} />
         <span className="tag">composition</span>
       </div>
+      <Section title="Output">
+        <SelectProp id="c.size" label="Size" hint="this composition's own picture size: a vertical short, a square cut… Unset: the project's. Placed in a timeline of another shape, its clip's Fit and Focus say what shows."
+          value={ownSize ? `${out.width}x${out.height}` : ''} options={[['', `Project's (${project.width}x${project.height})`], ...sizeChoices(sizePresets, out).map((s): [string, string] => [s, s])]}
+          onChange={(v) => { const [w, h] = v.split('x').map(Number); ec((d) => { if (w > 0 && h > 0) { d.width = w; d.height = h; } else { delete d.width; delete d.height; } }); }} />
+        <SelectProp id="c.fps" label="FPS" hint="this composition's own frame rate. Unset: the project's. Placed in a timeline, it is drawn at that timeline's rate."
+          value={c.fps ? String(c.fps) : ''} options={[['', `Project's (${project.fps})`], ...fpsChoices(fpsPresets, out).map((f): [string, string] => [f, f])]}
+          onChange={(v) => ec((d) => { if (Number(v) > 0) d.fps = Number(v); else delete d.fps; })} />
+      </Section>
       <Section title="Composition">
-        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / store.state.project.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); delete d.autoDuration; }, `${id}.dur`)}
+        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / out.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); delete d.autoDuration; }, `${id}.dur`)}
           more={<label className="dim" title="the duration follows the end of the last clip in this composition" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <input type="checkbox" checked={!!c.autoDuration} onChange={(e) => ec((d) => { if (e.target.checked) { d.autoDuration = true; if (d.layers.length) d.duration = Math.max(0.1, d.layers.reduce((m, l) => Math.max(m, l.end), 0)); } else delete d.autoDuration; })} /> auto
           </label>} />
@@ -822,7 +845,7 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
   const [err, setErr] = useState('');
   if (!item || item.kind !== 'video') return null;
   const on = layer.params.flow === true;
-  const fps = project.fps;
+  const fps = outNow().fps;
   const remapped = isRemapped(layer);
   const around = nestRate(project, store.state.comp); // remapped comp clips showing this composition slow it further
   const speed = +((remapped ? remapSlowest(layer, fps) : typeof layer.params.speed === 'number' ? layer.params.speed : 1) * around).toFixed(3);

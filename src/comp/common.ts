@@ -1,6 +1,7 @@
 import type React from 'react';
 import { parseColor, type ParamDef, type Values } from '../core/params';
 import { pivotOffset } from '../core/xform';
+import { tintPush } from '../core/gradeConvert';
 
 /** Params every layer has (transform + look). */
 export const COMMON_PARAMS: ParamDef[] = [
@@ -155,10 +156,14 @@ export const VIDEO_PARAMS: ParamDef[] = [
 
 /** a composition placed as a clip */
 export const COMP_PARAMS: ParamDef[] = [
+  // (they matter when the composition's frame has another shape than the one it is placed in)
+  { key: 'fit', type: 'select', default: 'cover', options: ['cover', 'contain', 'fill'], group: 'Composition', static: true, hint: 'a composition of another shape (16:9 in a vertical frame): cover fills the frame and cuts what sticks out, contain shows all of it' },
+  { key: 'focusX', label: 'Focus X', type: 'number', default: 0.5, min: 0, max: 1, step: 0.005, group: 'Composition', hint: 'which part shows when the sides are cut: 0 = left, 1 = right. Keyframe it to follow the subject' },
+  { key: 'focusY', label: 'Focus Y', type: 'number', default: 0.5, min: 0, max: 1, step: 0.005, group: 'Composition', hint: 'which part shows when top and bottom are cut: 0 = top, 1 = bottom' },
   { key: 'remap', label: 'Time remap', type: 'bool', default: false, group: 'Time remap', static: true, hint: 'keyframe which second of the composition shows when (speed ramps, holds, reverse): adds a Time property keyed to play what the clip plays now' },
   { key: 'offset', label: 'Comp in (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.01, group: 'Composition', static: true },
   { key: 'loop', type: 'bool', default: false, group: 'Time remap', static: true },
-  { key: 'precompose', label: 'Precompose', type: 'bool', default: false, group: 'Composition', static: true, hint: 'draw the composition\'s clips to one picture (the size of this composition\'s frame), then run this clip\'s effects on it — green screen, edge blur, shaders, motion blur — as on footage. Slower; 3D turns of the clips inside are drawn flat' },
+  { key: 'precompose', label: 'Precompose', type: 'bool', default: false, group: 'Composition', static: true, hint: 'draw the composition\'s clips to one picture (at its own size), then run this clip\'s effects on it — green screen, edge blur, shaders, motion blur — as on footage. Slower; 3D turns of the clips inside are drawn flat' },
   { key: 'prerender', label: 'Prerender', type: 'bool', default: false, group: 'Composition', static: true, hint: 'play the composition\'s prerendered video (media/precomps/) instead of drawing its clips: fast. Off, or no prerender yet = the live composition. Sound, in and out points, loop and time remap work as before' },
 ];
 
@@ -218,125 +223,134 @@ export function fitRect(fit: string, mw: number, mh: number, W: number, H: numbe
 }
 
 // ---- colour grading ---------------------------------------------------------------------------------------------
-// The colour effects (Color, Tones, Channels — comp/effects). Each is the same grade restricted to its own settings:
-// an SVG filter on the clip, or the same math on the GPU when a pixel effect comes after it. Identical in the editor and
-// the final render:
-//   1. a transfer curve per channel (feComponentTransfer, 64 steps) built from exposure, white balance, channel
-//      gain / lift / gamma, tonal levels + colour balance (shadows / midtones / highlights), blacks / whites, contrast
+// Color correction (comp/effects): one primary grade. Its stages, in order, each skipped while it is neutral:
+//   1. a transfer curve per channel: exposure + white balance, the primary wheels (gain and offset, lift, gamma), contrast
 //   2. hue + saturation (one colour matrix)
-//   3. vibrance: saturation that leaves already-saturated colours alone (chroma-weighted blend)
-// A neutral grade does nothing at all.
+//   3. colour boost (vibrance): saturation that leaves already-saturated colours alone (chroma-weighted blend)
+//   4. a second curve per channel: the tone sliders and the log wheels, each in its part of the range, then black / white points
+// Everything works on the encoded (sRGB) values. A neutral grade does nothing at all.
+// Each wheel is three plain numbers (one a channel): its master is what they share, its colour what sets them apart
+// (core/wheels.ts), so every wheel can be keyframed, modulated, copied and set by agents like any other setting.
 
-const NEUTRAL = '#808080';
+const RGB = [['R', 'Red'], ['G', 'Green'], ['B', 'Blue']] as const;
+const wheel = (key: string, label: string, group: string, o: { default: number; min: number; max: number; step: number; hint: string }): ParamDef[] =>
+  RGB.map(([c, name]) => ({ key: `g${c}${key}`, label: `${label} ${name.toLowerCase()}`, type: 'number', group, ...o }));
+
+/** the log wheels' ranges: where the shadows end and the highlights begin (each fades over ±RANGE_SOFT) */
+export const LOW_RANGE = 0.275, HIGH_RANGE = 0.725, RANGE_SOFT = 0.275;
+
 export const GRADE_PARAMS: ParamDef[] = [
-  { key: 'gExposure', label: 'Exposure', type: 'number', default: 0, min: -4, max: 4, step: 0.01, group: 'Color', hint: 'stops (+1 = twice as bright)' },
-  { key: 'gTemp', label: 'Temperature', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Color', hint: 'cool (−) ↔ warm (+)' },
-  { key: 'gTintGM', label: 'Tint', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Color', hint: 'green (−) ↔ magenta (+)' },
-  { key: 'gContrast', label: 'Contrast', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color', hint: 'S-curve around the pivot (black and white points stay put)' },
-  { key: 'gPivot', label: 'Contrast pivot', type: 'number', default: 0.45, min: 0.1, max: 0.9, step: 0.005, group: 'Color', hint: 'the grey level contrast turns around' },
-  { key: 'gSat', label: 'Saturation', type: 'number', default: 1, min: 0, max: 3, step: 0.005, group: 'Color' },
-  { key: 'gVibrance', label: 'Vibrance', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color', hint: 'saturation for the muted colours only (skin and already-vivid colours are spared)' },
-  { key: 'gHue', label: 'Hue', type: 'number', default: 0, min: -180, max: 180, step: 0.5, group: 'Color', hint: 'rotate all hues (degrees)' },
+  { key: 'gMix', label: 'Amount', type: 'number', default: 1, min: 0, max: 1, step: 0.005, group: 'Balance', hint: 'how much of this correction: 0 = none of it, 1 = all' },
+  { key: 'gExposure', label: 'Exposure', type: 'number', default: 0, min: -4, max: 4, step: 0.01, group: 'Balance', hint: 'stops (+1 = twice as bright)' },
+  { key: 'gTemp', label: 'Temperature', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Balance', hint: 'cool (−) ↔ warm (+)' },
+  { key: 'gTintGM', label: 'Tint', type: 'number', default: 0, min: -100, max: 100, step: 0.5, group: 'Balance', hint: 'green (−) ↔ magenta (+)' },
+  { key: 'gContrast', label: 'Contrast', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Balance', hint: 'S-curve around the pivot (black and white points stay put)' },
+  { key: 'gPivot', label: 'Contrast pivot', type: 'number', default: 0.45, min: 0.1, max: 0.9, step: 0.005, group: 'Balance', hint: 'the grey level contrast turns around' },
+  { key: 'gSat', label: 'Saturation', type: 'number', default: 1, min: 0, max: 3, step: 0.005, group: 'Balance' },
+  { key: 'gVibrance', label: 'Color boost', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Balance', hint: 'vibrance: saturation for the muted colours only (skin and already-vivid colours are spared)' },
+  { key: 'gHue', label: 'Hue', type: 'number', default: 0, min: -180, max: 180, step: 0.5, group: 'Balance', hint: 'rotate all hues (degrees)' },
 
-  { key: 'gBlacks', label: 'Blacks', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Tones', hint: 'lift (+) or crush (−) the black point' },
-  { key: 'gShadows', label: 'Shadows', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones' },
-  { key: 'gMids', label: 'Midtones', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones' },
-  { key: 'gHighlights', label: 'Highlights', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones' },
-  { key: 'gWhites', label: 'Whites', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Tones', hint: 'raise (+) or pull down (−) the white point' },
-  { key: 'gShadowCol', label: 'Shadow colour', type: 'color', default: NEUTRAL, group: 'Color · Tones', hint: 'colour pushed into the shadows (grey = none)' },
-  { key: 'gShadowAmt', label: 'Shadow tint', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Color · Tones' },
-  { key: 'gMidCol', label: 'Midtone colour', type: 'color', default: NEUTRAL, group: 'Color · Tones' },
-  { key: 'gMidAmt', label: 'Midtone tint', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Color · Tones' },
-  { key: 'gHighCol', label: 'Highlight colour', type: 'color', default: NEUTRAL, group: 'Color · Tones' },
-  { key: 'gHighAmt', label: 'Highlight tint', type: 'number', default: 0, min: 0, max: 1, step: 0.005, group: 'Color · Tones' },
-  { key: 'gBalance', label: 'Tone balance', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Color · Tones', hint: 'moves the shadows / highlights split darker (−) or brighter (+)' },
+  { key: 'gBlacks', label: 'Blacks', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Tones', hint: 'lift (+) or crush (−) the black point' },
+  { key: 'gShadows', label: 'Shadows', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Tones' },
+  { key: 'gMids', label: 'Midtones', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Tones' },
+  { key: 'gHighlights', label: 'Highlights', type: 'number', default: 0, min: -1, max: 1, step: 0.005, group: 'Tones' },
+  { key: 'gWhites', label: 'Whites', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Tones', hint: 'raise (+) or pull down (−) the white point' },
 
-  { key: 'gRGain', label: 'Red gain', type: 'number', default: 1, min: 0, max: 2, step: 0.005, group: 'Color · Channels' },
-  { key: 'gGGain', label: 'Green gain', type: 'number', default: 1, min: 0, max: 2, step: 0.005, group: 'Color · Channels' },
-  { key: 'gBGain', label: 'Blue gain', type: 'number', default: 1, min: 0, max: 2, step: 0.005, group: 'Color · Channels' },
-  { key: 'gRLift', label: 'Red lift', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Channels', hint: 'added to the channel (moves its blacks)' },
-  { key: 'gGLift', label: 'Green lift', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Channels' },
-  { key: 'gBLift', label: 'Blue lift', type: 'number', default: 0, min: -0.5, max: 0.5, step: 0.002, group: 'Color · Channels' },
-  { key: 'gRGamma', label: 'Red gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels', hint: '>1 brightens the channel\'s midtones' },
-  { key: 'gGGamma', label: 'Green gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels' },
-  { key: 'gBGamma', label: 'Blue gamma', type: 'number', default: 1, min: 0.2, max: 3, step: 0.005, group: 'Color · Channels' },
+  ...wheel('Lift', 'Lift', 'Primary wheels', { default: 0, min: -0.5, max: 0.5, step: 0.001, hint: 'raises or lowers the dark end; white stays where it is' }),
+  ...wheel('Gamma', 'Gamma', 'Primary wheels', { default: 1, min: 0.2, max: 3, step: 0.002, hint: 'above 1 brightens the midtones; black and white stay where they are' }),
+  ...wheel('Gain', 'Gain', 'Primary wheels', { default: 1, min: 0, max: 2, step: 0.002, hint: 'multiplies the channel: most at the bright end; black stays where it is' }),
+  ...wheel('Off', 'Offset', 'Primary wheels', { default: 0, min: -0.5, max: 0.5, step: 0.001, hint: 'added to the whole channel, dark to bright' }),
+
+  ...wheel('Shad', 'Shadow', 'Log wheels', { default: 0, min: -0.4, max: 0.4, step: 0.001, hint: 'added to the dark tones only (up to Low range)' }),
+  ...wheel('Mid', 'Midtone', 'Log wheels', { default: 0, min: -0.4, max: 0.4, step: 0.001, hint: 'added to the tones between Low range and High range' }),
+  ...wheel('High', 'Highlight', 'Log wheels', { default: 0, min: -0.4, max: 0.4, step: 0.001, hint: 'added to the bright tones only (from High range)' }),
+  { key: 'gLowRange', label: 'Low range', type: 'number', default: LOW_RANGE, min: 0, max: 0.6, step: 0.002, group: 'Log wheels', hint: 'where the shadows end, for the log wheels and the tone sliders' },
+  { key: 'gHighRange', label: 'High range', type: 'number', default: HIGH_RANGE, min: 0.4, max: 1, step: 0.002, group: 'Log wheels', hint: 'where the highlights begin, for the log wheels and the tone sliders' },
+
+  // the areas it was matched by (core/areaMatch.ts), as JSON
+  { key: 'areas', label: 'Matched areas', type: 'text', default: '', static: true, hidden: true, group: 'Balance' },
 ];
-
-/** starting looks: a Color + a Tones effect; values not listed are neutral */
-export const GRADE_PRESETS: Record<string, Record<string, number | string>> = {
-  'Teal & orange': { gContrast: 0.25, gSat: 1.05, gVibrance: 0.2, gShadowCol: '#1d6f86', gShadowAmt: 0.55, gHighCol: '#ff9b45', gHighAmt: 0.45, gMidCol: '#c98a5c', gMidAmt: 0.1 },
-  'Warm film': { gTemp: 22, gContrast: 0.18, gBlacks: 0.04, gSat: 0.9, gHighCol: '#ffd59a', gHighAmt: 0.3, gShadowCol: '#5b3a2a', gShadowAmt: 0.25 },
-  'Cool night': { gTemp: -35, gExposure: -0.4, gContrast: 0.2, gSat: 0.8, gShadowCol: '#1b2f6b', gShadowAmt: 0.6, gHighCol: '#a9d4ff', gHighAmt: 0.2 },
-  'Bleach bypass': { gSat: 0.45, gContrast: 0.45, gBlacks: -0.03, gWhites: 0.05, gMids: -0.05 },
-  'Faded matte': { gBlacks: 0.12, gWhites: -0.06, gContrast: -0.15, gSat: 0.85, gShadowCol: '#4a5a6a', gShadowAmt: 0.25 },
-  'Neon pop': { gVibrance: 0.7, gSat: 1.2, gContrast: 0.3, gExposure: 0.1, gMidCol: '#ff3fbf', gMidAmt: 0.12 },
-  'Mono': { gSat: 0, gContrast: 0.25 },
-  'Sepia': { gSat: 0, gMidCol: '#a8794a', gMidAmt: 0.55, gHighCol: '#ffe2b0', gHighAmt: 0.3, gShadowCol: '#3a2412', gShadowAmt: 0.35, gContrast: 0.1 },
-};
+/** the settings that say where something happens, not how much of it: Amount leaves them alone */
+const PLACES = new Set(['gPivot', 'gLowRange', 'gHighRange', 'gMix']);
+const GRADED = GRADE_PARAMS.filter((d) => d.type === 'number' && !PLACES.has(d.key));
+/** the settings on their way from neutral (0) to what they are (1) */
+function partly(g: Values, mix: number): Values {
+  const out = { ...g };
+  for (const d of GRADED) { const v = g[d.key], n = d.default as number; if (typeof v === 'number' && v !== n) out[d.key] = n + (v - n) * mix; }
+  return out;
+}
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const smooth = (a: number, b: number, x: number) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
-/** a colour's push per channel: its deviation from its own grey (so a tint moves hue, not brightness) */
-function colorPush(c: unknown): [number, number, number] {
-  const [r, g, b] = parseColor(String(c ?? NEUTRAL));
-  const v = [r / 255, g / 255, b / 255];
-  const m = (v[0] + v[1] + v[2]) / 3;
-  return [v[0] - m, v[1] - m, v[2] - m];
-}
+/** a look's colours as log wheels: [colour, amount] for the shadows, midtones and highlights */
+const split = (t: { shad?: [string, number]; mid?: [string, number]; high?: [string, number] }): Record<string, number> =>
+  Object.fromEntries(([['Shad', t.shad], ['Mid', t.mid], ['High', t.high]] as const).flatMap(([k, v]) => (v ? tintPush(v[0]).map((p, i) => [`g${RGB[i][0]}${k}`, +(v[1] * p).toFixed(4)]) : [])));
 
+/** starting looks; values not listed are neutral */
+export const GRADE_PRESETS: Record<string, Record<string, number>> = {
+  'Teal & orange': { gContrast: 0.25, gSat: 1.05, gVibrance: 0.2, ...split({ shad: ['#1d6f86', 0.55], high: ['#ff9b45', 0.45], mid: ['#c98a5c', 0.1] }) },
+  'Warm film': { gTemp: 22, gContrast: 0.18, gBlacks: 0.04, gSat: 0.9, ...split({ high: ['#ffd59a', 0.3], shad: ['#5b3a2a', 0.25] }) },
+  'Cool night': { gTemp: -35, gExposure: -0.4, gContrast: 0.2, gSat: 0.8, ...split({ shad: ['#1b2f6b', 0.6], high: ['#a9d4ff', 0.2] }) },
+  'Bleach bypass': { gSat: 0.45, gContrast: 0.45, gBlacks: -0.03, gWhites: 0.05, gMids: -0.05 },
+  'Faded matte': { gBlacks: 0.12, gWhites: -0.06, gContrast: -0.15, gSat: 0.85, ...split({ shad: ['#4a5a6a', 0.25] }) },
+  'Neon pop': { gVibrance: 0.7, gSat: 1.2, gContrast: 0.3, gExposure: 0.1, ...split({ mid: ['#ff3fbf', 0.12] }) },
+  'Mono': { gSat: 0, gContrast: 0.25 },
+  'Sepia': { gSat: 0, gContrast: 0.1, ...split({ mid: ['#a8794a', 0.55], high: ['#ffe2b0', 0.3], shad: ['#3a2412', 0.35] }) },
+};
+
+type Tables = [string, string, string];
 export interface GradeSpec {
   /** feComponentTransfer tableValues per channel (or null: identity) */
-  tables: [string, string, string] | null;
+  tables: Tables | null;
   /** feColorMatrix values for hue + saturation (or null) */
   matrix: string | null;
   /** vibrance amount (−1..1), 0 = none */
   vibrance: number;
+  /** the second curves (tones and log wheels), after the matrix and the vibrance */
+  post?: Tables | null;
 }
 
 const N_STEPS = 64;
+const tablesOf = (curve: (x: number, ch: number) => number): Tables =>
+  [0, 1, 2].map((ch) => Array.from({ length: N_STEPS }, (_, i) => clamp01(curve(i / (N_STEPS - 1), ch)).toFixed(4)).join(' ')) as Tables;
 
-/** the grade as SVG filter parts, or null when the grade is neutral */
+/** the grade as filter parts, or null when it is neutral */
 export function gradeSpec(g: Values): GradeSpec | null {
+  if (typeof g.gMix === 'number' && g.gMix !== 1 && Number.isFinite(g.gMix)) {
+    if (g.gMix <= 0) return null;
+    g = partly(g, Math.min(1, g.gMix));
+  }
   const n = (k: string, d: number) => (typeof g[k] === 'number' && Number.isFinite(g[k]) ? g[k] as number : d);
+  const w = (k: string, d: number) => RGB.map(([c]) => n(`g${c}${k}`, d));
+  const not = (d: number) => (v: number) => v !== d;
   const exp = Math.pow(2, n('gExposure', 0));
   const temp = n('gTemp', 0) / 100, gm = n('gTintGM', 0) / 100;
   const wb = [1 + 0.22 * temp + 0.06 * gm, 1 + 0.02 * temp - 0.16 * gm, 1 - 0.22 * temp + 0.06 * gm];
-  const gain = [n('gRGain', 1), n('gGGain', 1), n('gBGain', 1)];
-  const lift = [n('gRLift', 0), n('gGLift', 0), n('gBLift', 0)];
-  const gam = [n('gRGamma', 1), n('gGGamma', 1), n('gBGamma', 1)];
-  const sh = n('gShadows', 0), mid = n('gMids', 0), hi = n('gHighlights', 0);
-  const pS = colorPush(g.gShadowCol), pM = colorPush(g.gMidCol), pH = colorPush(g.gHighCol);
-  const aS = n('gShadowAmt', 0), aM = n('gMidAmt', 0), aH = n('gHighAmt', 0);
-  const bal = n('gBalance', 0) * 0.25;
-  const blacks = n('gBlacks', 0), whites = n('gWhites', 0);
+  const gain = w('Gain', 1), off = w('Off', 0), lift = w('Lift', 0), gam = w('Gamma', 1);
   const con = n('gContrast', 0), piv = Math.min(0.95, Math.max(0.05, n('gPivot', 0.45)));
   const k = con >= 0 ? 1 + 2 * con : 1 / (1 - 2 * con); // slope at the pivot
+  const tables = exp !== 1 || temp || gm || gain.some(not(1)) || off.some(not(0)) || lift.some(not(0)) || gam.some(not(1)) || con
+    ? tablesOf((x, ch) => {
+      x *= exp * wb[ch];                                     // exposure + white balance
+      x = off[ch] + x * gain[ch];                            // gain, offset
+      x += lift[ch] * (1 - x);                               // lift: turns about white
+      x = Math.pow(clamp01(x), 1 / Math.max(0.05, gam[ch])); // gamma
+      if (con) x = x < piv ? piv * Math.pow(x / piv, k) : 1 - (1 - piv) * Math.pow((1 - x) / (1 - piv), k); // S-curve
+      return x;
+    }) : null;
 
-  const curveOn = exp !== 1 || temp || gm || gain.some((v) => v !== 1) || lift.some((v) => v) || gam.some((v) => v !== 1)
-    || sh || mid || hi || aS || aM || aH || blacks || whites || con;
-  let tables: GradeSpec['tables'] = null;
-  if (curveOn) {
-    tables = [0, 1, 2].map((ch) => {
-      const out: string[] = [];
-      for (let i = 0; i < N_STEPS; i++) {
-        let x = i / (N_STEPS - 1);
-        x *= exp * wb[ch];                                     // exposure + white balance
-        x = lift[ch] + x * gain[ch];                           // channel lift / gain
-        x = Math.pow(clamp01(x), 1 / Math.max(0.05, gam[ch])); // channel gamma
-        // tonal ranges (weights on the channel value; the split moves with the balance)
-        const y = clamp01(x - bal);
-        const ws = 1 - smooth(0, 0.55, y), wh = smooth(0.45, 1, y), wm = Math.max(0, 1 - ws - wh);
-        x += 0.35 * (sh * ws + mid * wm + hi * wh);
-        x += 0.6 * (aS * pS[ch] * ws + aM * pM[ch] * wm + aH * pH[ch] * wh);
-        x = blacks + clamp01(x) * (1 + whites - blacks);       // black / white points
-        x = clamp01(x);
-        if (con) x = x < piv ? piv * Math.pow(x / piv, k) : 1 - (1 - piv) * Math.pow((1 - x) / (1 - piv), k); // S-curve
-        out.push(clamp01(x).toFixed(4));
-      }
-      return out.join(' ');
-    }) as [string, string, string];
-  }
+  const sh = n('gShadows', 0), mid = n('gMids', 0), hi = n('gHighlights', 0);
+  const wS = w('Shad', 0), wM = w('Mid', 0), wH = w('High', 0);
+  const blacks = n('gBlacks', 0), whites = n('gWhites', 0);
+  const lo = n('gLowRange', LOW_RANGE), up = n('gHighRange', HIGH_RANGE);
+  const post = sh || mid || hi || blacks || whites || [...wS, ...wM, ...wH].some(not(0))
+    ? tablesOf((x, ch) => {
+      const ws = 1 - smooth(lo - RANGE_SOFT, lo + RANGE_SOFT, x), wh = smooth(up - RANGE_SOFT, up + RANGE_SOFT, x), wm = Math.max(0, 1 - ws - wh);
+      x += 0.35 * (sh * ws + mid * wm + hi * wh);            // the tone sliders
+      x += wS[ch] * ws + wM[ch] * wm + wH[ch] * wh;          // the log wheels
+      return blacks + clamp01(x) * (1 + whites - blacks);    // black / white points
+    }) : null;
 
   // hue rotation × saturation (luminance-preserving, Rec.709 weights — the SVG definitions)
   const sat = n('gSat', 1), hue = (n('gHue', 0) * Math.PI) / 180;
@@ -354,6 +368,6 @@ export function gradeSpec(g: Values): GradeSpec | null {
     matrix = [...M.map((row) => [...row, 0, 0].map((v) => +v.toFixed(5)).join(' ')), '0 0 0 1 0'].join('  ');
   }
   const vibrance = Math.max(-1, Math.min(1, n('gVibrance', 0)));
-  if (!tables && !matrix && !vibrance) return null;
-  return { tables, matrix, vibrance };
+  if (!tables && !matrix && !vibrance && !post) return null;
+  return { tables, matrix, vibrance, post };
 }

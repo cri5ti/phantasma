@@ -11,8 +11,9 @@ import { pictureToStage, showsAt, sourceView, stageToPicture, TRACK_PARAMS } fro
 import { editEffect } from './effectActions';
 import { kickJobs } from './jobs';
 import { getSetting } from './settingsStore';
+import { throughTemplate } from './templateActions';
 import { reloadTrack, trackFile } from '../gen/trackData';
-import { compShift, store, tempoNow } from './store';
+import { compShift, store, tempoNow, outNow } from './store';
 
 const DEF = Object.fromEntries(TRACK_PARAMS.map((d) => [d.key, d]));
 const P = (fx: Effect, key: string): Prim => {
@@ -67,7 +68,7 @@ function importLegacyKeys(layer: Layer, fx: Effect): Effect {
   for (const t of times) {
     if (authored.some((other) => Math.abs(other - t) < 0.0001)) continue;
     const view = sourceView(src.layer, src.item, { t, tempo: tempoNow(), audio: audio?.shifted(compShift()) ?? null,
-      layerStart: src.layer.start, layerEnd: src.layer.end }, project.width, project.height);
+      layerStart: src.layer.start, layerEnd: src.layer.end }, outNow().width, outNow().height);
     if (!view) continue;
     const pose = poseAt(old, sourceTime(src.layer, t, src.item.duration), Number(params.smooth) || 0);
     const [x, y] = pictureToStage(view, pose.cx, pose.cy);
@@ -131,7 +132,7 @@ export async function refit(layer: Layer, fx: Effect): Promise<string | null> {
     const res = await fetch('api/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) return (await res.json()).error || 'Could not fit the outline.';
     const { key } = await res.json();
-    editEffect(layer.id,fx.id,e => { if (e.params.source === src.layer.id) e.params.dataNext = key; });
+    throughTemplate(() => editEffect(layer.id,fx.id,e => { if (e.params.source === src.layer.id) e.params.dataNext = key; }));
     reloadTrack(key);
     kickJobs();
     return null;

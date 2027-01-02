@@ -15,7 +15,7 @@ export type PageId =
   | 'ai-keys' | 'ai-models' | 'ai-generation' | 'ai-agents'
   | 'playback-preview' | 'playback-render' | 'playback-audio'
   | 'machine-tools' | 'machine-python' | 'machine-performance'
-  | 'stages-edit' | 'stages-daw' | 'stages-3d' | 'stages-tracking' | 'stages-analyzers'
+  | 'stages-edit' | 'stages-plan' | 'stages-daw' | 'stages-3d' | 'stages-tracking' | 'stages-analyzers'
   | 'server' | 'status';
 
 export interface Option { value: string | number; label: string }

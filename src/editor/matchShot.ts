@@ -1,12 +1,12 @@
 // Match shot (the clip menu and Inspector → Effects): grade clips to look like another clip. The pictures come from a few
-// frames of each clip's own file; the maths is core/matchShot.ts; the result lands in the clips' Channels and Color effects.
+// frames of each clip's own file; the maths is core/matchShot.ts; the result lands in the clips' Color correction.
 import { effectsOf } from '../core/effects';
 import { fitMatch, gradePixels, matchParams, picturePixels, type Rgb } from '../core/matchShot';
 import { sourceTime } from '../core/remap';
 import { effectSteps } from '../comp/effects';
 import type { Layer, MediaItem } from '../core/types';
 import { setGrade } from './effectActions';
-import { store, tempoNow } from './store';
+import { store, tempoNow, outNow } from './store';
 import { toast } from './toast';
 import { findClip } from './tracks';
 import { imagePicture, videoPictures } from './videoFrame';
@@ -29,7 +29,7 @@ export function matchProblem(l: Layer): string {
 /** a clip's colours: the pixels of a few frames it shows, through its own colour effects when `graded` (what the viewer sees) */
 async function clipPixels(l: Layer, graded: boolean, span: [number, number] = [l.start, l.end]): Promise<Rgb> {
   const m = mediaOf(l)!;
-  const fps = store.state.project.fps || 30;
+  const fps = outNow().fps || 30;
   const times = m.kind === 'image' ? [l.start] : Array.from({ length: FRAMES }, (_, i) => span[0] + ((i + 0.5) / FRAMES) * (span[1] - span[0]));
   const pics = m.kind === 'image' ? [await imagePicture(m.src)] : await videoPictures(m.src, times.map((t) => sourceTime(l, t, m.duration)), m.fps || fps);
   const tempo = tempoNow();

@@ -50,6 +50,7 @@ my-video/
   stems/                optional, one audio file per instrument
   media/                pictures, clips and sounds, in any sub-folders
     generated/          accepted generation results
+    audio/              imported sounds (they can be in any sub-folder)
     clips/  audio/baked/  a video's own sound, baked audio
   media.json            the media list (the ids clips use)
   derived/              optical flow (slow to make again)

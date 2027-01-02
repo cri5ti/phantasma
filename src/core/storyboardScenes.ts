@@ -11,6 +11,7 @@
 // (a picture) belongs to the scene its start is in: that is all that ties it to a scene, so a picture moved into another scene
 // goes to that scene's comp. All pure.
 import { isAnimated } from './params';
+import { shiftSoundFx, soundFxOf } from './soundFx';
 import { isSceneClip, labelsOnTracks, SB_TRACK, sceneAt, sceneClipsOf, sortTracks } from './storyboardTracks';
 export { isSceneClip, sceneAt, sceneClipsOf };
 import type { Comp, Layer, ParamMap, Project, Track } from './types';
@@ -55,6 +56,8 @@ export function shiftLayer(l: Layer, dt: number): Layer {
   const out: Layer = { ...l, start: r6(l.start + dt), end: r6(l.end + dt), params: shiftMap(l.params, dt) };
   if (l.masks?.length) out.masks = l.masks.map((m) => { const p = shiftMap(m.params, dt); return p === m.params ? m : { ...m, params: p }; });
   if (l.effects?.length) out.effects = l.effects.map((e) => { const p = shiftMap(e.params, dt); return p === e.params ? e : { ...e, params: p }; });
+  if (l.sound?.fx?.length) { out.sound = JSON.parse(JSON.stringify(l.sound)) as Layer['sound']; shiftSoundFx(soundFxOf(out), dt); }
+  if (l.tpl) out.tpl = { ...l.tpl, at: r6(l.tpl.at + dt) };
   return out;
 }
 

@@ -37,13 +37,13 @@ async function fetchInfo(file: string): Promise<HtmlInfo> {
   return j as HtmlInfo;
 }
 
-/** read what a page declares (once; `again` reads it anew) */
-export function loadHtml(file: string, again = false): Promise<void> {
+/** read what a page declares (once; `again` reads it anew; `quiet`: a look for changes, not a load the load bar shows) */
+export function loadHtml(file: string, again = false, quiet = false): Promise<void> {
   let s = slots.get(file);
   if (s && !again) return s.p;
   s ??= { file, p: Promise.resolve() };
   slots.set(file, s);
-  const end = loadStarted('HTML animations');
+  const end = quiet ? () => {} : loadStarted('HTML animations');
   s.p = fetchInfo(file)
     .then((info) => { if (s!.info?.v !== info.v || s!.error) { s!.info = info; s!.error = undefined; bumpLoaded(); } })
     .catch((e: any) => { const m = String(e?.message ?? e); if (s!.error !== m) { s!.error = m; s!.info = undefined; bumpLoaded(); } })
@@ -68,7 +68,12 @@ let watching = false;
 export function watchHtml(ms = 1500) {
   if (watching) return;
   watching = true;
-  setInterval(() => { for (const f of slots.keys()) void loadHtml(f, true); }, ms);
+  let looking = false; // (one look at a time: a slow answer must not pile them up)
+  setInterval(() => {
+    if (looking) return;
+    looking = true;
+    void Promise.all([...slots.keys()].map((f) => loadHtml(f, true, true))).finally(() => { looking = false; });
+  }, ms);
 }
 
 export interface HtmlFiles { files: string[]; library: string[] }

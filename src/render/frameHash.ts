@@ -12,6 +12,7 @@ import type { Layer, MediaItem, Project } from '../core/types';
 import { isScriptId } from '../gen/scriptGen';
 import { isHtmlId } from '../gen/htmlGen';
 import { isShaderId } from '../gen/userShaders';
+import { outputOf } from '../core/output';
 
 /** bump when the renderer draws anything differently: every cached frame is redrawn */
 export const RENDER_VERSION = 2;
@@ -73,8 +74,11 @@ export class FrameHasher {
       || m.inp.song !== inp.song || m.inp.shaders !== inp.shaders || m.inp.session !== inp.session) {
       const p = inp.project;
       const c = containerOf(p, inp.comp);
+      const size = outputOf(p, inp.comp);
       const global = js({
-        v: RENDER_VERSION, w: p.width, h: p.height, fps: p.fps, comp: inp.comp, bg: inp.comp ? (c as { background?: string }).background : p.background,
+        v: RENDER_VERSION, w: size.width, h: size.height, fps: size.fps,
+        // (a composition of another size: the ones placed in it may be drawn at the project's)
+        ...(size.width !== p.width || size.height !== p.height ? { pw: p.width, ph: p.height } : {}), comp: inp.comp, bg: inp.comp ? (c as { background?: string }).background : p.background,
         camera: inp.comp ? null : p.camera ?? null, rs: (inp.comp ? (c as { resample?: string }).resample : null) ?? p.resample ?? null, tempo: p.tempo, aud: inp.comp ? auditionOf(p, inp.comp) : 0, tracks: c.tracks.filter((t) => !isAudioTrack(t)),
         settings: inp.settings, song: inp.song,
       });
@@ -85,7 +89,7 @@ export class FrameHasher {
     const memo = this.memo!;
     const p = inp.project;
     const c = containerOf(p, inp.comp);
-    const t = f / p.fps;
+    const t = f / outputOf(p, inp.comp).fps;
     // clips on screen, transitions included (a clip shows past its ends there; its partner's settings matter too)
     let ids = '';
     for (const sp of memo.spans) if (during(t, sp.start, sp.end)) ids += ids ? `,${sp.id}` : sp.id;
@@ -102,6 +106,7 @@ export class FrameHasher {
         if (seen.has(l.id)) return;
         seen.add(l.id);
         parts.push(js(l));
+        if (effectsOf(l).some((e) => e.type === 'screen')) parts.push('pin 2'); // (how a pin is placed: a new number draws those frames again)
         if (l.media) parts.push(js(inp.media.find((x) => x.id === l.media) ?? null));
         if (l.kind === 'comp') { parts.push(js(p.comps ?? null)); shaders = true; if (l.params?.prerender === true && l.comp) parts.push(js(prerenderItem(p, inp.media, l.comp) ?? null)); }
         if (l.gen === 'lyrics') parts.push(js(p.lyrics ?? null));

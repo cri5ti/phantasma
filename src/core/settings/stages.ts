@@ -29,6 +29,14 @@ export const stagesEdit = {
   'edit.lyricNudgeShiftMs': nudge.num('With Shift', 50, { min: 1, max: 2000, step: 5, unit: 'ms' }),
 };
 
+const pn = page('stages-plan', 'app', 'Boards');
+
+export const stagesPlan = {
+  'plan.foldFinished': pn.bool('Fold finished shots when a board opens', true, { help: 'A frame marked done, or with an approved clip and nothing left to judge or make again, shows only its result. A click opens it.' }),
+  'plan.tuckTakes': pn.bool('Put replaced takes away', true, { help: 'A rejected result goes behind “earlier takes” once a newer take of it is there.' }),
+  'plan.shortTexts': pn.bool('Show long texts in short', true, { help: 'A prompt that was used shows only its title, a text over 180 words its first 12 lines. A button shows the rest.' }),
+};
+
 const dw = page('stages-daw', 'app', 'New DAW sessions');
 const blocks = dw.in('Blocks');
 

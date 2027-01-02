@@ -15,6 +15,8 @@ export interface AgentResult {
 export interface ToolCtx {
   /** a line for the agent while the tool is still working (a long wait: what it waits for, how long it may take) */
   progress?: (message: string) => void;
+  /** the tool only waits from here on: what changes meanwhile is not its doing */
+  idle?: () => void;
 }
 
 export interface AgentTool {

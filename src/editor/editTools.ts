@@ -7,6 +7,7 @@
 import type { Draft } from 'immer';
 import { allGenerators, getGen } from '../gen/registry';
 import { effectDef, EFFECTS } from '../comp/effects';
+import { shownTime } from '../comp/effects/screen';
 import { transDef } from '../comp/transDefs';
 import { BLEND_MODES, type Animated, type BlendMode, type Effect, type Keyframe, type Layer, type Modulation, type ParamMap, type Prim, type Track } from '../core/types';
 import { CAMERA_PARAMS } from '../comp/common';
@@ -17,7 +18,9 @@ import { cloneLayer, newCompLayer, newGenLayer, newMediaLayer } from '../core/pr
 import { SCENE3D_GEN } from '../core/scene3dPic';
 import { isRemapped, setRemap, sourceTime } from '../core/remap';
 import { tagsOf } from '../core/tags';
-import { allLayers, canNest, containerOf, fitsTrack, hasInPoint, insertIndex, isAudioClip, isAudioTrack, newTrack, playRate, rippleClamp, rippleSet, trackFree, trimLimits, type Container } from '../core/timeline';
+import { clipsUsing, cutTemplate, fitsTemplate, templateOf, templatesOf } from '../core/templates';
+import { applyTemplate, createTemplate, deleteTemplate, detachTemplate, renameTemplate } from './templateActions';
+import { allLayers, auditionOf, canNest, containerOf, fitsTrack, hasInPoint, insertIndex, isAudioClip, isAudioTrack, newTrack, playRate, rippleClamp, rippleSet, trackFree, trimLimits, type Container } from '../core/timeline';
 import { knownTrans, prevClip, TRANSITIONS } from '../core/transitions';
 import { libraryShaders } from '../gen/userShaders';
 import { stringifyCorners } from '../core/screenTrack';
@@ -26,18 +29,20 @@ import { trackScreen } from './screenActions';
 import { list, seconds, str, type AgentResult, type AgentTool } from './agentTools';
 import { layerDefs } from './dopesheet';
 import { addedEffect, newEffect, removeEffects, worksOn } from './effectActions';
-import { store } from './store';
-import { addTrack, compact, createComp, cur, duplicateComp, deleteClips, deleteTrack, editComp, editTrack, moveTrack, renameComp, showComp, shiftClips, srcSpan } from './tracks';
+import { store, outNow, viewNow } from './store';
+import { addTrack, compact, createComp, cur, duplicateComp, deleteClips, deleteTrack, editComp, editTrack, moveTrack, renameComp, showComp, shiftClipKeys, shiftClips, srcSpan } from './tracks';
 import { addTransition, editTransition, removeTransition, setTransType, transRoom } from './transitionActions';
 import { FX_DEFS, newEffect as newDawEffect, playableFx, presetParams } from '../core/daw';
 import { newAudioLayer, uid } from '../core/project';
-import type { DawEffect, DawFxType } from '../core/types';
+import { BAND_DEFS, bandMap, bandsOf, inRange, soundFxDefs } from '../core/soundFx';
+import type { DawEffect, DawFxType, Project } from '../core/types';
 import { listFiles } from './daw/state';
 import { mixOf, stemDocs } from '../core/stems';
 import { setSound, setSoundGain, soundLength, soundName, splitAudio } from './clipSoundActions';
+import { outputOf } from '../core/output';
 
 const P = () => store.state.project;
-const fps = () => P().fps || 30;
+const fps = () => outNow().fps || 30;
 const fr = (t: number) => onFrame(t, fps());
 const r2 = (x: number) => +x.toFixed(2);
 const r3 = (x: number) => +x.toFixed(3);
@@ -108,6 +113,8 @@ function clipLine(l: Layer, c: Container): string {
   if (l.fadeIn || l.fadeOut) bits.push(`fade ${l.fadeIn || 0}/${l.fadeOut || 0}`);
   if (l.blend !== 'normal') bits.push(l.blend);
   if (l.tag) bits.push(`tag ${l.tag}`);
+  const tpl = templateOf(P(), l);
+  if (tpl) bits.push(`template "${tpl.name}"`);
   if (!l.enabled) bits.push('OFF');
   if (l.solo) bits.push('solo');
   if (l.locked) bits.push('locked');
@@ -128,7 +135,7 @@ export function timelineTool(x: Record<string, unknown>): AgentResult {
   const s = store.state;
   const sel = [...new Set([s.sel.layerId, ...(s.sel.layerIds ?? [])].filter((v): v is string => !!v))];
   const lines = [
-    `Composition ${where()}${store.state.comp ? ` [${store.state.comp}]` : ''}: ${c.duration ? `${t2(c.duration)} s` : ''} · output ${p.width}×${p.height} @ ${p.fps} fps · edit mode ${s.editMode}`,
+    `Composition ${where()}${store.state.comp ? ` [${store.state.comp}]` : ''}: ${c.duration ? `${t2(c.duration)} s` : ''} · output ${outText(p, store.state.comp)} · edit mode ${s.editMode}`,
     `Playhead ${t2(store.time)} s · selected: ${sel.length ? sel.map((id) => `[${id}]`).join(' ') : 'nothing'}${s.comp ? ' · (main timeline: edit_composition open main)' : ''}`,
     `Tags: ${tagsOf(p).map((t) => `${t.n}${t.label ? ` ${t.label}` : ''}`).join(', ')} · footage: ${s.media.length} (edit_list_media) · compositions: ${(p.comps ?? []).map((k) => `[${k.id}] "${k.name}" ${t2(k.duration)} s`).join(', ') || 'none'}`,
     'Tracks, top first (upper tracks draw over lower ones; on one track a later clip draws over an earlier one, an overlap is a transition). AUDIO tracks come last: they hold sound (audio clips), are heard besides the song, and have a level / pan / effects each:',
@@ -183,18 +190,19 @@ export function clipTool(x: Record<string, unknown>): AgentResult {
   for (const l of clipsOf(x.ids)) {
     const c = cur(), p = P();
     const m = l.media ? store.state.media.find((q) => q.id === l.media) : undefined;
-    const lim = trimLimits(l, p, store.state.media);
+    const lim = trimLimits(l, viewNow(), store.state.media);
     out.push(
       `[${l.id}] "${l.name}" — ${sourceText(l)}`,
       `  timing: ${t2(l.start)}–${t2(l.end)} s (${t2(l.end - l.start)} s) on track [${l.track}] "${trackName(c, l.track)}" · fade in ${l.fadeIn} / out ${l.fadeOut} · blend ${l.blend} · ${l.enabled ? 'on' : 'OFF'}${l.solo ? ' · solo' : ''}${l.locked ? ' · locked' : ''}${l.clipBelow ? ' · clip to below' : ''}${l.tag ? ` · tag ${l.tag}` : ''}${l.color ? ` · tint ${l.color}` : ''}`,
       ...(m ? [`  footage: ${m.kind} ${m.width}×${m.height}${m.kind === 'video' ? ` · ${r2(m.duration)} s @ ${m.fps} fps` : ''}`] : []),
       ...(Number.isFinite(lim.maxEnd) ? [`  can be pulled out to ${t2(Math.max(lim.minStart, 0))}…${t2(lim.maxEnd)} s (the source ends there: loop and hold are off)`] : []),
       l.kind === 'gen' ? `  generator: ${getGen(l.gen)?.name ?? l.gen} (${getGen(l.gen)?.category ?? 'unknown'})` : '',
+      ...(templateOf(p, l) ? [`  uses the template [${l.tpl!.id}] "${templateOf(p, l)!.name}": its look and sound settings are the template's (edit_templates)`] : []),
       '  parameters:',
       ...paramLines(l.params, layerDefs(l), all, '    '),
     );
     const sfx = playableFx(l.sound?.fx);
-    if (sfx.length) out.push('  sound effects (applied first to last):', ...sfx.map((e) => `    ${e.type} (${e.on ? 'on' : 'off'}) ${Object.entries(e.params).map(([k, v]) => `${k}=${r3(v)}`).join(' ')}`));
+    if (sfx.length) out.push('  sound effects (applied first to last):', ...sfx.flatMap((e) => [`    ${e.type} (${e.on ? 'on' : 'off'})`, ...paramLines(e.params, soundFxDefs(e.type), all, '      '), ...bandsOf(e).flatMap((b, i) => (b.on ? [`      band ${i + 1} (${b.type}): ${BAND_DEFS.map((d) => `${d.key} ${paramValue(bandMap(b)[d.key], d)}`).join(' · ')}`] : []))]));
     const fx = l.effects ?? [];
     if (fx.length) {
       out.push('  effects (applied first to last):');
@@ -288,6 +296,17 @@ function coerce(def: ParamDef, v: unknown, notes: string[], who: string): Prim {
 
 const MODS = ['rms', 'bass', 'mid', 'high', 'onset', 'centroid', 'beat', 'bar', 'lfo', 'sectionProgress', 'layerProgress'];
 
+/** keyframes as a tool call gives them */
+function readKeys(keys: Record<string, unknown>[], def: ParamDef, notes: string[], who: string, clock: (t: unknown) => number): Animated {
+  const ks = keys.map((k): Keyframe => {
+    const e = k.ease === undefined ? undefined : str(k.ease);
+    if (e !== undefined && !EASINGS.includes(e as never)) throw new Error(`${who}.${def.key}: ease is one of ${EASINGS.join(' | ')}`);
+    return { t: clock(k.t), v: coerce(def, k.v, notes, who), e: (e as Keyframe['e']) ?? (def.inheritEase ? 'linear' : 'easeInOut') };
+  }).sort((p, q) => p.t - q.t);
+  if (!ks.length) throw new Error(`${who}.${def.key}: keys is empty (clear: true drops the animation)`);
+  return { $k: ks };
+}
+
 /** the stored value for what a tool call says about one parameter */
 function nextValue(l: Layer, def: ParamDef, raw: unknown, spec: unknown, o: { at?: number; relative: boolean }, notes: string[], who: string): ParamMap[string] {
   const cur0 = raw as ParamMap[string] | undefined;
@@ -311,15 +330,7 @@ function nextValue(l: Layer, def: ParamDef, raw: unknown, spec: unknown, o: { at
     return baseAt(cur0, o.at !== undefined ? fr(o.at + (o.relative ? l.start : 0)) : first ?? l.start, def.default) as Prim;
   }
   const a: Animated = isAnimated(cur0 as never) ? { ...(cur0 as Animated) } : { v: (cur0 as Prim | undefined) ?? def.default };
-  if (s.keys !== undefined) {
-    const ks = list<Record<string, unknown>>(s.keys).map((k): Keyframe => {
-      const e = k.ease === undefined ? undefined : str(k.ease);
-      if (e !== undefined && !EASINGS.includes(e as never)) throw new Error(`${who}.${def.key}: ease is one of ${EASINGS.join(' | ')}`);
-      return { t: clock(k.t), v: coerce(def, k.v, notes, who), e: (e as Keyframe['e']) ?? (def.inheritEase ? 'linear' : 'easeInOut') };
-    }).sort((p, q) => p.t - q.t);
-    if (!ks.length) throw new Error(`${who}.${def.key}: keys is empty (clear: true drops the animation)`);
-    a.$k = ks;
-  }
+  if (s.keys !== undefined) a.$k = readKeys(list<Record<string, unknown>>(s.keys), def, notes, who, clock).$k;
   if (s.mod !== undefined) {
     if (def.noMod) throw new Error(`${who}.${def.key} cannot be modulated`);
     a.$mod = list<Record<string, unknown>>(s.mod).map((m): Modulation => {
@@ -433,9 +444,11 @@ function readSoundFx(v: unknown, what: string): DawEffect[] {
       fx.params = presetParams(fx.type, pr.params);
     }
     for (const [k, val] of Object.entries(obj(e.params))) {
-      const d = FX_DEFS[fx.type].params.find((p) => p.key === k);
+      const d = soundFxDefs(fx.type).find((p) => p.key === k);
       if (!d) throw new Error(`${who} ${type}: no parameter "${k}" (${FX_DEFS[fx.type].params.map((p) => p.key).join(', ')})`);
-      fx.params[k] = Math.max(d.min, Math.min(d.max, num(val, `${who}.${k}`)));
+      if (typeof val !== 'object' || val === null) { fx.params[k] = inRange(num(val, `${who}.${k}`), d); continue; }
+      if (d.static) throw new Error(`${who} ${type}: "${k}" can't be keyframed (it has one value)`);
+      fx.params[k] = inRange(readKeys(list<Record<string, unknown>>(obj(val).keys), d, [], `${who}.${k}`, (t) => fr(seconds(t, `${who}.${k} key time`))), d);
     }
     return fx;
   });
@@ -657,7 +670,7 @@ export function trimClipTool(x: Record<string, unknown>): AgentResult {
   if (isLocked(c, l)) throw new Error(`clip [${l.id}] is locked`);
   if (x.start === undefined && x.end === undefined && x.duration === undefined) throw new Error('give start, end or duration');
   const f = fps(), frame = 1 / f;
-  const { minStart, maxEnd } = trimLimits(l, P(), store.state.media);
+  const { minStart, maxEnd } = trimLimits(l, viewNow(), store.state.media);
   const notes: string[] = [];
   let ns = x.start !== undefined ? fr(seconds(x.start, 'start')) : l.start;
   const lo = Math.max(0, minStart);
@@ -720,6 +733,7 @@ export function splitClipTool(x: Record<string, unknown>): AgentResult {
       piece.end = t;
       piece.fadeOut = 0;
       right.fadeIn = 0;
+      cutTemplate(piece, right);
       d.layers.push(right as Draft<Layer>);
       d.groups?.forEach((g) => { if (g.layerIds.includes(l.id)) g.layerIds.push(right.id); });
       ids.push(right.id);
@@ -751,20 +765,11 @@ export function duplicateClipsTool(x: Record<string, unknown>): AgentResult {
       }
       d.layers.push(copy as Draft<Layer>);
       // (the clone keeps the original's keys at the original's times: they move with the copy)
-      shiftClipKeysBy(d, copy.id, dt);
+      const k = d.layers.find((q) => q.id === copy.id);
+      if (k) shiftClipKeys(k as Layer, dt);
     }
   });
   return { content: `Copied ${ls.length} clip(s)${dt ? ` ${dt > 0 ? '+' : ''}${t2(dt)} s` : ''}: ${copies.map((k) => `[${k.from.id}] → [${k.copy.id}] on "${trackName(cur(), k.copy.track)}"`).join(', ')}.`, summary: `duplicated ${ls.length} clip(s)` };
-}
-
-/** shift the keyframes of one clip (the copy was made at its original times) */
-function shiftClipKeysBy(d: Draft<Container>, id: string, dt: number) {
-  const l = d.layers.find((q) => q.id === id);
-  if (!l || !dt) return;
-  const shift = (m: ParamMap) => { for (const v of Object.values(m)) if (isAnimated(v as never) && (v as Animated).$k) (v as Animated).$k!.forEach((k) => { k.t = r3(k.t + dt); }); };
-  shift(l.params as ParamMap);
-  l.masks.forEach((m) => shift(m.params as ParamMap));
-  (l.effects ?? []).forEach((e) => shift(e.params as ParamMap));
 }
 
 export function deleteClipsTool(x: Record<string, unknown>): AgentResult {
@@ -822,7 +827,7 @@ export async function pinScreenTool(x: Record<string, unknown>): Promise<AgentRe
     corners = [0, 1, 2, 3].map((i) => [a[i * 2], a[i * 2 + 1]] as XY);
   }
   const at = x.at === undefined ? store.time : seconds(x.at, 'at');
-  const ref = sourceTime(src, at, item.duration);
+  const ref = shownTime(src, item, at);
   const e = (l.effects ?? []).find((q) => q.type === 'screen');
   let id = e?.id ?? '';
   edit(`Pin ${l.name} onto a screen`, (c) => {
@@ -834,7 +839,7 @@ export async function pinScreenTool(x: Record<string, unknown>): Promise<AgentRe
     id = fx.id;
     fx.enabled = true;
     if (fx.params.source !== src.id) { fx.params.source = src.id; delete fx.params.data; delete fx.params.dataNext; if (!corners) delete fx.params.corners; }
-    if (corners) { fx.params.corners = stringifyCorners(corners); fx.params.ref = Math.round(ref * 1000) / 1000; }
+    if (corners) { fx.params.corners = stringifyCorners([{ t: ref, c: corners }]); delete fx.params.ref; }
     for (const k of ['margin', 'below', 'grow'] as const) if (x[k] !== undefined) fx.params[k] = num(x[k], k);
   });
   const l2 = clipOf(l.id), fx = effectOf(l2, id);
@@ -961,16 +966,44 @@ export function tracksTool(x: Record<string, unknown>): AgentResult {
   throw new Error('action is add | rename | delete | move | set | compact');
 }
 
+const outText = (p: Project, comp: string | null) => {
+  const o = outputOf(p, comp), c = comp ? p.comps?.find((k) => k.id === comp) : undefined;
+  return `${o.width}×${o.height} @ ${o.fps} fps${c ? (c.width || c.height || c.fps ? ' (its own)' : ' (the project\'s)') : ''}`;
+};
+
+/** width, height and fps of a composition, as the tool got them: a number, or "project" to go back to the project's */
+function ownOutput(x: Record<string, unknown>) {
+  const out: Partial<Record<'width' | 'height' | 'fps', number | null>> = {};
+  for (const [k, lo, hi] of [['width', 16, 16384], ['height', 16, 16384], ['fps', 1, 240]] as const) {
+    if (x[k] === undefined) continue;
+    if (x[k] === null || str(x[k]).trim() === 'project') { out[k] = null; continue; }
+    const n = num(x[k], k);
+    if (n < lo || n > hi || (k !== 'fps' && !Number.isInteger(n))) throw new Error(`${k} is a ${k === 'fps' ? 'number' : 'whole number'} ${lo}–${hi}, or "project"`);
+    out[k] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+const applyOutput = (c: { width?: number; height?: number; fps?: number }, o: ReturnType<typeof ownOutput>) => {
+  for (const [k, v] of Object.entries(o ?? {}) as ['width' | 'height' | 'fps', number | null][]) { if (v === null) delete c[k]; else c[k] = v; }
+};
+
 export function compositionTool(x: Record<string, unknown>): AgentResult {
   const action = str(x.action);
+  const own = ownOutput(x);
+  // the song second its 0 plays when it is open or rendered on its own (null: worked out again)
+  const aud = x.audition === undefined ? undefined : str(x.audition) === 'auto' ? null : r3(Math.max(0, seconds(x.audition, 'audition')));
+  const setAud = (id: string) => { if (aud !== undefined) editComp(id, (q) => { if (aud === null) delete q.audition; else q.audition = aud; }); };
+  const heard = (id: string) => { const at = auditionOf(P(), id); return at ? `, plays the song from ${t2(at)} s` : ''; };
   const find = (v: unknown) => { const r = str(v).trim(); return P().comps?.find((k) => k.id === r) ?? P().comps?.find((k) => k.name.toLowerCase() === r.toLowerCase()); };
   if (action === 'create') {
     const d = x.duration === undefined ? 8 : num(x.duration, 'duration');
     if (d < 0.1) throw new Error('duration is at least 0.1 s');
     const id = createComp(x.name !== undefined ? str(x.name) : undefined, d);
+    if (own) editComp(id, (q) => applyOutput(q, own));
+    setAud(id);
     const made = P().comps?.find((k) => k.id === id)?.name ?? '';
     const renamed = x.name !== undefined && made !== str(x.name) ? ` (the name "${str(x.name)}" was taken)` : '';
-    return { content: `Created composition [${id}] "${made}"${renamed}, ${t2(d)} s. Open it (edit_composition, action open) to edit it; edit_add_clips comp places it.`, summary: 'created a composition' };
+    return { content: `Created composition [${id}] "${made}"${renamed}, ${t2(d)} s, ${outText(P(), id)}${heard(id)}. Open it (edit_composition, action open) to edit it; edit_add_clips comp places it.`, summary: 'created a composition' };
   }
   if (action === 'duplicate') {
     // the one named, else the open one ("main" = the main timeline); the copy is a new composition, nothing is opened
@@ -981,6 +1014,8 @@ export function compositionTool(x: Record<string, unknown>): AgentResult {
     const made = id ? P().comps?.find((k) => k.id === id) : undefined;
     if (!made) throw new Error('nothing to duplicate');
     if (x.name !== undefined && str(x.name).trim()) renameComp(made.id, str(x.name).trim());
+    if (own) editComp(made.id, (q) => applyOutput(q, own));
+    setAud(made.id);
     const nm = P().comps?.find((k) => k.id === made.id)?.name ?? made.name;
     return { content: `Duplicated ${src ? `"${src.name}"` : 'the main timeline'} as composition [${made.id}] "${nm}", ${t2(made.duration)} s, with its own copy of every clip, track and group (compositions it places stay shared). Open it (action open) to edit it.`, summary: `duplicated ${src?.name ?? 'main'}` };
   }
@@ -998,14 +1033,16 @@ export function compositionTool(x: Record<string, unknown>): AgentResult {
   if (action === 'set') {
     const k = x.comp !== undefined ? find(x.comp) : store.state.comp ? P().comps?.find((q) => q.id === store.state.comp) : undefined;
     if (!k) throw new Error(x.comp !== undefined ? `no composition "${str(x.comp)}"` : 'the main timeline has no such properties (edit_set_project); name a composition');
-    if (x.name === undefined && x.duration === undefined && x.background === undefined) throw new Error('give name, duration or background');
+    if (x.name === undefined && x.duration === undefined && x.background === undefined && !own && aud === undefined) throw new Error('give name, duration, background, width, height, fps or audition');
     if (x.name !== undefined) renameComp(k.id, str(x.name));
     if (x.duration !== undefined || x.background !== undefined) {
       const d = x.duration === undefined ? undefined : num(x.duration, 'duration');
       if (d !== undefined && d < 0.1) throw new Error('duration is at least 0.1 s');
       editComp(k.id, (q) => { if (d !== undefined) q.duration = r3(d); if (x.background !== undefined) { if (str(x.background)) q.background = str(x.background); else delete q.background; } });
     }
-    return { content: `Composition [${k.id}] is now "${P().comps?.find((q) => q.id === k.id)?.name}", ${t2(P().comps?.find((q) => q.id === k.id)?.duration ?? 0)} s.`, summary: 'set a composition' };
+    if (own) editComp(k.id, (q) => applyOutput(q, own));
+    setAud(k.id);
+    return { content: `Composition [${k.id}] is now "${P().comps?.find((q) => q.id === k.id)?.name}", ${t2(P().comps?.find((q) => q.id === k.id)?.duration ?? 0)} s, ${outText(P(), k.id)}${heard(k.id)}.`, summary: 'set a composition' };
   }
   throw new Error('action is open | create | duplicate | set');
 }
@@ -1059,7 +1096,7 @@ export async function listSoundsTool(x: Record<string, unknown>): Promise<AgentR
   const part = (head: string, files: string[]) => (files.filter(hit).length ? [`${head}:`, ...files.filter(hit).map((s) => `  ${s}`)] : []);
   const lines = [
     ...part('Stem audios (DAW sessions that play as one sound; the person edits their stems in the DAW stage)', stemDocs(store.state.project).map(mixOf)),
-    ...part('Sounds (audio/)', f.sounds ?? []), ...part('Project folder', f.audio), ...part('Stems', f.stems),
+    ...part('Sounds in the media folders', f.sounds ?? []), ...part('Project folder', f.audio), ...part('Stems', f.stems),
     ...part('Sound split off videos', (store.state.project.layers.concat(...(store.state.project.comps ?? []).map((k) => k.layers))).flatMap((l) => (l.kind === 'video' && l.sound?.src && !l.sound.src.startsWith('wave:') ? [l.sound.src] : [])).filter((s, i, a) => a.indexOf(s) === i)),
   ];
   return { content: lines.length ? `${lines.join('\n')}\nPut one on the timeline with edit_add_audio (file = the path). A video's own sound: edit_split_audio.` : 'No sound files in the project yet (the Import panel takes them; an audio clip can also come from a video: edit_split_audio).', summary: 'listed the sounds' };
@@ -1134,6 +1171,57 @@ export async function splitAudioTool(x: Record<string, unknown>): Promise<AgentR
   };
 }
 
+// ---- templates ----------------------------------------------------------------------------------------------------
+
+function templateRef(v: unknown) {
+  const r = str(v).trim(), all = templatesOf(P());
+  const t = all.find((x) => x.id === r) ?? all.find((x) => x.name.toLowerCase() === r.toLowerCase());
+  if (!t) throw new Error(`no template "${r}" (${all.length ? all.map((x) => `[${x.id}] "${x.name}"`).join(', ') : 'the project has none: action create'})`);
+  return t;
+}
+
+export function templatesTool(x: Record<string, unknown>): AgentResult {
+  const action = str(x.action);
+  if (action === 'list') {
+    const all = templatesOf(P());
+    const line = (t: (typeof all)[number]) => `[${t.id}] "${t.name}" · for ${t.kind === 'audio' ? 'audio' : 'picture'} clips · fade ${t.fadeIn}/${t.fadeOut}${Object.keys(t.params).length ? ` · ${Object.keys(t.params).join(', ')}` : ''}${t.effects?.length ? ` · fx: ${t.effects.map((e) => e.type).join(', ')}` : ''}${t.masks?.length ? ` · ${t.masks.length} mask(s)` : ''}${t.sound?.fx?.length ? ` · sound fx: ${t.sound.fx.map((f) => f.type).join(', ')}` : ''} · used by ${clipsUsing(P(), t.id).map((l) => `[${l.id}]`).join(' ') || 'no clip'}`;
+    return { content: all.length ? all.map(line).join('\n') : 'No templates yet (action create, from a clip).', summary: `listed ${all.length} template(s)` };
+  }
+  if (action === 'create') {
+    const l = clipOf(x.id), name = str(x.name).trim() || l.name;
+    const id = createTemplate(l.id, name);
+    return { content: `Template [${id}] "${name}" made from [${l.id}], which uses it now.`, summary: `made the template “${name}”` };
+  }
+  if (action === 'rename' || action === 'delete') {
+    const t = templateRef(x.template);
+    if (action === 'delete') { const n = clipsUsing(P(), t.id).length; deleteTemplate(t.id); return { content: `Deleted template "${t.name}"; ${n} clip(s) keep its settings as their own.`, summary: `deleted the template “${t.name}”` }; }
+    if (!str(x.name).trim()) throw new Error('name is empty');
+    renameTemplate(t.id, str(x.name));
+    return { content: `Template [${t.id}] is now "${str(x.name).trim()}".`, summary: 'renamed a template' };
+  }
+  if (action !== 'use' && action !== 'detach') throw new Error('action is list, create, use, detach, rename or delete');
+  const t = action === 'use' ? templateRef(x.template) : undefined;
+  const { ok, note } = editable(clipsOf(x.ids));
+  const fit = ok.filter((l) => (t ? fitsTemplate(t, l) : !!l.tpl)), rest = ok.filter((l) => !fit.includes(l));
+  if (!fit.length) throw new Error([t ? `"${t.name}" is for ${t.kind === 'audio' ? 'audio' : 'picture'} clips` : 'none of these clips uses a template', note].filter(Boolean).join('. '));
+  if (t) applyTemplate(fit.map((l) => l.id), t.id); else detachTemplate(fit.map((l) => l.id));
+  const ids = fit.map((l) => `[${l.id}]`).join(', ');
+  return { content: `${t ? `${ids} now use${fit.length === 1 ? 's' : ''} "${t.name}"` : `Detached ${ids}: they keep their settings`}.${rest.length ? `\nLeft alone (${t ? 'the other kind of clip' : 'no template'}): ${rest.map((l) => `[${l.id}]`).join(', ')}.` : ''}${note ? `\n${note}` : ''}`, summary: t ? `used “${t.name}” on ${fit.length} clip(s)` : `detached ${fit.length} clip(s)` };
+}
+
+/** runs a tool, and says so when it wanted to change what a clip's template sets */
+const withTemplates = (run: (x: Record<string, unknown>) => AgentResult | Promise<AgentResult>): AgentTool['run'] => async (x) => {
+  store.blocked = [];
+  store.throughTemplates = x.template === true;
+  let r: AgentResult;
+  try { r = await run(x); } finally { store.throughTemplates = false; }
+  const left = [...new Map(store.blocked.map((l) => [l.id, l])).values()];
+  store.blocked = [];
+  if (!left.length) return r;
+  const who = left.map((l) => `[${l.id}] (template "${templateOf(P(), l)?.name}")`).join(', ');
+  return { ...r, content: `NOT CHANGED on ${who}: that is set by the template the clip uses. Call again with template: true to change the template, and so every clip that uses it, or detach the clip first (edit_templates).\n${r.content}`, summary: `${r.summary} (not on ${left.length} clip(s) with a template)` };
+};
+
 // ---- the list -----------------------------------------------------------------------------------------------------
 
 const RUN: Record<string, (x: Record<string, unknown>) => AgentResult | Promise<AgentResult>> = {
@@ -1152,6 +1240,7 @@ const RUN: Record<string, (x: Record<string, unknown>) => AgentResult | Promise<
   edit_delete_clips: deleteClipsTool,
   edit_set_clips: setClipsTool,
   edit_set_params: setParamsTool,
+  edit_templates: templatesTool,
   edit_add_effect: addEffectTool,
   edit_set_effect: setEffectTool,
   edit_pin_screen: pinScreenTool,
@@ -1166,6 +1255,6 @@ const RUN: Record<string, (x: Record<string, unknown>) => AgentResult | Promise<
 export const EDIT_TOOLS_ALL: (AgentTool & { readOnly?: boolean })[] = EDIT_TOOL_SPECS.map((s) => {
   const run = RUN[s.name];
   if (!run) throw new Error(`edit tool ${s.name} has no implementation`);
-  return { ...s, run: run as AgentTool['run'] };
+  return { ...s, run: withTemplates(run) };
 });
 

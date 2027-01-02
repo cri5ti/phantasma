@@ -26,6 +26,7 @@ export function useZoomPan(min = 1) {
   minRef.current = min;
   const viewRef = useRef<HTMLDivElement>(null);   // clipping viewport (its box = the unzoomed picture area)
   const zoomRef = useRef<HTMLDivElement>(null);   // transformed content
+  const twinRef = useRef<HTMLDivElement>(null);   // a second picture of the same size beside it, moved along (compare)
   // the gesture as made (unsnapped) and what is shown (snapped, clamped)
   const st = useRef({ z: 1, x: 0, y: 0 });
   const shown = useRef({ z: 1, x: 0, y: 0 });
@@ -56,6 +57,7 @@ export function useZoomPan(min = 1) {
     if (z === 1) { x = 0; y = 0; }
     shown.current = { z, x, y };
     el.style.transform = z === 1 ? '' : `translate(${x}px, ${y}px) scale(${z})`;
+    if (twinRef.current) twinRef.current.style.transform = el.style.transform;
     v.classList.toggle('zoomed', z !== 1);
     setZoomState((prev) => (Math.abs(prev - z) > 0.005 || (z === 1) !== (prev === 1) ? z : prev));
   }, []);
@@ -129,7 +131,7 @@ export function useZoomPan(min = 1) {
     const onDown = (e: PointerEvent) => {
       if (shown.current.z === 1 || (e.button !== 0 && e.button !== 1)) return;
       // (a transform handle or a mask point takes the left button; the middle one still pans over it)
-      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit, .mask-overlay` : INTERACTIVE)) return;
+      if ((e.target as Element).closest?.(e.button === 0 ? `${INTERACTIVE}, .xf-hit, .mask-overlay, .area-overlay` : INTERACTIVE)) return;
       e.preventDefault();
       settle();
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -186,5 +188,5 @@ export function useZoomPan(min = 1) {
     return 1 / (fit * (window.devicePixelRatio || 1));
   }, []);
 
-  return { viewRef, zoomRef, zoom, reset, zoomTo, actualSize };
+  return { viewRef, zoomRef, twinRef, zoom, reset, zoomTo, actualSize };
 }

@@ -1,9 +1,11 @@
 // The frame grid. Times are stored in seconds, but a composition only ever shows whole frames: frame f is on screen from
 // f/fps up to (not including) (f+1)/fps. Clip edges, fades, transition sides and keyframes sit exactly on that grid, and
 // a clip covers [start, end): one ending where the next starts hands over on that frame.
+import { mapSoundFx, soundFxOf } from './soundFx';
 import { effectsOf } from './effects';
 import { isAnimated } from './params';
 import type { Comp, Keyframe, Layer, ParamMap, Project } from './types';
+import { compOutput } from './output';
 
 /** float noise in times worked out from other times (s) */
 const EPS = 1e-6;
@@ -81,6 +83,12 @@ function alignLayer(l: Layer, fps: number, tail: [number, number]): Layer {
   if (Array.isArray(l.masks)) put('masks', alignList(l.masks, fps));
   const fx = effectsOf(l);
   if (fx.length && fx === l.effects) put('effects', alignList(fx, fps));
+  if (l.sound && soundFxOf(l).length) {
+    const list = l.sound.fx!.map((f) => (f && typeof f === 'object' ? { ...f, ...(Array.isArray(f.bands) ? { bands: [...f.bands] } : {}) } : f));
+    let moved = false;
+    mapSoundFx(list, (m) => { const q = alignKeys(m, fps); if (q !== m) moved = true; return q; });
+    if (moved) put('sound', { ...l.sound, fx: list });
+  }
   return Object.keys(patch).length ? { ...l, ...patch } : l;
 }
 
@@ -124,7 +132,11 @@ export function alignProject(p: Project, before?: Project): Project {
     if (camera !== out.camera) out = { ...out, camera };
   }
   if (out.comps?.length) {
-    let comps = out.comps.map((c) => alignContainer(c, fps, was?.comps?.find((x) => x.id === c.id)));
+    let comps = out.comps.map((c) => {
+      // (each on its own frame grid: a composition can have its own rate)
+      const rate = compOutput(p, c).fps, old = before?.comps?.find((x) => x.id === c.id);
+      return alignContainer(c, rate, old && compOutput(before!, old).fps === rate ? old : undefined);
+    });
     if (was?.comps && comps.length === was.comps.length && comps.every((c, i) => c === was.comps![i])) comps = was.comps;
     else if (comps.every((c, i) => c === out.comps![i])) comps = out.comps;
     if (comps !== out.comps) out = { ...out, comps };

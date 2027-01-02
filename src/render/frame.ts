@@ -34,6 +34,7 @@ import { cssOps, gradeOps, type LookOp } from './look';
 import { setSourceFrame } from './sourceFrames';
 import { reportProblem } from './problems';
 import { sizeOf, type Buf, type Compositor, type Tex } from './gl';
+import { compOutput } from '../core/output';
 
 /** nesting deeper than this renders nothing (guards against comp loops) */
 export const MAX_DEPTH = 6;
@@ -654,8 +655,9 @@ export function compFrame(layer: Layer, env: Env, ec: ReturnType<typeof evalCtx>
     : nearFrame(into < 0 ? Math.max(0, off + into) : off + (loop ? nearFrame(into, fps) % period : into), fps);
   // the parent clock runs `dt` ahead of the comp's: song-time views shift by it
   const dt = env.t - local;
+  const size = compOutput(env.project!, sub); // (its own, else the project's; its frames are the playing timeline's)
   const inner: Env = {
-    ...env, t: local, layers: sub.layers, depth: depth + 1, camAt: undefined,
+    ...env, W: size.width, H: size.height, t: local, layers: sub.layers, depth: depth + 1, camAt: undefined,
     warp: remap ? sourceRate(layer, env.t) * (env.warp ?? 1) : env.warp,
     audio: env.audio?.shifted(dt) ?? null, tempo: env.tempo.shifted(dt), lyrics: shiftLyrics(env.lyrics, dt),
   };
@@ -674,8 +676,8 @@ function compExposures(layer: Layer, env: Env) {
 }
 
 /**
- * A composition placed as a clip: its clips drawn on the comp's local clock into a picture the size of the stage (its
- * background inside), which then gets this clip's look, transform, opacity, blend and masks. A precomposed one also
+ * A composition placed as a clip: its clips drawn on the comp's local clock into a picture of the comp's own size (its
+ * background inside), which is fitted into the stage (Fit, Focus) and then gets this clip's look, transform, opacity, blend and masks. A precomposed one also
  * goes through the clip's pixel effects and motion blur, like footage.
  */
 function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerArgs, o: DrawOpts): Buf {
@@ -695,7 +697,10 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
     return { tex: buf, owned: buf };
   })!;
   const inner = average.owned!;
+  // its picture, and where that sits on the stage
+  const own = { W: frames[0].inner.W, H: frames[0].inner.H };
   const stage = { x: 0, y: 0, w: env.W, h: env.H };
+  const rect = mediaRect(evalParams(layer.params, COMP_PARAMS, ec), own.W, own.H, env.W, env.H);
   const mask = look ? null : buildMask(layer, below, env, o.maskScale);
   const maskM = maskMatrix(cam, c.depth, env, o.scale);
   const blendMode = look || alone ? 'normal' : blendOf(layer);
@@ -703,9 +708,9 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
   const M = mul3(camOf(cam, c.depth, env.W, env.H), pin ? mul3(pin, layerHomography(c as LayerXform, env.W, env.H)) : layerHomography(c as LayerXform, env.W, env.H));
   const mfx = pre && !look ? motionEffect(layer) : undefined;
   const mv = mfx ? evalParams(mfx.params, MOTION_PARAMS, ec) : null;
-  const blur = mv ? planBlur({ t: env.t, fps: env.fps, v: mv, at: mediaPlacement(layer, env, cam, !!mv.camera, stage, false), W: env.W, H: env.H, k: o.genScale }) : null;
+  const blur = mv ? planBlur({ t: env.t, fps: env.fps, v: mv, at: mediaPlacement(layer, env, cam, !!mv.camera, rect, false), W: env.W, H: env.H, k: o.genScale }) : null;
   if (!pre || (!fx.pixel.length && !blur && !look)) {
-    const out = placeOnto(acc, o, inner, stage, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
+    const out = placeOnto(acc, o, inner, rect, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
     gl.release(inner);
     return out;
   }
@@ -714,7 +719,7 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
   gl.release(inner);
   const g = scratch(`${layer.id}:pre`, snap.width, snap.height);
   g.drawImage(snap, 0, 0);
-  effectsOnCanvas(g.canvas, layer, env, fx.pixel, look === 'matte');
+  effectsOnCanvas(g.canvas, layer, { ...env, ...own }, fx.pixel, look === 'matte');
   if (look) setSourceFrame(layer.id, g.canvas, g.canvas.width, g.canvas.height);
   if (blur) {
     const placed = applyMotionBlur(g.canvas, g.canvas.width, g.canvas.height, blur);
@@ -722,5 +727,5 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
     return placeOnto(acc, o, tex, stage, [1, 0, 0, 0, 1, 0, 0, 0, 1], lookOf(c, fx.filters, c.blur * Math.abs(c.scale)), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
   }
   const tex = gl.upload(`pre:${layer.id}`, g.canvas);
-  return placeOnto(acc, o, tex, stage, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
+  return placeOnto(acc, o, tex, rect, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
 }

@@ -4,6 +4,8 @@
 //   pictures, videos   → footage in a media folder (+ scan), no question
 //   audio              → "main song?": the song (analysed: loudness, bands, beats, sections; the project takes its
 //                        length and tempo from it) or a stem (a track in the DAW)
+//                        … or a sound: listed in the Media and nothing else, or also a clip on the timeline (files in the media
+//                        folder that was open, else media/audio/)
 //                        … or, several at once, ONE audio clip: a stem audio (a folder in the media, its stems edited in the DAW:
 //                        core/stems.ts)
 //   .zip               → unpacked on the server: audio → stems/ (DAW tracks), pictures / videos → footage;
@@ -28,8 +30,8 @@ import { scanFootage } from './mediaActions';
 /** (`folder`: a dropped folder holding several sound files: it becomes a stem audio, one item of the media) */
 export type Kind = 'footage' | 'audio' | 'zip' | 'folder' | 'unsupported';
 /** what an audio file / a zip becomes */
-/** (`sound`: an audio clip on the timeline, saved in audio/; `one`: stems as one audio clip, a stem audio) */
-export type Role = 'song' | 'stem' | 'stems' | 'stems+song' | 'sound' | 'one';
+/** (`sound`: an audio clip on the timeline, its file in the media; `media`: only the file in the media; `one`: stems as one audio clip, a stem audio) */
+export type Role = 'song' | 'stem' | 'stems' | 'stems+song' | 'sound' | 'media' | 'one';
 export type Phase = 'ask' | 'waiting' | 'uploading' | 'unpacking' | 'analysing' | 'mixing' | 'scanning' | 'done' | 'error';
 
 export interface ImportItem {
@@ -76,6 +78,8 @@ const set = (p: Partial<ImportState>) => { st = { ...st, ...p }; subs.forEach((f
 const files = new Map<number, File>();
 /** a dropped folder's sound files, and the media folder that was open when it arrived */
 const folders = new Map<number, { files: File[]; into: string | null }>();
+/** the media folder that was open when a sound file arrived (null: the usual one) */
+const openDirs = new Map<number, string | null>();
 let seq = 0;
 
 export const importState = () => st;
@@ -102,6 +106,7 @@ export function importFiles(list: File[], o: { sound?: Spot; /** where they were
     const id = ++seq;
     files.set(id, f);
     const base = { id, name: f.name || 'pasted file', size: f.size, kind, pct: null, detail: '' };
+    if (kind === 'audio') openDirs.set(id, pasteTarget.dir);
     // dropped on an audio track: a sound for the timeline, no question
     if (kind === 'audio' && o.sound) { spots.set(id, o.sound); return { ...base, phase: 'waiting' as const, role: 'sound' as const, goto: 'edit' as const }; }
     if (kind === 'unsupported') return { ...base, phase: 'error' as const, error: `${ext(f.name) ? `.${ext(f.name)}` : 'this kind of file'} isn't something phantasma can import` };
@@ -112,7 +117,8 @@ export function importFiles(list: File[], o: { sound?: Spot; /** where they were
   set({ items: [...added, ...st.items], open: true });
   const footage = added.filter((i) => i.kind === 'footage');
   if (footage.length) void enqueue(() => runFootage(footage.map((i) => i.id)));
-  for (const i of added) if (i.role === 'sound') void enqueue(() => runAudio(i.id, 'sound'));
+  const sounds = added.filter((i) => i.role === 'sound').map((i) => i.id);
+  if (sounds.length) void enqueue(() => runSounds(sounds, true));
 }
 
 // ---- dropped folders ------------------------------------------------------------------------------------------------
@@ -183,12 +189,20 @@ export function choose(id: number, role: Role) {
   const it = st.items.find((i) => i.id === id);
   if (!it || it.phase !== 'ask') return;
   patch(id, { phase: 'waiting', role, error: undefined });
-  void enqueue(() => (it.kind === 'zip' ? runZip(id, role) : runAudio(id, role)));
+  void enqueue(() => (it.kind === 'zip' ? runZip(id, role) : role === 'sound' || role === 'media' ? runSounds([id], role === 'sound') : runAudio(id, role)));
 }
 
 /** the same answer for every audio file still waiting for one */
 export function chooseAll(role: 'song' | 'stem') {
   for (const i of st.items) if (i.phase === 'ask' && i.kind === 'audio') choose(i.id, role);
+}
+
+/** every audio file still waiting for an answer goes in the Media as a sound of its own */
+export function chooseSounds() {
+  const ids = st.items.filter((i) => i.phase === 'ask' && i.kind === 'audio').map((i) => i.id);
+  if (!ids.length) return;
+  for (const id of ids) patch(id, { phase: 'waiting', role: 'media', error: undefined });
+  void enqueue(() => runSounds(ids, false));
 }
 
 /** the audio files still waiting for an answer become one stem audio: a clip on the timeline, a track each in the DAW */
@@ -272,12 +286,13 @@ export function removeItem(id: number) {
   if (!it || itemActive(it)) return;
   files.delete(id);
   folders.delete(id);
+  openDirs.delete(id);
   set({ items: st.items.filter((i) => i.id !== id) });
 }
 
 export function clearFinished() {
   const gone = st.items.filter((i) => i.phase === 'done' || (i.phase === 'error' && i.kind === 'unsupported'));
-  gone.forEach((i) => { files.delete(i.id); folders.delete(i.id); });
+  gone.forEach((i) => { files.delete(i.id); folders.delete(i.id); openDirs.delete(i.id); });
   set({ items: st.items.filter((i) => !gone.includes(i)) });
 }
 
@@ -337,6 +352,39 @@ const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // re
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
+/** sound files into the media, each on its own (and, with `place`, each a clip on the timeline), then one scan that lists them */
+async function runSounds(ids: number[], place: boolean) {
+  const paths = new Map<number, string>();
+  for (const id of ids) {
+    const f = files.get(id);
+    if (!f) continue;
+    try {
+      patch(id, { phase: 'uploading', pct: 0, detail: '' });
+      const dir = openDirs.get(id);
+      const { path } = await put(`api/import/audio?${new URLSearchParams({ name: f.name, as: 'sound', ...(dir ? { dir } : {}) })}`, f, (pct) => patch(id, { pct }));
+      paths.set(id, path);
+      if (!place) { patch(id, { phase: 'scanning', pct: null, detail: 'waiting for the media scan' }); continue; }
+      const spot = spots.get(id) ?? { at: store.time };
+      spots.delete(id);
+      const made = await addAudioClips([path], { at: spot.at, track: spot.track });
+      if (!made.length) throw new Error(`${path} could not be read as sound`);
+      patch(id, { phase: 'done', pct: null, result: `an audio clip on the timeline · ${path}`, goto: 'edit' });
+    } catch (e) { fail(id, e); }
+  }
+  if (!paths.size) return;
+  const item = (p: string) => store.state.media.find((m: MediaItem) => m.src === p);
+  await scanFootage();
+  // a scan that was already running may have listed the folders before these files landed: once more
+  if ([...paths.values()].some((p) => !item(p))) await scanFootage();
+  if (place) return;
+  for (const [id, p] of paths) {
+    if (item(p)) patch(id, { phase: 'done', pct: null, detail: '', result: `in the Media · ${p}`, goto: 'media' });
+    else fail(id, new Error(`${p} was written but the media scan didn't pick it up`));
+  }
+  const first = [...paths.values()].map(item).find(Boolean);
+  if (first) store.set({ mediaSel: first.id });
+}
+
 async function runAudio(id: number, role: Role) {
   const f = files.get(id);
   if (!f) return;
@@ -350,15 +398,8 @@ async function runAudio(id: number, role: Role) {
       patch(id, { phase: 'done', pct: null, result: `a track of ‘${doc.name}’ · ${paths[0]}` });
       return;
     }
-    const q = new URLSearchParams({ name: f.name, as: role === 'song' ? 'song' : role === 'sound' ? 'sound' : 'stem' });
+    const q = new URLSearchParams({ name: f.name, as: role === 'song' ? 'song' : 'stem' });
     const { path } = await put(`api/import/audio?${q}`, f, (pct) => patch(id, { pct }));
-    if (role === 'sound') {
-      const spot = spots.get(id) ?? { at: store.time };
-      spots.delete(id);
-      const made = await addAudioClips([path], { at: spot.at, track: spot.track });
-      patch(id, { phase: made.length ? 'done' : 'error', pct: null, result: `an audio clip on the timeline · ${path}`, error: made.length ? undefined : `${path} could not be read as sound`, goto: 'edit' });
-      return;
-    }
     if (role === 'stem') {
       await stemsIn([path]);
       patch(id, { phase: 'done', pct: null, result: `a track in the DAW · ${path}`, goto: 'daw' });

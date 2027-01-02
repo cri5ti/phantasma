@@ -1,10 +1,10 @@
 // Video clips' sound in Web Audio: the sound files decoded (a Wave edit rendered from its pieces), and the stretches
 // core/clipSound.ts finds scheduled on a context: live under the preview's song, or offline into the export's mix.
-import type { SoundSeg } from '../core/clipSound';
+import { fxSpans, type SoundSeg } from '../core/clipSound';
 import type { DawEffect, Project } from '../core/types';
 import { mixVer } from '../core/stems';
 import { editSources, renderEdit, cleanEdit, type Pcm } from '../core/wave';
-import { createFx, dbToGain, type FxInst } from '../editor/daw/effects';
+import { createFx, dbToGain, type AutoSpan, type FxInst } from '../editor/daw/effects';
 import { getSetting } from '../editor/settingsStore';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
@@ -78,14 +78,16 @@ export function scheduleSegs(ctx: BaseAudioContext, dest: AudioNode, segs: Sound
   const srcs: AudioBufferSourceNode[] = [];
   const made: AudioNode[] = [];
   const fxs: FxInst[] = [];
-  /** `list` as a chain that ends in `out`: the node to play into */
-  const chain = (list: DawEffect[], out: AudioNode): AudioNode => {
+  /** the keyframes' clock over the stretches that play through one chain, on the context's time */
+  const spansOf = (mine: SoundSeg[]): AutoSpan[] => fxSpans(mine).map((x) => ({ when: when(x.t0), until: when(x.t1), at: x.local, rate: x.flow }));
+  /** `list` as a chain that ends in `out`, for these stretches: the node to play into */
+  const chain = (list: DawEffect[], out: AudioNode, mine: SoundSeg[]): AudioNode => {
     const head = ctx.createGain();
     let prev: AudioNode = head;
     made.push(head);
     for (const f of list) {
       if (!f.on) continue;
-      const fx = createFx(ctx, f, bpm);
+      const fx = createFx(ctx, f, bpm, spansOf(mine));
       // patterns in time (a bad line's dropouts) follow the clock asked for, so preview and export match
       fx.start?.(Math.max(when(at), 0), at);
       prev.connect(fx.input);
@@ -107,7 +109,7 @@ export function scheduleSegs(ctx: BaseAudioContext, dest: AudioNode, segs: Sound
       pan.pan.value = st.pan;
       fader.connect(pan).connect(dest);
       made.push(fader, pan);
-      strips.set(st.id, (input = chain(st.fx, fader)));
+      strips.set(st.id, (input = chain(st.fx, fader, segs.filter((x) => x.strip?.id === st.id))));
     }
     return input;
   };
@@ -117,7 +119,7 @@ export function scheduleSegs(ctx: BaseAudioContext, dest: AudioNode, segs: Sound
     if (!s.fx) return trackInput(s);
     const k = `${s.clip}|${s.strip?.id ?? ''}`;
     let input = clips.get(k);
-    if (!input) clips.set(k, (input = chain(s.fx, trackInput(s))));
+    if (!input) clips.set(k, (input = chain(s.fx, trackInput(s), segs.filter((x) => x.clip === s.clip && x.strip?.id === s.strip?.id))));
     return input;
   };
   const D = 0.004;

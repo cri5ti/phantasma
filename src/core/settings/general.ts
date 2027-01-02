@@ -11,6 +11,7 @@ export const general = {
   'ui.chime': ui.bool('Chime when a long task finishes', true, { help: 'An export, analysis or generation that took a while.' }),
   'ui.chimeVolume': ui.num('Chime volume', 100, { min: 0, max: 200, step: 10, unit: '%' }),
   'ui.chimeAfter': ui.num('Only for tasks longer than', 5, { min: 0, max: 600, step: 1, unit: 's' }),
+  'ui.chimeRequest': ui.bool('Chime when an agent requests a generation', true, { help: 'It waits for you to send or discard it. A different sound, at the same volume.' }),
   'ui.toastSecs': ui.num('Messages stay for', 3.5, { min: 1, max: 30, step: 0.5, unit: 's' }),
   'ui.toastErrorSecs': ui.num('Error messages stay for', 6, { min: 1, max: 60, step: 0.5, unit: 's' }),
 
@@ -44,6 +45,6 @@ export const newProject = {
   'new.tracks': start.num('Video tracks', 2, { min: 1, max: 32, step: 1 }),
   'new.starter': start.bool('Add a background shader and a spectrum', true, { help: 'The Nebula “Background” and the “Spectrum” generator, over the whole song (the spectrum needs a second track).' }),
 
-  'new.sizePresets': presets.list('Sizes', ['1920x1080', '3840x2160', '1080x1920', '1080x1080', '1280x720'], { help: 'width x height, one per line. Add 1080x1350 for 4:5, 2160x3840 for vertical 4K…' }),
+  'new.sizePresets': presets.list('Sizes', ['1920x1080', '3840x2160', '1080x1920', '2160x3840', '1080x1080', '1280x720'], { help: 'width x height, one per line. Add 1080x1350 for 4:5…' }),
   'new.fpsPresets': presets.list('Frame rates', ['24', '25', '30', '50', '60'], { help: 'One per line.' }),
 };

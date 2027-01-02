@@ -75,7 +75,8 @@ clip opens the DAW; **Edit in Wave** in the right-click menu edits the mix of th
 - An empty track has no audio of its own. Move or paste blocks onto it from other tracks, or add one below a track from its right-click menu.
 - Right-click a track head: rename, recolour, add an empty track below, move up / down, delete, re-detect blocks. The inspector has **threshold** (dB) and
   **min gap** (s) for block detection, with **Re-detect** and **All tracks**.
-- Effects per track, applied in list order, each with a bypass:
+- Effects per track, applied in list order. They are the same cards as the [video effects](effects.md): sliders, on / off, fold, reorder,
+  reset, and **⌘C** / **⌘V** / **Delete** on the selected ones. Most settings take keyframes (see below).
   - parametric **EQ**: six bands (HP, Low, Bell, Bell, High, LP), draggable points, wheel sets Q, the track's live spectrum
     is drawn behind the curve;
   - **Compressor** with gain-reduction meter;
@@ -86,7 +87,11 @@ clip opens the DAW; **Edit in Wave** in the right-click menu edits the mix of th
   - **Voice call**: the sound of a phone or video call — band limits, overdrive, codec grit, dropouts, warble and line
     noise (heard only while there is sound). Presets from a good video call to a line that is breaking up.
 
-  The same effects work on the timeline's [audio tracks and clips](edit.md#audio-tracks).
+  The same effects work on the timeline's [audio tracks and clips](edit.md#audio-tracks), and can be copied from here to there and back.
+- **Keyframes**: the diamond next to a setting keys it at the playhead, as on a video clip. Keys are on the session's clock, and are heard the
+  same in the preview and in the mixdown. Settings without a diamond have one value for the whole track, because the effect has to be rebuilt to
+  change them: the reverb's room, decay, early reflections, diffusion, damping and width, the voice call's codec and dropouts, the filter's mode, the
+  delay's sync, and the type of an EQ band.
 
 ## Mix to video
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Player as PlayerRef } from '../render/player';
+import { lockedBy } from './templateActions';
 import { CAMERA_PARAMS, cameraMatrix, cameraState } from '../comp/common';
 import { pictureToStage, sourceView, stageToPicture } from '../comp/effects/track';
 import { evalParams } from '../core/params';
@@ -9,7 +10,7 @@ import { containerOf } from '../core/timeline';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { trackFile } from '../gen/trackData';
 import type { XY } from '../core/xform';
-import { compShift, store, useStore, useTempo, useTime } from './store';
+import { compShift, store, useStore, useTempo, useTime, outOf } from './store';
 import { sourceOf, writeOutline } from './trackActions';
 
 export const TrackOverlay: React.FC = () => {
@@ -21,7 +22,8 @@ export const TrackOverlay: React.FC = () => {
     const fx = l?.effects?.find((e) => e.type === 'track' && e.enabled);
     return l && fx ? `${l.id}|${fx.id}` : '';
   });
-  if (edit) return <Hud layerId={edit.layer} fxId={edit.fx} mode={edit.mode} />;
+  const open = edit && !lockedBy(containerOf(store.state.project, store.state.comp).layers.find((l) => l.id === edit.layer));
+  if (edit && open) return <Hud layerId={edit.layer} fxId={edit.fx} mode={edit.mode} />;
   const [l, f] = auto.split('|');
   return auto ? <Hud layerId={l} fxId={f} mode="view" /> : null;
 };
@@ -42,8 +44,8 @@ const through = (m: DOMMatrix, [x, y]: XY): XY => { const p = m.transformPoint(n
 const Hud: React.FC<{ layerId: string; fxId: string; mode: 'draw' | 'fix' | 'view' }> = ({ layerId, fxId, mode }) => {
   const layer = useStore((s) => containerOf(s.project, s.comp).layers.find((l) => l.id === layerId));
   const fx = layer?.effects?.find((e) => e.id === fxId);
-  const W = useStore((s) => s.project.width), H = useStore((s) => s.project.height);
-  const fps = useStore((s) => s.project.fps);
+  const W = useStore((s) => outOf(s).width), H = useStore((s) => outOf(s).height);
+  const fps = useStore((s) => outOf(s).fps);
   const duration = useStore((s) => s.project.duration);
   const camera = useStore((s) => (s.comp ? undefined : s.project.camera));
   const audio = useStore((s) => s.audio);

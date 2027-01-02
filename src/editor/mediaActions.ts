@@ -90,6 +90,13 @@ export async function aiCards(llm: LLMChoice, cards: BoardItem[], prompt: string
   });
 }
 
+/** footage the Media stage was opened to show: its filters let it through, whatever they were (MediaPanel.tsx) */
+export const mediaReveal = { id: null as string | null };
+export function showInMedia(id: string) {
+  mediaReveal.id = id;
+  store.set({ mediaSel: id, mode: 'media' });
+}
+
 export async function reloadMedia() {
   const media: MediaItem[] = (await (await fetch('api/media')).json()).media;
   store.set({ media });

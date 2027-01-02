@@ -2,23 +2,76 @@
 
 Notable changes to phantasma, newest first. Feature pages: [docs/](docs/README.md).
 
-## Unreleased
+## 0.3.0 · 2027-01-02 · Colour correction and shot matching, clip templates, vertical shorts, boards that fold, POC stage
+
+Grading gets its own tools: colour wheels, two shots side by side, scopes, and matching by the same thing in both. Plan boards stay
+readable when they grow, and show what an AI changed.
 
 ### Added
 
+- **Boards that fold**: a finished shot shows its approved clip and how much more there is, rejected takes go behind the one that
+  replaced them, and used prompts and long texts show in short. A click or F opens them. Each can be turned off in Settings →
+  Stages → Plan. ([docs/plan.md](docs/plan.md#folding))
+- **What is new**: cards that an AI added or changed are marked until you click them, with the words taken out and put in, and the
+  reason. N goes to the next one, and boards and folded shots show how many they have. ([docs/plan.md](docs/plan.md#what-is-new))
+- **Outline of a board**: O lists its scenes and shots with what each holds and how far it is. Agents read the same list
+  (`plan_get_outline`) and can put a whole board in order in one undoable step (`plan_arrange`). ([docs/plan.md](docs/plan.md#outline))
+- **Color correction**: one effect in place of Color, Tones and Channels, with colour wheels above its settings: lift, gamma, gain and
+  offset, or log shadow, midtone and highlight with adjustable ranges. Wheels are finer near the centre and slower with Shift, and each has a master,
+  R G B boxes and a keyframe button. Existing projects are converted when they open, and look the same.
+  ([docs/effects.md](docs/effects.md#colour-effects))
+- **Compare two frames**: X puts a second marker on the timeline and shows its frame beside the playhead's.
+  ([docs/edit.md](docs/edit.md#compare-two-frames))
+- **Match areas**: while two frames are compared, mark the same things in both (a jacket, skin, a wall) with circles, and the clip at the
+  playhead gets a Color correction that brings them together, with a slider for how much. **Save** keeps the correction and clears the
+  circles. Color correction has the same **Amount** setting for any grade. ([docs/edit.md](docs/edit.md#match-areas))
+- **Scopes**: W opens an RGB waveform under the player: overlaid, as a parade, or over time for the part of the
+  timeline in view. A small colour wheel there opens the selected clip's Color correction, or adds one. ([docs/edit.md](docs/edit.md#scopes))
+- **An icon for the browser tab**: the waves of the logo (`src/editor/favicon.svg`, and `favicon.ico` made from it).
+- **A size and frame rate for each composition**: the project's are the default, and a composition can set its own, such as 1080×1920 for
+  a short. A composition clip has **Fit**, **Focus X** and **Focus Y**, so a 16:9 cut can fill a vertical frame and follow its subject.
+  Also for agents (`edit_composition`, which can also set the second of the song a composition plays from). ([docs/compositions.md](docs/compositions.md#a-size-and-frame-rate-of-its-own))
+- **Replace colour**: an effect that changes one colour into another and keeps the light and shade, for green glow left on a face or
+  in glasses, or for the colour of an object. ([docs/effects.md](docs/effects.md#replace-colour))
+- **Import sounds one by one**: when several sound files are dropped, **individual sounds** puts each in the Media as it is, beside
+  the choices to make them stems or one audio clip. A single file has **Just import** for the same.
+  ([docs/interface.md](docs/interface.md#import))
+- **Clip templates**: the small button beside a clip's name in the inspector makes a template of the clip's settings (transform,
+  fades, blend, masks, effects, sound level and sound effects, with their keyframes) or uses one. A clip that uses a template is
+  read-only there; **Edit template** changes it on all its clips at once. For picture and audio clips, and for agents
+  (`edit_templates`). ([docs/edit.md](docs/edit.md#clip-templates))
 - **ChatGPT (Extension)**: a new picture gateway that uses your own ChatGPT tab. A Chrome extension (`chrome/`) offers one request at a
-  time, pastes its prompt and pictures when you confirm, and brings the result back once you have sent it.
+  time, pastes its prompt and pictures when you confirm, and brings the result back once you have sent it. With **Auto** on it works
+  through the queue by itself, with 5 seconds to cancel each message before it is sent and a random pause of 15 to 30 seconds between them.
   ([docs/generate.md](docs/generate.md#chatgpt-extension))
+- **Chime for agents' requests**: a sound of its own plays when an agent proposes a generation that waits for you to send it. It can be
+  turned off in Settings → General → Interface. ([docs/plan.md](docs/plan.md#outside-agents-mcp))
 - **Named results**: a generation can say what its file is called, in the Generate bar or from an agent; a name that is taken gets
   a few random characters. ([docs/generate.md](docs/generate.md#results))
 - **Back to the prompt**: an icon on generated cards, and on generated items in Media, goes to the card they were generated from.
 - **Pick where footage goes**: To footage asks for a folder and a name, and a board can have a media folder of its own
   (scene 2 → `media/scene 2/`). ([docs/generate.md](docs/generate.md#results))
+- **From a card to its footage**: click **in footage** on a generated card to go to the item in Media; right-click → **Move to Media
+  folder…** puts it in another folder or renames it. ([docs/generate.md](docs/generate.md#results))
 - **Last modified** column in Media's details view, sortable. ([docs/media.md](docs/media.md))
+- **Column widths** in Media's details view can be dragged, and are remembered. ([docs/media.md](docs/media.md))
+- **Space in the Media stage** plays and pauses the selected video or sound. ([docs/media.md](docs/media.md))
 - **Approve or reject any card**: Ctrl/⌘+A and Ctrl/⌘+J on the Plan board mark the selected cards, generated or not, and unmark them
   when pressed again; Ctrl+A still selects all when nothing is selected. The side panel filters by approved, rejected and not judged. ([docs/generate.md](docs/generate.md#results))
 - **To do and done**: Ctrl/⌘+T on the Plan board, or right-click → Status, marks the selected cards, frames and groups as to do, then
-  done, then neither. What is done fades. ([docs/plan.md](docs/plan.md#status))
+  done, then neither. What is done fades. A marked frame whose top is out of view keeps its label in sight.
+  ([docs/plan.md](docs/plan.md#status))
+- **Approve or reject whole frames**: the Status menu also has Approved and Rejected, for frames and groups too. A rejected frame fades with
+  everything in it. Ctrl/⌘+A and Ctrl/⌘+J on a selected frame now mark the frame, not the results in it.
+  ([docs/plan.md](docs/plan.md#status))
+- **Shot by shot**: in a picture open full screen, the grid button (or G) shows the shots of a storyboard grid one at a time, with the arrow
+  keys to go through them. Nothing is cropped or saved. If no grid is found it asks for one, and Shift+G always does.
+  ([docs/plan.md](docs/plan.md#cards))
+- **Find the grid** also finds grids whose pictures are only a hairline apart.
+- **Step through pictures**: with a picture or clip open full screen on a board, ← and → go to the others in the same frame or
+  group, and round again at the end. ([docs/plan.md](docs/plan.md#cards))
+- **Easier frame selection**: a click on a frame's empty space selects it. A drag there box-selects the cards, also in a selected
+  frame, which is now moved by its label. ([docs/plan.md](docs/plan.md#frames-groups-and-pages))
 - **Bad reference warnings**: boards with cards whose references point nowhere (or at several cards) show a warning in the boards
   list and on the toolbar, which lists the cards and can dismiss each or all. Agents see it when they read a board, and in full
   with `plan_validate_board`. ([docs/plan.md](docs/plan.md#cards))
@@ -56,19 +109,78 @@ Notable changes to phantasma, newest first. Feature pages: [docs/](docs/README.m
 - **Copy and paste path masks**: Ctrl+C copies the selected shape or the whole mask, Ctrl+V replaces the selected one or adds a
   new mask to the selected clips. ([docs/edit.md](docs/edit.md#copying-a-path))
 - **Compression artifacts** effect: a clip looks like a low-quality JPEG or low-bitrate video, with a Quality slider. ([docs/effects.md](docs/effects.md#compression-artifacts))
+- **Judge a grid shot by shot**: the shot by shot view has Approve, Reject and a note for each shot, and the card shows the count. Cards
+  cut from a picture take over its verdict, or that of their shot, until judged themselves. ([docs/plan.md](docs/plan.md#cards))
+- **What changed on the cards**: changes are logged, and agents can ask for the latest, or those since a time, or only your reviews
+  (`plan_get_changes`). ([docs/plan.md](docs/plan.md#outside-agents-mcp))
+- **3D stage**: open a Blender scene and look through its cameras, with a timeline to scrub, shaded, wireframe and outline views, and a free
+  camera. Copy a range and paste it on the Edit timeline as a clip, or on the storyboard as a picture. Needs Blender.
+  ([docs/3d.md](docs/3d.md))
+- **HTML animations**: a web page as a clip, captured frame by frame, with a small runtime for timing and a player to preview it.
+  ([docs/html.md](docs/html.md))
+- **Settings**: one screen for everything that can be set, for a project or for this machine, with what the project takes on disk.
+  ([docs/settings.md](docs/settings.md))
+- **Storyboard stage**: the script's storyboard has a stage of its own, with a composition for each scene and views of the whole script, a
+  chapter or a scene. 3D scenes and compositions can go on its picture tracks. ([docs/script.md](docs/script.md#the-storyboard-stage))
+- **New effects**: Cinematic bands, Screen pin (puts a clip on a screen in camera footage), Screen glare, Material (PBR) and Lens blur.
+  ([docs/effects.md](docs/effects.md))
+- **Audio-only render** to WAV. ([docs/render.md](docs/render.md#audio-only))
+- **Prerender**: a composition can be rendered to a file that plays in its place. ([docs/render.md](docs/render.md#prerender-a-composition))
+- **Level automation** in dB on a clip's sound, and **auto**, which makes a composition as long as its clips. ([docs/edit.md](docs/edit.md#inspector))
 
 ### Changed
 
+- **Projects have a new folder layout**: `phantasma.json`, one `media/` folder, and a folder for each Plan board with its pictures, which
+  follows when the board is renamed. A project is converted when it is opened. ([docs/files.md](docs/files.md#project-folder))
+- **Plan boards take less room**: cards in a row keep their own height, frames in a column lay out their shots in rows that wrap, and
+  *Fit all in view* shows the whole of a large board. **Tidy → Frames as wide as what they hold** helps boards made before.
+  ([docs/plan.md](docs/plan.md#auto-layout))
+- **Sounds are in the media folder**: imported sounds go into the Media folder that is open, else `media/audio/`, and can be in any
+  sub-folder. A project that has them in an `audio/` folder of its own is updated when it is opened: the files move to
+  `media/audio/`, and its clips follow. Close editor tabs left open on it from before the update first.
+  ([docs/files.md](docs/files.md#project-folder))
+- **Sound effects work like video effects**, on clips, audio tracks and the DAW's tracks: the same cards with sliders instead of knobs,
+  reset, copy, paste and delete, and keyframes on every setting that can change while it plays. A clip's keys also show in its keyframe rows
+  and the graph. Agents can key them too. ([docs/edit.md](docs/edit.md#audio-tracks), [docs/daw.md](docs/daw.md#mixing))
 - **Approve and Reject** no longer tag the card: the buttons give way to an icon in its corner, and existing `#approved` /
   `#rejected` tags are converted when a project is opened.
 
+### Removed
+
+- The `poc/ace` and `poc/seedvr2` experiments.
+
 ### Fixed
 
+- **Letters broken by a save**: now and then a letter such as ·, é or 잠 came out as �� in a saved project, a script page or an agent's
+  text. What the page sends arrives in pieces, and a letter that fell on the edge of one was lost.
+- **Projects with more than four HTML animations**: "loading HTML animations" kept coming back, and a render could stop with "Target page,
+  context or browser has been closed". The editor's look for changed files opened and closed pages all the time, also pages a render was
+  using. The look no longer opens pages or shows as loading, and a page closes only when its frames are taken.
+- **No black frame at the end of a render**: some lengths (33.2 s at 30 fps) were rounded up to one frame more than the timeline has.
+- **Video footage on a Plan board** showed only a still picture. It is a clip now: move across it to scrub, click it when selected to
+  watch it full screen. ([docs/plan.md](docs/plan.md#toolbar))
+- **Footage cards as references**: a request that named or selected a footage card went without its video, picture or sound, and had its
+  file id among the words. The file is now a reference like any other, for the Generate bar, skills, the AI chat and agents; footage that is no
+  longer in the media is reported. ([docs/generate.md](docs/generate.md))
+- **Screen pin** tracks green screens (and any screen of one flat colour) by their edges: accurate to a fraction of a pixel, and it
+  holds when somebody passes in front or an edge leaves the picture. ([docs/effects.md](docs/effects.md#screen-pin))
+- **Screen pin** keeps the corners you placed on a frame exactly there: tracking again, or a corner dragged on another frame, no longer
+  moves them. Placed frames are listed, and **Snap to edges** makes a rough placing exact.
+- **Screen pin** no longer slides against footage whose frame rate differs from the project's.
+- Restoring an older state of the timeline from the history failed when a part of the project did not exist yet at that time.
+- A clip duplicated by an agent kept the keyframes of its sound effects at their old times.
+- **Menus in the DAW, Wave and Lyrics stages** closed on the press of the mouse without doing anything.
+- An **EQ** with all its bands off silenced the sound.
+- **Changing a composition's length** (typed, or by **auto**): the playhead and playback reach the new end at once, without reloading.
 - A sound or picture dropped on the top-level **Storyboard** timeline was deleted at once. It now stays.
 - A composition clip with time remap on was silent: the sound of the clips inside it now plays along the curve.
 - A reference card now counts as its card for `@names`: the cards around it can use the name, even when the original is on
   another page.
 - Moving or renaming a sound file in the Media no longer breaks the audio clips, DAW blocks and Wave edits that play it.
+- A card whose picture is in a folder with a space or brackets in its name showed the link as text instead of the picture.
+- A picture cut from a generated one now counts as generated, so agents ask before they use it.
+- An agent that gives a reference a use by a path that is not in the request now gets an error; it was ignored.
+- The label of a narrow section block on a Plan board ran over the label of the frame beside it.
 
 ## 0.2.0 · 2026-12-24 · Script and Wave stages, script generators, outside agents over MCP, audio tracks
 

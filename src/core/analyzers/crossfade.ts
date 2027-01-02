@@ -9,6 +9,7 @@ import { knownTrans, prevClip, transWindows } from '../transitions';
 import type { Layer } from '../types';
 import { alphaAt } from './alpha';
 import { clock, places, showing, type Analyzer, type Issue } from './types';
+import { outputOf } from '../output';
 
 const EPS = 1e-6;
 const secs = (x: number) => `${+x.toFixed(2)} s`;
@@ -21,8 +22,8 @@ export const crossfade: Analyzer = {
   run(ctx) {
     const p = ctx.project;
     const out: Issue[] = [];
-    const fps = p.fps;
     for (const { id, c } of places(p)) {
+      const fps = outputOf(p, id).fps;
       const wins = transWindows(c.layers);
       const on = showing(c);
       for (const to of on) {

@@ -22,6 +22,8 @@ export interface ParamDef {
   media?: 'image' | 'video' | 'any';
   /** edited by a dedicated UI (e.g. the mesh overlay), not listed in the generic inspector groups */
   hidden?: boolean;
+  /** the slider moves by ratios, not amounts (frequencies, times): needs min > 0 */
+  log?: boolean;
   /** no audio / beat modulation (the value must be known from the keys alone) */
   noMod?: boolean;
   /** a rate: evalParams also gives `<key>Phase`, its keys added up from time 0 (so that changing it doesn't jump the motion) */

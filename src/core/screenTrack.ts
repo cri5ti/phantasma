@@ -15,6 +15,8 @@ export interface ScreenFile {
   ref: number;
   /** the screen's corners on that frame: TL TR BR BL as x, y (picture px) */
   quad: number[];
+  /** the screen's own edges on that frame, as corners: measured when the screen is one flat colour */
+  edge?: number[];
   /** per sample: the corners as above, then the quality 0..1 */
   data: number[];
 }
@@ -24,7 +26,7 @@ const STRIDE = 9;
 /** a loaded file is usable (anything else in the folder is ignored) */
 export const isScreenFile = (f: unknown): f is ScreenFile => {
   const x = f as ScreenFile | null;
-  return !!x && x.v === 1 && Array.isArray(x.data) && Array.isArray(x.quad) && x.quad.length === 8 && x.n > 0 && x.data.length >= x.n * STRIDE && x.dt > 0 && x.w > 0 && x.h > 0;
+  return !!x && x.v === 1 && Array.isArray(x.data) && Array.isArray(x.quad) && x.quad.length === 8 && x.n > 0 && x.data.length >= x.n * STRIDE && x.dt > 0 && x.w > 0 && x.h > 0 && (x.edge === undefined || (Array.isArray(x.edge) && x.edge.length === 8));
 };
 
 const UNIT: XY[] = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -82,34 +84,56 @@ export function cornersAt(f: ScreenFile, ts: number, smooth = 0): { c: XY[]; q: 
   return { c: pairs(w > 0 ? acc.map((v, n) => here.c[n] + blend * (v / w - here.c[n])) : here.c), q: here.q };
 }
 
+/** the corners as the user placed them on one frame: that frame's source second, and TL TR BR BL in picture px */
+export interface CornerKey { t: number; c: XY[] }
+
+/** a placed corner set in the screen's own plane (the tracked corners are 0..1): null when the track is degenerate there */
+function onPlane(f: ScreenFile, k: CornerKey, smooth: number): XY[] | null {
+  const h = homography4(UNIT, cornersAt(f, frameOf(f, k), smooth).c), inv = h && invert3(h);
+  return inv && k.c.map((p) => project3(inv, p));
+}
+/** a time stored with fewer decimals, back on the frame it was */
+const onSample = (f: ScreenFile, t: number) => {
+  const x = (t - f.t0) / f.dt, r = Math.round(x);
+  return Math.abs(x - r) < 0.05 ? f.t0 + r * f.dt : t;
+};
+/** the frame a placing was made on: the one that showed at its time */
+const frameOf = (f: ScreenFile, k: CornerKey) => f.t0 + Math.floor((k.t - f.t0) / f.dt + 0.05) * f.dt;
+
 /**
- * Where the screen is at a source second, as the user placed it: `placed` are the corners (picture px, on the file's reference
- * frame) the user wants pinned: the tracked quad itself, or a refinement of it (corners dragged onto the real edges after
- * the track). A refinement is fixed in the screen's own plane, so it holds through every move of the camera.
+ * Where the screen is at a source second. On every frame the user placed the corners on, they are exactly there, whatever the track
+ * says. What a placing differs from the track by is fixed in the screen's own plane, so it holds through every move of the camera;
+ * between two placed frames one passes into the other. With none placed: the track itself.
  */
-export function screenQuadAt(f: ScreenFile, placed: XY[] | null, ts: number, smooth = 0): XY[] | null {
-  const now = cornersAt(f, ts, smooth).c;
-  if (!placed || placed.every((p, i) => Math.abs(p[0] - f.quad[i * 2]) < 1e-6 && Math.abs(p[1] - f.quad[i * 2 + 1]) < 1e-6)) return now;
-  const ref = homography4(UNIT, pairs(f.quad)), inv = ref && invert3(ref), cur = homography4(UNIT, now);
-  if (!inv || !cur) return null;
-  return placed.map((p) => project3(cur, project3(inv, p)));
+export function screenQuadAt(f: ScreenFile, keys: CornerKey[], ts: number, smooth = 0): XY[] {
+  const at = onSample(f, ts), now = cornersAt(f, at, smooth).c;
+  if (!keys.length) return now;
+  const i = keys.findIndex((k) => frameOf(f, k) > at + 1e-6);
+  const a = keys[i < 0 ? keys.length - 1 : Math.max(0, i - 1)], b = i < 0 ? a : keys[i];
+  const pa = onPlane(f, a, smooth), pb = a === b ? pa : onPlane(f, b, smooth), cur = homography4(UNIT, now);
+  if (!pa || !pb || !cur) return now;
+  const w = a === b ? 0 : Math.min(1, Math.max(0, (at - frameOf(f, a)) / (frameOf(f, b) - frameOf(f, a))));
+  return pa.map((p, n) => project3(cur, [p[0] + (pb[n][0] - p[0]) * w, p[1] + (pb[n][1] - p[1]) * w]));
 }
 
-/** the placed corners' plane coordinates for a picture point at a source second (the way back: a corner dragged on the frame) */
-export function planePointAt(f: ScreenFile, ts: number, smooth: number, p: XY, placed: XY[] | null): XY | null {
-  const now = cornersAt(f, ts, smooth).c;
-  const cur = homography4(UNIT, now), inv = cur && invert3(cur);
-  const ref = homography4(UNIT, pairs(f.quad));
-  if (!inv || !ref) return null;
-  return project3(ref, project3(inv, p));
+/** the screen's own edges at a source second, when the track measured them (a screen of one flat colour) */
+export function edgesAt(f: ScreenFile, ts: number, smooth = 0): XY[] | null {
+  return f.edge ? screenQuadAt(f, [{ t: f.ref, c: pairs(f.edge) }], ts, smooth) : null;
 }
 
-/** the corners parameter: eight numbers as JSON, or none */
-export function parseCorners(v: unknown): XY[] | null {
-  if (typeof v !== 'string' || !v) return null;
+/** the corners parameter: a list of placed frames as JSON, each [source second, eight numbers]. Eight numbers alone are one placed
+ *  frame, at `ref` */
+export function parseCorners(v: unknown, ref: unknown = 0): CornerKey[] {
+  if (typeof v !== 'string' || !v) return [];
   try {
     const a = JSON.parse(v);
-    return Array.isArray(a) && a.length === 8 && a.every(Number.isFinite) ? pairs(a) : null;
-  } catch { return null; }
+    if (!Array.isArray(a)) return [];
+    if (a.length === 8 && a.every(Number.isFinite)) return [{ t: Number(ref) || 0, c: pairs(a) }];
+    return a.filter((k) => Array.isArray(k) && k.length === 9 && k.every(Number.isFinite)).map((k) => ({ t: k[0], c: pairs(k, 1) })).sort((x, y) => x.t - y.t);
+  } catch { return []; }
 }
-export const stringifyCorners = (c: XY[]) => JSON.stringify(c.flatMap((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]));
+const to = (n: number, d: number) => Math.round(n * d) / d;
+export const stringifyCorners = (keys: CornerKey[]) => JSON.stringify([...keys].sort((a, b) => a.t - b.t).map((k) => [to(k.t, 1e5), ...k.c.flatMap((p) => [to(p[0], 100), to(p[1], 100)])]));
+
+/** the placed frames with one put in, in place of what was placed on that frame (`near`: s) */
+export const withKey = (keys: CornerKey[], key: CornerKey, near: number) => [...keys.filter((k) => Math.abs(k.t - key.t) >= near), key].sort((a, b) => a.t - b.t);

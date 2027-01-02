@@ -51,6 +51,7 @@ export interface FrameReq {
 export const maxSide = () => setting('perf.maxSide');
 const ORIGIN = 'http://mv.local';
 const LIB = '@/';
+/** animations kept open at once (more stay open while their frames are being taken) */
 const MAX_FILES = 4;
 /** pages of one animation working at once (a render asks for a few frames ahead): Settings → Machine → Performance
  *  (else MV_HTML_PAGES in a .env), read when a page is wanted */
@@ -144,6 +145,9 @@ export class HtmlCapture {
   /** the pages of each animation (the first answers `info`) */
   private sheets = new Map<string, Sheet[]>();
   private opening = new Map<string, Promise<Sheet>>();
+  /** what each file said about itself, by its date: the editor asks every moment or so for every animation of the project, which must
+   *  not open pages (a project with more than MAX_FILES of them would close and open one all the time), nor keep the browser up */
+  private infos = new Map<string, { stamp: number; info: HtmlInfo }>();
   private tick = 0;
   private idle: ReturnType<typeof setTimeout> | null = null;
 
@@ -234,6 +238,7 @@ export class HtmlCapture {
     const raw = await page.evaluate('mv.info()');
     const info: HtmlInfo = { ...raw, params: raw.params ?? [], v: String(Math.round(stamp)), errors };
     const sheet: Sheet = { file, page, cdp, info, stamp, used: ++this.tick, at: { w, h, dpr: 1 }, queue: Promise.resolve(), busy: 0, errors };
+    this.infos.set(file, { stamp, info });
     // (a page laid out at another size than its tag says is laid out again at the size it reports)
     if (info.width !== w || info.height !== h) { await this.layout(sheet, info.width, info.height, 1); await page.reload({ waitUntil: 'load' }); await page.waitForFunction('window.__mvReady === true', null, { polling: 100, timeout: 30_000 }); }
     return sheet;
@@ -248,7 +253,7 @@ export class HtmlCapture {
   /** a page of the animation: the first one, opened if there is none (an edited file starts all of them again) */
   private async sheet(file: string): Promise<Sheet> {
     const have = this.sheets.get(file);
-    if (have && have[0].stamp !== this.stampOf(file)) await this.drop(file);
+    if (have && have[0].stamp !== this.stampOf(file)) this.drop(file);
     const now = this.sheets.get(file);
     if (now) { now[0].used = ++this.tick; return now[0]; }
     return this.add(file);
@@ -273,13 +278,14 @@ export class HtmlCapture {
     const key = `${file}#${slot}`;
     let p = this.opening.get(key);
     if (!p) {
-      p = this.open(file, slot).then(async (n) => {
+      p = this.open(file, slot).then((n) => {
         const list = this.sheets.get(file) ?? [];
         list.push(n);
         this.sheets.set(file, list);
-        // the least recently used animations go when there are too many
-        const files = [...this.sheets.entries()].map(([f, l]) => ({ f, used: Math.max(...l.map((x) => x.used)) })).sort((a, b) => a.used - b.used);
-        while (files.length > MAX_FILES) await this.drop(files.shift()!.f);
+        // the least recently used animations go when there are too many, but not one that is at work
+        const idle = [...this.sheets.entries()].filter(([f, l]) => f !== file && l.every((x) => !x.busy))
+          .map(([f, l]) => ({ f, used: Math.max(...l.map((x) => x.used)) })).sort((a, b) => a.used - b.used);
+        while (this.sheets.size > MAX_FILES && idle.length) this.drop(idle.shift()!.f);
         return n;
       }).finally(() => this.opening.delete(key));
       this.opening.set(key, p);
@@ -287,14 +293,20 @@ export class HtmlCapture {
     return p;
   }
 
-  private async drop(file: string) {
+  /** forget the pages of an animation; each closes once the frames asked of it are taken */
+  private drop(file: string) {
     const list = this.sheets.get(file) ?? [];
     this.sheets.delete(file);
-    await Promise.all(list.map((s) => s.page.context().close().catch(() => undefined)));
+    for (const s of list) void (async () => {
+      do await new Promise((r) => setTimeout(r, 50)); while (s.busy);
+      await s.page.context().close().catch(() => undefined);
+    })();
   }
 
   /** what the animation says it is (size, frame rate, length); throws what is wrong with the file */
   async info(file: string): Promise<HtmlInfo> {
+    const known = this.infos.get(file);
+    if (known && known.stamp === this.stampOf(file)) return { ...known.info, errors: [...known.info.errors] };
     this.touch();
     const s = await this.sheet(file);
     return { ...s.info, errors: [...s.errors] };

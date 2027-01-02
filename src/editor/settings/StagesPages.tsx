@@ -8,6 +8,7 @@ import { resetToolValues } from '../wave/state';
 import { Fields } from './Fields';
 
 export const EditStagePage: React.FC = () => (<Fields page="stages-edit" />);
+export const PlanStagePage: React.FC = () => (<Fields page="stages-plan" />);
 
 /** a button that resets something the stage keeps by itself, and says so once done */
 const ResetRow: React.FC<{ label: string; help: string; run: () => void }> = ({ label, help, run }) => {

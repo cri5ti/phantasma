@@ -8,13 +8,14 @@ import { listGenerators, listShaders } from './shaderLib';
 import { projectRoutes } from './routes';
 import { morphApi } from './morphApi';
 import { scriptApi } from './scriptApi';
+import { readBody } from './body';
 import { boardFiles, inline } from './boardFiles';
 import { storyboardFiles } from './storyboardFiles';
 import { stemFiles } from './stemFiles';
 import { STEMS_FILE } from '../src/core/stems';
 import { importApi } from './importApi';
 import { exportApi } from './exportApi';
-import { firstMediaDir } from './mediaFolders';
+import { firstMediaDir, soundsOnDisk } from './mediaFolders';
 import { BACKUP_DIR, BAKED_AUDIO_SUBDIR, CLIP_AUDIO_SUBDIR, LEGACY_PROJECT_FILE, MEDIA_FILE, PROJECT_FILE, projectFileIn, WORK_DIR } from './layout';
 import { PROJECT_VERSION } from '../src/core/types';
 import { PRECOMP_SUBDIR } from '../src/core/precomp';
@@ -39,14 +40,6 @@ export interface PrepState {
   error?: string;
 }
 
-export const readBody = (req: any) =>
-  new Promise<string>((res, rej) => {
-    let b = '';
-    req.on('data', (c: Buffer) => (b += c));
-    req.on('end', () => res(b));
-    req.on('error', rej);
-  });
-
 export const send: Send = (res, code, body) => {
   res.statusCode = code;
   res.setHeader('content-type', 'application/json');
@@ -54,7 +47,7 @@ export const send: Send = (res, code, body) => {
 };
 
 /** the project's main song: the one the project file names (Settings → Main audio), else the first audio file in the project's root folder.
- *  Only the root counts: sounds in media/, audio/, stems/ are never taken for the song. */
+ *  Only the root counts: sounds in media/, stems/ are never taken for the song. */
 const mainAudio = (dir: string): string | undefined => {
   try {
     const roots = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXT.includes(path.extname(e.name).toLowerCase())).map((e) => e.name).sort();
@@ -104,8 +97,10 @@ export function projectApi(root: string, project: string) {
     // a folder of an older format (its project file's version, or still mv.project.json) is brought up to date first,
     // before the editor loads it: no page can save the old paths back meanwhile
     const v = versionOnDisk();
+    let updated = false;
     if (v !== null && (v < PROJECT_VERSION || path.basename(projectFileIn(project)) === LEGACY_PROJECT_FILE)) {
       steps.push({ cmd: process.execPath, args: [path.join(root, 'scripts', 'migrate-layout.mjs'), project], cwd: root, label: `Updating the project folder to version ${PROJECT_VERSION}` });
+      updated = true;
     }
     if (!fs.existsSync(path.join(WORK, 'analysis.json'))) {
       const audio = mainAudio(project);
@@ -116,6 +111,9 @@ export function projectApi(root: string, project: string) {
     // project (a clone, or _phantasma/ deleted) has the list but not them
     if (!fs.existsSync(path.join(project, MEDIA_FILE)) || !fs.existsSync(path.join(WORK, 'thumbs'))) {
       steps.push({ cmd: process.execPath, args: [path.join(root, 'scripts', 'media.mjs'), project], cwd: root, label: 'Scanning media and building proxies' });
+    } else if (updated) {
+      // sounds the update moved into the media folder are in the list from the start
+      steps.push({ cmd: process.execPath, args: [path.join(root, 'scripts', 'media.mjs'), project, '--no-proxies'], cwd: root, label: 'Listing the media' });
     }
     if (!steps.length) return (prep = { state: 'ready', log: prep?.log ?? [] });
     const p: PrepState = (prep = { state: 'running', log: [] });
@@ -261,7 +259,7 @@ export function projectApi(root: string, project: string) {
       return true;
     }
     if (url === '/api/daw/files' && req.method === 'GET') {
-      // DAW stage: stems (stems/ or Stems/, any depth) + other audio in the project root
+      // stems for the DAW stage (stems/ or Stems/, any depth), other audio in the project root, and the sounds of the media folders
       const walk = (d: string, depth: number, out: string[]) => {
         if (!fs.existsSync(d) || depth > 3 || fs.existsSync(path.join(d, STEMS_FILE))) return; // (a stem audio is one sound: Media lists it)
         for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -271,13 +269,11 @@ export function projectApi(root: string, project: string) {
         }
       };
       const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
-      const stems: string[] = [], sounds: string[] = [];
+      const stems: string[] = [];
       const dir = ['stems', 'Stems', 'STEMS'].map((d) => path.join(project, d)).find((d) => fs.existsSync(d));
       if (dir) walk(dir, 0, stems);
-      // sounds dropped on the timeline's audio tracks live in audio/
-      walk(path.join(project, 'audio'), 0, sounds);
       const audio = fs.readdirSync(project).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
-      send(res, 200, { stems: stems.sort(byName), audio, sounds: sounds.sort(byName) });
+      send(res, 200, { stems: stems.sort(byName), audio, sounds: soundsOnDisk(project).sort(byName) });
       return true;
     }
     if (url === '/api/daw/mix' && req.method === 'GET') {

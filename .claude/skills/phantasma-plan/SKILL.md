@@ -114,7 +114,8 @@ the same shared cards and that one shot. Don't copy text between cards, and don'
 
 ## Generating
 
-1. `plan_get_overview`, then `plan_get_board`: see what is there, including what the person changed since you last looked.
+1. `plan_get_overview`, then `plan_get_outline`: what is there and how far each shot is. Read cards in full only where you work: `plan_get_board` with
+   `frame`, or `plan_get_cards`. What the person changed since you last looked: `plan_get_changes`.
 2. `plan_list_generation_models` (with `model` for one model's parameters): what is set up, what it costs, which references
    it takes. Leaving out the gateway can select `fake`, which makes placeholder files.
 3. `plan_prepare_generation` with `prompt: "@card"`, `select: ["<prompt card id>"]`, and `in: "<frame id>"` for where the
@@ -131,12 +132,14 @@ the same shared cards and that one shot. Don't copy text between cards, and don'
 - Only the person approves results. If a request uses a generated card that is not approved (each card says so), the tool refuses: ask, and
   pass `use_unapproved: true` only after a yes. Approving does not add to the footage; `plan_add_to_footage` does,
   into the board's media folder (`plan_set_media_folder`, e.g. "scene 2") unless you name another.
+- "I added my reviews": `plan_get_changes` with `reviews: true`, `by: "person"` and `since` (the time your last answer gave). A grid may be
+  judged shot by shot: use the approved shots, and read the notes on the others. A picture cut from another has its shot's verdict.
 - Give every request a `name` (short and telling: `scene2-shot3-wide`): it is what the file is called everywhere.
 - Propose one version (`count: 1`) unless asked for more.
 
 ### Video
 
-- `roles` says what each picture is for, by its path: `reference`, `first_frame`, `last_frame`, `video`, `audio`, `mask`,
+- `roles` says what each picture is for, by its path as it is now (an unknown path is an error that lists the right ones): `reference`, `first_frame`, `last_frame`, `video`, `audio`, `mask`,
   `off`. A frame has no number: its name becomes "the first frame".
 - A first frame fixes light, props and framing. To change those, make a new still first.
 - Describe continuous action from the first frame, one main camera path, and what is heard.
@@ -161,7 +164,13 @@ the same shared cards and that one shot. Don't copy text between cards, and don'
 
 ## Moving things around
 
-- Boards and frames lay themselves out. Say where a card goes (`in`, `after`, `frame`), never its position.
+- Boards and frames lay themselves out. Say where a card goes (`in`, `after`, `frame`), never its position or a width.
+- **A frame for each shot**, labelled with its time and a short name (`0:22.2 · fingers touch`), in a frame for its scene. Everything of a shot goes
+  in its frame: still, prompt, every take. Once its clip is approved the editor folds the frame to the clip, and rejected takes go
+  behind the newer one, so retries need no tidying. Make a scene's board a column (`plan_create_board` does), and leave layouts on auto.
+- To put a board in order, send the whole outline once with `plan_arrange` (`into` for one frame). Not one call for each frame.
+- When you change a text, give `why` in a few words the person knows (`your note: fixed camera`). They see it on the card with the changed
+  words. Change only the words that need it: a text written anew cannot be compared.
 - `plan_put_in_frame` reorders or moves on the same board, `plan_move_cards` moves to another board or page.
 - `plan_update_cards` with `text` keeps the card's pictures unless `drop_pictures` is set. `meta` is merged.
 - Deleting a frame keeps the cards in it. Delete cards only when the person asked for it.

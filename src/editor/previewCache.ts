@@ -21,7 +21,7 @@ import { loadSound } from '../render/clipSound';
 import { mixState, subscribeMix } from './daw/mixdown';
 import type { Project } from '../core/types';
 import { heardVolume } from './master';
-import { store, type UIState } from './store';
+import { store, type UIState, outOf, outNow } from './store';
 import { getSetting, onSettings, setSetting } from './settingsStore';
 import { SETTINGS } from '../core/settings';
 
@@ -116,7 +116,7 @@ const MAX_FRAMES = 5000;
  * from the playhead.
  */
 export function cacheWindow(s: UIState, t: number): { frames: number[]; ranged: boolean } {
-  const fps = s.project.fps;
+  const fps = outOf(s).fps;
   const total = Math.max(1, Math.ceil(containerOf(s.project, s.comp).duration * fps));
   let a = Math.max(0, Math.round((s.inPoint ?? 0) * fps));
   let b = s.outPoint === null ? total - 1 : Math.min(total, Math.round(s.outPoint * fps)) - 1;
@@ -160,7 +160,7 @@ export function setPlayMode(mode: 'drop' | 'buffer', secs?: number) {
 /** bytes of one preview frame: in memory, and about that as a JPEG on disk */
 export function frameBytes(s: UIState) {
   const sc = settings(s).scale;
-  const px = Math.round(s.project.width * sc) * Math.round(s.project.height * sc);
+  const px = Math.round(outOf(s).width * sc) * Math.round(outOf(s).height * sc);
   return { mem: px * 4, disk: px * 0.2 };
 }
 
@@ -229,7 +229,7 @@ export function getPlayer(): Player {
       return { url: file ? enc(file) + (mix ? `?v=${mix}` : '') : '', offset: s.comp ? auditionOf(s.project, s.comp) : 0 };
     },
     sounds: clipSounds,
-    onTime: (f) => store.setTime(f / store.state.project.fps),
+    onTime: (f) => store.setTime(f / outNow().fps),
     onPlaying: (p) => store.set({ playing: p }),
     onProblem: (msg) => { if (msg !== (store.state.previewProblem ?? null)) store.set({ previewProblem: msg }); },
     onBuffer: (b) => store.set({ buffering: b }),
@@ -242,7 +242,7 @@ export function getPlayer(): Player {
 }
 
 /** the scene the preview draws, from the editor's state */
-function sceneOf(s: UIState) {
+export function sceneOf(s: UIState) {
   const st = settings(s);
   return {
     project: sceneProject(s.project), media: previewMedia(s), comp: s.comp, asset: enc,
@@ -253,9 +253,9 @@ function sceneOf(s: UIState) {
 }
 
 function timingOf(s: UIState) {
-  const fps = s.project.fps;
+  const fps = outOf(s).fps;
   const dur = containerOf(s.project, s.comp).duration;
-  const total = Math.max(1, Math.ceil(dur * fps));
+  const total = Math.max(1, Math.ceil(dur * fps - 1e-6));
   // A/B range: either point alone means "from A to the end" / "from the start to B"; B's own frame isn't played
   const ranged = s.inPoint !== null || s.outPoint !== null;
   const a = ranged ? Math.round((s.inPoint ?? 0) * fps) : undefined;
@@ -298,7 +298,9 @@ export function startPreviewCache() {
       if (!prev || scene !== prevScene || s.comp !== prev.comp || s.previewScale !== prev.previewScale || s.useProxies !== prev.useProxies) bump();
       p.setScene(sceneOf(s));
     }
-    if (!prev || s.project.fps !== prev.project.fps || s.inPoint !== prev.inPoint || s.outPoint !== prev.outPoint || s.loop !== prev.loop || s.comp !== prev.comp || s.project.duration !== prev.project.duration) {
+    if (!prev || outOf(s).fps !== outOf(prev).fps || s.inPoint !== prev.inPoint || s.outPoint !== prev.outPoint || s.loop !== prev.loop || s.comp !== prev.comp
+      // (the open composition's own length: a comp's changes without the song's)
+      || containerOf(s.project, s.comp).duration !== containerOf(prev.project, prev.comp).duration) {
       p.setTiming(timingOf(s));
     }
     if (fillChanged && f.on) p.idle(200);
@@ -312,8 +314,8 @@ export function startPreviewCache() {
   subscribeMix(sync);
   onSettings(sync);
   // seeks from the timeline, the keyboard, anything (store.seek): the player follows; the playhead moves at once
-  store.seekHandler = (t) => p.seekTo(Math.round(t * store.state.project.fps));
-  p.seekTo(frameAt(store.time, store.state.project.fps));
+  store.seekHandler = (t) => p.seekTo(Math.round(t * outNow().fps));
+  p.seekTo(frameAt(store.time, outNow().fps));
   // a shader file edited on disk: the frames that use it are drawn again
   let stamp = shaderStamp() + scriptStamp() + htmlStamp();
   setInterval(() => {

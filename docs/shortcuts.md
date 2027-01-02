@@ -45,6 +45,9 @@
   - Ctrl+D, Ctrl+Shift+D: duplicate, duplicate as a reference
   - Ctrl+G, Ctrl+Shift+G: group, ungroup
   - Ctrl/⌘ + F: frame the selection (nothing selected: a new frame under the pointer)
+  - F: [fold](plan.md#folding) or open the selected frames (nothing selected: fold everything finished, or open all of the board)
+  - O: the board as an [outline](plan.md#outline)
+  - N: the next card the AI [added or changed](plan.md#what-is-new)
 - **Text**
   - `#tag`: tag the card
   - `@name`: refer to the card titled `@name`
@@ -55,6 +58,8 @@
   - Pinch, Ctrl/⌘ + wheel: zoom at the pointer, up to 500% (100% = the size it has in a browser tab); it catches at 100%, 200%…
   - Pointer at the top of the screen: the zoom slider, with **Fit** and **1:1** (it also shows while zooming)
   - Drag, two-finger scroll: pan · double-click: 2.5×, again: fit
+  - ← / →: the previous / next picture in the same frame or group
+  - G: the shots of a grid [one at a time](plan.md#cards) (**Shift**: say how many rows and columns) · then ← / →: the shots · ↑ / ↓: the other pictures at the same shot · Ctrl/⌘ + A / J: approve / reject the shot · N: a note on it
   - Click outside, Esc: close
 - **Timeline**
   - Double-click a section / S: split it (S: at the pointer, else at the playhead)
@@ -219,6 +224,8 @@
   - I / O: set A / B at the playhead (**Shift**: clear)
   - L: loop on / off
   - F: player full screen
+  - X: [compare](edit.md#compare-two-frames) with the frame at the playhead, again: close (**Shift**: swap the playhead and the marker)
+  - W: [scopes](edit.md#scopes) under the player
   - R: transform handles on the player
   - T: tap the tempo
 - **Markers**

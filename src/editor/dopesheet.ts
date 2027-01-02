@@ -1,7 +1,9 @@
 // Dopesheet: keyframe rows (one per animated param, masks and effects included) + key selection / move / delete / ease.
 // A timeline track expands into the key rows of the clips on it. A key is addressed by layer (clip) id + param path +
-// its time: "p.<key>" (layer param), "m.<maskId>.<key>" (mask param) or "e.<effectId>.<key>" (effect param). Clips are
+// its time: "p.<key>" (layer param), "m.<maskId>.<key>" (mask param), "e.<effectId>.<key>" (effect param) or
+// "s.<effectId>.<key>" (a parameter of an effect on its sound; "s.<effectId>.<band>.<key>": of an EQ's band). Clips are
 // looked up in the open composition.
+import { pathLocked } from './templateActions';
 import { onFrame } from '../core/frames';
 import type { Draft } from 'immer';
 import { COMMON_PARAMS, MEDIA_PARAMS, TRAIL_PARAMS, VIDEO_PARAMS } from '../comp/common';
@@ -16,7 +18,9 @@ import { containerOf } from '../core/timeline';
 import type { Easing, Keyframe, Layer, ParamMap, Project } from '../core/types';
 import { getGen } from '../gen/registry';
 import { LEVEL_DEF } from '../core/clipSound';
-import { store, type KeyRef } from './store';
+import { FX_DEFS } from '../core/daw';
+import { BAND_DEFS, bandMap, bandsOf, soundFxDefs, soundFxOf, soundPath, soundPathMap, soundRow } from '../core/soundFx';
+import { store, type KeyRef, outNow } from './store';
 
 export type { KeyRef };
 
@@ -64,6 +68,11 @@ export function layerTracks(l: Layer): KeyTrack[] {
     const def = effectDef(e.type);
     add(e.params, `e.${e.id}.`, def?.params ?? [], def?.name ?? e.type);
   }
+  for (const f of soundFxOf(l)) {
+    const name = FX_DEFS[f.type].name;
+    add(f.params, `s.${f.id}.`, soundFxDefs(f.type), name);
+    bandsOf(f).forEach((b, i) => add(bandMap(b), `s.${f.id}.${i}.`, BAND_DEFS, name, (k) => { const d = BAND_DEFS.find((x) => x.key === k); return d && `Band ${i + 1} · ${paramLabel(d)}`; }));
+  }
   return out;
 }
 
@@ -77,13 +86,16 @@ export function rowPath(l: Layer, id: string): string | undefined {
   }
   const mask = id.match(/^m(\d+)\.(.+)$/);
   if (mask) { const m = l.masks[+mask[1]]; return m && `m.${m.id}.${mask[2]}`; }
+  const snd = id.startsWith('sfx.') ? soundRow(soundFxOf(l), 'sfx', id) : null;
+  if (snd) return soundPath(snd);
   const fx = effectsOf(l), at = effectRowIds(fx).findIndex((r) => id.startsWith(`${r}.`));
   return at < 0 ? undefined : `e.${fx[at].id}.${id.slice(id.lastIndexOf('.') + 1)}`;
 }
 
-/** the param map a path points into: the clip's own, a mask's or an effect's */
+/** the param map a path points into: the clip's own, a mask's, an effect's or a sound effect's */
 export function paramMap<L extends Layer | Draft<Layer>>(l: L, path: string): L['params'] | undefined {
   if (path.startsWith('p.')) return l.params;
+  if (path.startsWith('s.')) return soundPathMap(l as Layer, path)?.map as L['params'] | undefined;
   const [kind, id] = path.split('.');
   if (kind === 'e') return effectsOf(l).find((e) => e.id === id)?.params as L['params'] | undefined;
   return l.masks.find((m) => m.id === id)?.params;
@@ -121,25 +133,29 @@ export const isKeySel = (r: KeyRef) => store.state.keySel.some((k) => sameKey(k,
  * one left under a moved key goes. `dup`: copies move, the originals stay. Returns the move: by `dt` → the new refs.
  */
 export function keyDrag(refs: KeyRef[], dup: boolean, merge: string): (dt: number) => KeyRef[] {
+  const still = new Set<string>(); // keys their clip's template sets stay
   const lists = new Map<string, { layer: string; path: string; keys: Keyframe[]; at: Set<number> }>();
   for (const r of refs) {
     const id = `${r.layer}|${r.path}`;
+    const of = clipsOf(store.state.project as Draft<Project>).find((x) => x.id === r.layer) as Layer | undefined;
+    if (of && pathLocked(of, r.path)) { still.add(id); continue; }
     let l = lists.get(id);
     if (!l) lists.set(id, (l = { layer: r.layer, path: r.path, keys: paramKeys(r.layer, r.path), at: new Set() }));
     const j = l.keys.findIndex((k) => Math.abs(k.t - r.t) < EPS);
     if (j >= 0) l.at.add(j);
   }
   const first = Math.min(...refs.map((r) => r.t));
+  if (!lists.size) return () => refs;
   return (by) => {
     const dt = Math.max(by, -first); // the earliest key stops at 0, and the others keep their distance to it
-    const fps = store.state.project.fps;
+    const fps = outNow().fps;
     const to = (t: number) => Math.max(0, onFrame(t + dt, fps));
     writeKeys([...lists.values()].map((l) => {
       const moved = l.keys.filter((_, j) => l.at.has(j)).map((k) => ({ ...k, t: to(k.t) }));
       const rest = l.keys.filter((k, j) => (dup || !l.at.has(j)) && !moved.some((q) => Math.abs(q.t - k.t) < EPS));
       return { layer: l.layer, path: l.path, keys: [...moved, ...rest].sort((x, y) => x.t - y.t) };
     }), merge);
-    return refs.map((r) => ({ ...r, t: to(r.t) }));
+    return refs.map((r) => (still.has(`${r.layer}|${r.path}`) ? r : { ...r, t: to(r.t) }));
   };
 }
 
@@ -175,7 +191,7 @@ export function setEase(refs: KeyRef[], e: Easing) {
 
 // ---- clipboard --------------------------------------------------------------------------------
 
-interface ClipKey { layer: string; path: string; dt: number; k: Keyframe; /** effect keys: the effect's type */ fx?: string }
+interface ClipKey { layer: string; path: string; dt: number; k: Keyframe; /** effect keys: the effect's type */ fx?: string; /** sound effect keys: the effect's type and EQ band */ snd?: { type: string; band?: number } }
 let clip: ClipKey[] = [];
 
 export function copyKeys(refs: KeyRef[]): number {
@@ -185,7 +201,8 @@ export function copyKeys(refs: KeyRef[]): number {
     const k = keysOf(p as Draft<Project>, r)?.find((x) => Math.abs(x.t - r.t) < EPS);
     const l = clipsOf(p as Draft<Project>).find((x) => x.id === r.layer);
     const fx = l && r.path.startsWith('e.') ? effectsOf(l).find((e) => e.id === r.path.split('.')[1])?.type : undefined;
-    if (k) out.push({ layer: r.layer, path: r.path, dt: r.t, k: JSON.parse(JSON.stringify(k)), fx });
+    const at = l && r.path.startsWith('s.') ? soundPathMap(l as Layer, r.path) : undefined;
+    if (k) out.push({ layer: r.layer, path: r.path, dt: r.t, k: JSON.parse(JSON.stringify(k)), fx, ...(at ? { snd: { type: at.fx.type, band: at.band } } : {}) });
   }
   if (!out.length) return 0;
   const t0 = Math.min(...out.map((c) => c.dt));
@@ -219,10 +236,15 @@ export function pasteKeys(t: number): boolean {
         if (!to) continue;
         path = `e.${to.id}.${key}`;
       }
+      if (c.snd && layerId !== c.layer) {
+        const to = l && soundFxOf(l as Layer).find((f) => f.type === c.snd!.type);
+        if (!to) continue;
+        path = soundPath({ fx: to, band: c.snd.band, key });
+      }
       const map = l && paramMap(l, path);
       if (!l || !map) continue;
       // skip params the target layer doesn't have (e.g. gen-specific ones)
-      if (layerId !== c.layer && !c.fx && !(key in map) && !layerDefs(l as Layer).some((d) => d.key === key)) continue;
+      if (layerId !== c.layer && !c.fx && !c.snd && !(key in map) && !layerDefs(l as Layer).some((d) => d.key === key)) continue;
       const nt = Math.max(0, +(t + c.dt).toFixed(4));
       const a = setKey(map[key] as any, nt, c.k.v, c.k.e);
       const k = a.$k!.find((x) => Math.abs(x.t - nt) < EPS)!;
@@ -298,6 +320,10 @@ export function writeKeys(lists: { layer: string; path: string; keys: Keyframe[]
 /** the definition of a param path of a clip (range, step), if its generator still has it */
 export function pathDef(l: Layer, path: string): ParamDef | undefined {
   if (path.startsWith('p.')) return layerDefs(l).find((d) => d.key === paramKey(path));
+  if (path.startsWith('s.')) {
+    const at = soundPathMap(l, path);
+    return at && (at.band !== undefined ? BAND_DEFS : soundFxDefs(at.fx.type)).find((d) => d.key === paramKey(path));
+  }
   if (path.startsWith('e.')) {
     const e = effectsOf(l).find((x) => x.id === path.split('.')[1]);
     return e && effectDef(e.type)?.params.find((d) => d.key === paramKey(path));

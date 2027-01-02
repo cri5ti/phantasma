@@ -4,7 +4,7 @@ import * as L from 'lucide-react';
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { Floating } from './Floating';
 import { CACHE_AB, cacheStats, cacheVersion, clearDiskCache, clearMemoryCache, frameBytes, setCacheEnabled, setCacheSecs, setCacheSize, setPlayMode, subscribeCache } from './previewCache';
-import { store, useStore } from './store';
+import { store, useStore, outOf } from './store';
 import { useSetting } from './settingsStore';
 import { useZoomTargets, type ZoomTarget } from './viewZoom';
 
@@ -48,7 +48,7 @@ const ViewPanel: React.FC = () => {
   const diskGB = useSetting('cache.diskGB');
   const playMode = useSetting('play.mode');
   const bufferSecs = useSetting('play.bufferSecs');
-  const fps = useStore((s) => s.project.fps);
+  const fps = useStore((s) => outOf(s).fps);
   const fb = useStore((s) => frameBytes(s));
   useSyncExternalStore(subscribeCache, cacheVersion);
   const cs = cacheStats();

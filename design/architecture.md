@@ -73,7 +73,8 @@ morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/seg
   media/                       media (default media folder; more in project.mediaFolders). A stock/ folder of an older project
                                stays media while it exists. phantasma's own media go into the first media folder: generated/
                                (accepted generations), precomps/ (prerendered compositions), clips/ (a video's own sound as a
-                               WAV, server/layout.ts), audio/baked/ (baked DAW blocks and Wave edits: the only copy of that audio)
+                               WAV, server/layout.ts), audio/ (sounds imported while no folder is open in the Media; before version 3 they
+                               were in <project>/audio/), audio/baked/ (baked DAW blocks and Wave edits: the only copy of that audio)
   media/audio/<name>/          a stem audio when it holds a stems.json (src/core/stems.ts): the stems, stems.json (its DAW session, own files
                                named ./<file>) and mix.wav (the bounce its clips play). One media item. In the editor the sessions are
                                project.stems; server/stemFiles.ts cuts them out of phantasma.json on save and joins them on read
@@ -101,7 +102,8 @@ morph segmentation tools (`analyze/`; the morph segmentation worker `analyze/seg
                                and scripts/deleted/ (removed boards, script nodes and pages)
   _phantasma/                  caches, regenerable: analysis.json, proxies, thumbs, ai-log/, daw/ (the DAW mix bounce),
                                lyrics/ (transcript, vocals stem), lyrics-analysis.json (AI meaning cache), plan-ai.json (the Plan
-                               AI chat), board-moves.json, analysis/ (faces, tracks, screen pins…), gen-jobs.json and job history,
+                               AI chat), board-moves.json, card-log.jsonl (changed cards),
+                               analysis/ (faces, tracks, screen pins…), gen-jobs.json and job history,
                                fcache/ (the preview's rendered frames), blender/<file>-<key>/ (a .blend as Blender read it: scene.json + scene.bin + tex/)
   out/                         renders (exports)
   .env                         API keys (never commit; never print)
@@ -179,6 +181,9 @@ renders. What the preview shows is what the file gets.
   Audio, tempo and lyrics are handed down as *shifted views* (`AudioData.shifted`, `Tempo.shifted`, `shiftLyrics`) so
   everything inside reads local time but reacts to the song where it plays. Old projects (no tracks) are normalised
   on the fly (`normalizeProject`), in the renderer and on editor load.
+- Size and frame rate belong to a timeline, not to the project: read them with `outputOf(project, comp)` (`core/output.ts`), in the
+  editor `outNow()` / `outOf(state)`; `viewNow()` is the project with the open timeline's output, for functions that take a
+  `Project`. `project.width`, `.height` and `.fps` are only the defaults. A nested comp is drawn at its own size and fitted by its clip.
 - Audio clips and tracks: an audio clip is a `Layer` with `kind: 'audio'` and `layer.sound` (`src`, `gain`, `len`), on a
   `Track` with `kind: 'audio'` (plus `volume` dB, `pan`, `fx: DawEffect[]` = the mixer strip). Audio tracks are always
   first in `tracks` (`insertIndex` / `normalizeContainer` keep that), so they are drawn below the picture. Picture code never
@@ -248,14 +253,17 @@ renders. What the preview shows is what the file gets.
     [Tests](#tests)). Pure `src/core` logic can be exercised with `tsx` scripts; UI changes
     should be checked in the browser (`npm start`, then the project) — typecheck does not prove layout.
 12. **Don't commit** unless asked; the working branch is `master`.
-13. **Bump the version before raising a PR.** Set the new number in `package.json` and the two root entries of
-    `package-lock.json` (patch for fixes and docs, minor for features), and add a dated section for it at the top of
-    `CHANGELOG.md` (what was added, changed and removed). The PR then carries its own release notes.
+13. **Every PR is a release.** Its version is in `package.json` and the two root entries of `package-lock.json` (patch for fixes and
+    docs, minor for features), with a dated section at the top of `CHANGELOG.md` (what was added, changed and removed), so the PR
+    carries its own release notes. Never write an "Unreleased" section: the first change after a release (`package.json` still has the
+    version of `master`) raises the number and starts the section for it, and later ones are added there. Set the date again when the PR
+    is raised, and raise a patch to a minor when a feature joins it.
 
 ### Tests
 
 `npm test` runs `tests/**/*.test.ts` with node's own test runner (`tests/run.mjs` bundles them with the esbuild that comes with vite, and several
-processes take them from one list: about a minute). They cover how the Plan's `@names` are found and its boards checked (`plan/`, on small boards written out by hand), and the POC's solver. Its scenes are made up, so the true corners and cameras are known:
+processes take them from one list: about a minute). They cover the Plan's boards (`plan/`, small ones written out by hand: `@names`, checks, folding, news, outline, verdicts, shots), the Edit stage (`edit/`: colour and the match of areas,
+templates, output sizes, scopes, screen pin), sound effects (`audio/`), sounds in the media (`media/`), what the server reads (`server/`), and the POC's solver (`resolve/`). The solver's scenes are made up, so the true corners and cameras are known:
 a picture is "marked" by projecting them, with a slip of the hand, hidden corners and corners beyond the picture as a person would have them.
 
 - `resolve/1-parts` the parts, against answers worked out by hand · `2-single` one cuboid or plane · `3-rooms` · `4-said` lengths, *stands on*, rules, held
@@ -287,8 +295,10 @@ A bug in the solver becomes a family or a test here first, made of a made-up sce
 | Optical flow (smooth slow motion) | `analyze/flow.py` (RAFT, bakes `derived/optical-flow/<id>-x<N>.mp4`), `server/flowApi.ts` (jobs), `src/editor/flowActions.ts`, layer param `flow` (`comp/common.ts`), file swap in `videoAt` (`render/frame.ts`) |
 | Renderer (preview + export) | `src/render/` — `engine.ts` (loading + one frame), `frame.ts` (the stack, clips, transitions, comps), `gl.ts` (compositor: blend modes, placement, look passes, blur), `look.ts`, `video/` (decode / encode / cache workers), `export.ts`, `player.ts`, `song.ts`; render page `src/editor/render.tsx` |
 | Preview + frame cache (green bar) | `src/editor/previewCache.ts` (the player, scene + timing from the store, fill window), `src/render/{frameCache,frameHash}.ts` (memory + disk, content keys: bump `RENDER_VERSION` when the renderer draws differently), `server/frameCacheApi.ts` |
+| Compare + scopes | `src/editor/compare.ts` (the marker: `store.compare`, view state), `CompareView.tsx` (its frame, its mark on the timeline), `Scopes.tsx` + `src/core/scope.ts` (waveforms; over time: the timeline's stretch from `store.scroll / zoom / viewW`, columns on a fixed grid `timeGrid`, moved at once and filled in when the view rests); frames from `Player.picture`, redraws on its `shown` event |
+| Match areas (circles on two compared frames) | `src/core/areaMatch.ts` (the fit: wheels, saturation and hue from pairs of colours; what is kept in the effect's `areas`), `src/editor/areaMatch.ts` (picking, reading the frames — the clip without its correction from an `Engine` of its own — and writing the effect), `AreaOverlay.tsx` (circles and strip); view state `store.areas`; **Amount** is `gMix` in `gradeSpec` |
 | Clip effects | `src/comp/effects/` (registry + pipeline; add a built-in there), `src/core/effects.ts` (data, tolerant reads), `src/render/frame.ts` (where clips run them), `src/editor/{EffectsPanel,EffectChoices,effectActions}`; keyframe paths `e.<effectId>.<key>` (`dopesheet.ts`) |
-| Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math), `src/render/look.ts` + `gl.ts` LOOK (the compositor's pass), `comp/effects/grade.ts` (the same on the GPU, before a pixel effect) |
+| Colour effects | `GRADE_PARAMS` / `gradeSpec` / `GRADE_PRESETS` in `src/comp/common.ts` (math: a curve, a matrix, vibrance, a second curve), `src/core/wheels.ts` + `src/editor/ColorWheels.tsx` (the wheels: three params as a point and a master), `src/core/gradeConvert.ts` (the old Color / Tones / Channels effects, converted in `normalizeProject`, snapshots and pastes), `src/render/look.ts` + `gl.ts` LOOK (the compositor's pass), `comp/effects/grade.ts` (the same on the GPU, before a pixel effect) |
 | Script generators (JavaScript, library + project) | `src/gen/scriptGen.ts` (header format, load + hot reload, data files; ids `js:@/…` and `js:generators/…`), template `src/gen/script-template.js`, `src/editor/scriptFiles.tsx` (Add menu), `/api/generators` (`server/projectApi.ts`) + `/_lib/generators/` (`server/app.ts`), docs `docs/script-generators.md` |
 | Shader files (library + project) | `shaders/`, `src/gen/userShaders.ts` (header format, load + hot reload; library ids `shader:@/…`), templates `src/gen/*-template.frag`, `/api/shaders` (`server/projectApi.ts`) + `/_lib/shaders/` (`server/app.ts`); the render page fetches them like the editor |
 | Transitions | `src/core/transitions.ts` (model, windows), `src/comp/transDefs.ts` (names / params), `src/render/frame.ts` `drawStack` + `drawShaderTransition` (both clips drawn on their own, then the shader) |

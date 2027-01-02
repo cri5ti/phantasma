@@ -40,6 +40,7 @@ import { absolute, collectNeeds, drawStack, needKey, type Need } from './frame';
 import { FrameService } from './video/frames';
 import { image, imageError } from './images';
 import { collecting } from './problems';
+import { outputOf } from '../core/output';
 
 export interface Scene {
   project: Project;
@@ -184,9 +185,10 @@ export class Engine {
 
   /** the stage size and frame rate of what is drawn */
   get size() {
-    const p = this.d?.project;
-    const k = this.d?.scene.scale ?? 1;
-    return p ? { W: p.width, H: p.height, fps: p.fps, w: Math.round(p.width * k), h: Math.round(p.height * k) } : null;
+    const d = this.d;
+    if (!d) return null;
+    const o = outputOf(d.project, d.sub?.id), k = d.scene.scale ?? 1;
+    return { W: o.width, H: o.height, fps: o.fps, w: Math.round(o.width * k), h: Math.round(o.height * k) };
   }
 
   setScene(s: Scene) {
@@ -258,11 +260,12 @@ export class Engine {
 
   private env(d: Derived, frame: number): { env: Env; cam: CamState } {
     const p = d.project;
-    const t = frame / p.fps;
+    const out = outputOf(p, d.sub?.id);
+    const t = frame / out.fps;
     // a storyboard is script time: no song, tempo grid or lyrics are handed to it
     const quiet = d.sub?.kind === 'storyboard';
     const env: Env = {
-      t, fps: p.fps, W: p.width, H: p.height, media: d.media, project: p, depth: 0,
+      t, fps: out.fps, W: out.width, H: out.height, media: d.media, project: p, depth: 0,
       audio: quiet ? null : d.audio?.shifted(d.off) ?? null, tempo: quiet ? new Tempo(p.tempo, [], p.duration) : d.tempo.shifted(d.off), lyrics: quiet ? undefined : shiftLyrics(p.lyrics, d.off),
       layers: (d.sub ?? p).layers,
     };

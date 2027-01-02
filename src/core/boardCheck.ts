@@ -42,7 +42,7 @@ function badRefs(p: Pick<Project, 'plan'>, c: BoardItem, at: () => Place, names:
   const out = new Map<string, BadRef>();
   const add = (ref: string, why: string, kind = '') => { const key = kind + labelKey(ref); if (!out.has(key)) out.set(key, { key, ref, why }); };
   const reject = (ref: string) => add(ref, 'the card it stands for was rejected', 'rejected:');
-  const prompts = !isRejected(c) && !generatedFiles(c).length;
+  const prompts = !isRejected(c) && !(c.source?.job && generatedFiles(c).length);
   if (text.includes('@')) {
     const place = at();
     for (const m of mentionSplit(maskCode(text), names.visible(place))) {

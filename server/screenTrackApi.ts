@@ -34,14 +34,16 @@ export function screenTrackApi(root: string, project: string) {
       send(res, 400, { error: 'no .venv-track Python env — python3.11 -m venv .venv-track && .venv-track/bin/pip install torch torchvision numpy opencv-python-headless scipy "git+https://github.com/facebookresearch/co-tracker.git"' });
       return true;
     }
-    const corners = b.corners;
-    if (!Array.isArray(corners) || corners.length !== 8 || !corners.every(Number.isFinite)) { send(res, 400, { error: 'corners: eight numbers, TL TR BR BL as x, y on the reference frame' }); return true; }
     const dur = Number(item.duration) || 1e5;
-    const ref = num(b.ref, 0, dur);
-    if (ref === null) { send(res, 400, { error: 'ref: the source second the screen was placed on' }); return true; }
+    const placed: unknown = b.keys;
+    if (!Array.isArray(placed) || !placed.length || !placed.every((k) => Array.isArray(k) && k.length === 9 && k.every(Number.isFinite))) {
+      send(res, 400, { error: 'keys: the frames the screen was placed on, each a source second and eight numbers (TL TR BR BL as x, y)' }); return true;
+    }
+    const keys = (placed as number[][]).map(([t, ...c]) => [Math.round(num(t, 0, dur)! * 1e5) / 1e5, ...c.map((x) => Math.round(x * 100) / 100)]);
+    const points = (k: number[]) => [0, 1, 2, 3].map((i) => `${k[1 + i * 2]},${k[2 + i * 2]}`).join(' ');
     const qk = setting('track.screenQuality'), q = QUALITY[qk] ?? QUALITY.balanced;
     const spec = {
-      v: 1, media: item.id, src: item.src, corners: corners.map((x: number) => Math.round(x * 100) / 100), ref: Math.round(ref * 1000) / 1000,
+      v: 2, media: item.id, src: item.src, keys,
       from: num(b.from, 0, dur) ?? 0, to: num(b.to, 0, dur) ?? dur, margin: num(b.margin, 0, 0.5) ?? 0.06, below: num(b.below, 0, 1) ?? 0,
       // another quality is another run (balanced, what it always was, keeps the keys made before)
       ...(qk === 'balanced' ? {} : { quality: qk }),
@@ -51,8 +53,8 @@ export function screenTrackApi(root: string, project: string) {
     const out = path.join(dir, key + '.json');
     if (!jobs.active('screen', key) && !fs.existsSync(out)) {
       fs.mkdirSync(dir, { recursive: true });
-      const args = [path.join(root, 'analyze', 'track_screen.py'), path.join(project, item.src), '--ref', String(spec.ref),
-        '--corners', [0, 1, 2, 3].map((i) => `${spec.corners[i * 2]},${spec.corners[i * 2 + 1]}`).join(' '),
+      const args = [path.join(root, 'analyze', 'track_screen.py'), path.join(project, item.src), '--ref', String(keys[0][0]),
+        '--corners', points(keys[0]), ...keys.slice(1).flatMap((k) => ['--key', `${k[0]} ${points(k)}`]),
         '--from', String(spec.from), '--to', String(spec.to), '--margin', String(spec.margin), '--below', String(spec.below),
         '--width', String(q.width), '--thr', String(q.thr), '--grid', String(q.grid), '--out', out];
       jobs.spawn({

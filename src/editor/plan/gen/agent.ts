@@ -3,10 +3,11 @@
 // the board as a proposal card (proposal.ts), with its review open; only the person sends it (on the card or in the
 // review), or discards it. Closing the review keeps the card, to decide later. Every generation sent is back in
 // `plan_list_generations`. The specs are in core/planTools.ts; the tools in plan/tools.ts call these.
-import { composeRequest, cleanParams, mediaName, voiceCards, voicesIn, costShown, fmtCost, genRow, mediaOf, refName, refNumbersOf, rejectedIn, sizeText, timesCost, type GatewayInfo, type GenRow, type GenSpec, type GenWhat, type ModelInfo, type ParamSpec, type RefRole, ROLE_LABEL } from '../../../core/gen';
+import { badRoles, composeRequest, cleanParams, mediaName, voiceCards, voicesIn, costShown, fmtCost, genRow, mediaOf, refName, refNumbersOf, rejectedIn, sizeText, timesCost, type GatewayInfo, type GenRow, type GenSpec, type GenWhat, type ModelInfo, type ParamSpec, type RefRole, ROLE_LABEL } from '../../../core/gen';
 import { priceAt, priceWant, withKnownChoices, type PriceInfo } from '../../../core/genPrice';
-import { boardCards } from '../../../core/plan';
+import { boardCards, withFootage } from '../../../core/plan';
 import { str, type AgentResult, type ToolCtx } from '../../agentTools';
+import { chimeRequest } from '../../chime';
 import { getSetting } from '../../settingsStore';
 import { store } from '../../store';
 import { pl } from '../state';
@@ -177,12 +178,13 @@ async function buildRequest(x: Record<string, unknown>, boardId: string, what: G
   const values: Record<string, unknown> = withShape(model.params, { ...s.params[pkey], ...given });
 
   const roles: Record<string, RefRole> = { ...gen.get().d.roles };
-  for (const [src, role] of Object.entries(x.roles && typeof x.roles === 'object' ? (x.roles as Record<string, unknown>) : {})) {
+  const asked = Object.entries(x.roles && typeof x.roles === 'object' ? (x.roles as Record<string, unknown>) : {}).map(([src, role]) => [src.trim().replace(/^\/+/, ''), role] as const);
+  for (const [src, role] of asked) {
     if (!ROLES.includes(role as RefRole)) throw new Error(`role of ${src} is one of ${ROLES.join(' | ')}`);
     roles[src] = role as RefRole;
   }
 
-  const project = store.state.project;
+  const project = withFootage(store.state.project, store.state.media);
   const here = boardCards(project, boardId) ?? [];
   const sel = Array.isArray(x.select) ? (x.select as unknown[]).map(str) : pl.get().sel;
   for (const id of sel) if (!here.some((c) => c.id === id)) throw new Error(`no card [${id}] on this board`);
@@ -203,6 +205,9 @@ async function buildRequest(x: Record<string, unknown>, boardId: string, what: G
   const params = cleanParams(model.params, values);
 
   const r = composeRequest(prompt, { project: { plan: project.plan }, boardId, selected: sel, reindex: s.reindex, tagStyle: model.tagStyle, spoken: what === 'audio' }, model.slots, roles);
+  // a use for a picture that is not in the request, or that the model has no place for, would be dropped without a word
+  const wrong = badRoles(asked as (readonly [string, RefRole])[], r.refs, model.slots, model.id);
+  if (wrong) throw new Error(wrong);
   const name = mediaName(x.name);
   const spec: GenSpec = { what, gateway: gw.id, model: model.id, prompt: r.text, template: prompt, refs: r.refs, params, from: { board: boardId, cards: sel, named: r.direct, used: r.usedCards }, ...(name ? { name } : {}), invalid: [...new Set(r.invalid.map((i) => i.token))], tagStyle: model.tagStyle, ...(what === 'audio' ? { voices: voicesIn(r.text, voiceCards(project, boardId)) } : {}) };
   const rejected = rejectedIn(project, spec);
@@ -272,6 +277,7 @@ function putProposals(built: Built[], boardId: string, label: string): { ticket:
   const items = built.map((b, i) => ({ card: cards[i], ticket: tickets[i].id, spec: b.spec, preview: b.pv, count: b.n, gateway: b.gw.label, paid: !!b.gw.paid, nowhere: b.r.invalid.map((v) => v.why), status: 'ready' as const }));
   const open = batch.get();
   if (open?.board === boardId) { batch.add(items); } else batch.open({ board: boardId, items });
+  chimeRequest();
   return tickets.map((t, i) => ({ ticket: t.id, card: cards[i] }));
 }
 

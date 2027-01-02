@@ -9,13 +9,16 @@ import { Tempo } from '../core/tempo';
 import { alignProject, frameCount } from '../core/frames';
 import { auditionOf, containerOf, syncAutoDuration } from '../core/timeline';
 import { syncMaster } from '../core/storyboardScenes';
-import type { BoardItem, MediaItem, Project } from '../core/types';
+import { syncTemplates, templateOf } from '../core/templates';
+import type { BoardItem, Layer, MediaItem, Project } from '../core/types';
 import type { ActionEntry } from '../core/history';
+import type { FirstArea } from '../core/areaMatch';
 import type { Src } from './tracks';
 import { attribute } from './history/scopes';
 import { syncDawLyrics } from '../core/dawLyrics';
 import { syncMainSheet, syncSheetFromTimed } from '../core/lyricSync';
 import { getSetting } from './settingsStore';
+import { outputOf, outputView } from '../core/output';
 
 /**
  * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
@@ -61,6 +64,8 @@ export interface UIState {
   zoom: number;
   /** seconds at left edge of the timeline */
   scroll: number;
+  /** how wide the timeline's lanes are, in px (0: it has not been on screen yet) */
+  viewW: number;
   snap: boolean;
   autoKey: boolean;
   useProxies: boolean;
@@ -86,6 +91,12 @@ export interface UIState {
   isolate: string | null;
   /** "Match shot" waiting for a click on the reference clip: the clips (ids) it will grade; `cut`: from the frames where the two clips meet */
   matchPick: { ids: string[]; cut: boolean } | null;
+  /** the second marker: its frame is shown beside the playhead's (compare.ts). It belongs to the composition it was set in */
+  compare: { comp: string | null; t: number } | null;
+  /** …and the two are being matched by areas (areaMatch.ts); `first`: the area picked on one side, waiting for the other's */
+  areas: { first: FirstArea | null } | null;
+  /** the waveform monitor under the player (Scopes.tsx) */
+  scopes: 'overlay' | 'parade' | 'time' | null;
   /** timeline shows only this group's layers (playback unchanged) */
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail: send it to the Plan's default board */
@@ -146,6 +157,8 @@ export interface UIState {
   trackShow: boolean;
   /** Screen pin on the player (editor/ScreenOverlay.tsx): dragging the screen's four corners */
   screenEdit: { layer: string; fx: string } | null;
+  /** the clip template open for editing, and the clip it is edited on: changes to that clip's settings go to every clip that uses it */
+  tplEdit: { tpl: string; clip: string } | null;
   /** the "add effect" dropdown: where it hangs and the clips it adds to */
   fxMenu: { anchor: { left: number; right: number; top: number; bottom: number }; ids: string[]; opener?: Element } | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
@@ -156,6 +169,9 @@ type Listener = () => void;
 
 /** store.edit options: `merge` coalesces rapid edits with the same key (drags) into one action; `label` names it */
 export interface EditOpts { merge?: string; label?: string; /** file it under this scope (bookkeeping edits, e.g. a snapshot's base pointer) */ scope?: string; /** `merge` names one gesture: however long it pauses, it stays one action */ whole?: boolean }
+/** told when an edit tried to change what a clip's template sets, and it was put back (editor/templateActions.ts says so on screen) */
+export const onTemplateBlock: { run: ((clips: Layer[]) => void) | null } = { run: null };
+
 /** an action of the log and the project as it was right after it */
 interface Step { e: ActionEntry; state: Project; /** its label was given, not derived (kept when later edits coalesce into it) */ named?: boolean }
 /** how many undo steps are kept (Settings → Machine → Performance), read at use time */
@@ -191,6 +207,12 @@ class Store {
   private lastMerge: { key: string; at: number } | null = null;
   /** an outside agent acting (editor/mcpBridge.ts): the actions it makes say so in the history ("Agent · …") */
   actor: string | null = null;
+  /** whose change the listeners are being told of; `app`: nobody's edit (a result arriving, a path that moved) */
+  changedBy: 'person' | 'agent' | 'app' = 'app';
+  /** edits may change the templates of the clips they touch, open or not (an agent that was told to, a job of a template's effect) */
+  throughTemplates = false;
+  /** clips an edit left alone since this was last emptied, because their template sets what it wanted to change */
+  blocked: Layer[] = [];
   private saveTimer: any = null;
   /** time is kept outside the main state so playback doesn't re-render the world */
   time = 0;
@@ -207,6 +229,7 @@ class Store {
       playing: false,
       zoom: 12,
       scroll: 0,
+      viewW: 0,
       snap: true,
       autoKey: false,
       loop: false,
@@ -227,6 +250,9 @@ class Store {
       aiRun: null,
       isolate: null,
       matchPick: null,
+      compare: null,
+      areas: null,
+      scopes: null,
       focusGroup: null,
       footMenu: null,
       xform: (() => { try { return localStorage.getItem('mv.xform') === '1'; } catch { return false; } })(),
@@ -237,6 +263,7 @@ class Store {
       trackEdit: null,
       screenEdit: null,
       trackShow: (() => { try { return localStorage.getItem('mv.track.show') !== '0'; } catch { return true; } })(),
+      tplEdit: null,
       fxMenu: null,
       meshRadius: 120,
       dope: [],
@@ -280,7 +307,15 @@ class Store {
     // isolation ends with its clip: deleted, undone, or another composition opened
     const iso = this.state.isolate;
     if (iso && !containerOf(this.state.project, this.state.comp).layers.some((l) => l.id === iso)) this.state = { ...this.state, isolate: null };
+    // a template is edited on one clip: another selection closes it, and so does undoing its way out of the clip
+    const ed = this.state.tplEdit;
+    if (ed && (this.state.sel.layerId !== ed.clip || templateOf(this.state.project, containerOf(this.state.project, this.state.comp).layers.find((l) => l.id === ed.clip))?.id !== ed.tpl)) this.state = { ...this.state, tplEdit: null, trackEdit: null, screenEdit: null, keyView: null, maskEdit: false, maskDraw: null };
     this.listeners.forEach((l) => l());
+  }
+
+  private emitAs(by: 'person' | 'agent') {
+    this.changedBy = by;
+    try { this.emit(); } finally { this.changedBy = 'app'; }
   }
 
   set(patch: Partial<UIState>) {
@@ -302,7 +337,7 @@ class Store {
 
   /** seek the player (and the store): the playhead is always on a frame */
   seek(t: number) {
-    const fps = this.state.project.fps;
+    const fps = outputOf(this.state.project, this.state.comp).fps;
     t = Math.max(0, Math.min(frameCount(this.duration, fps) - 1, Math.round(t * fps))) / fps;
     this.setTime(t);
     this.seekHandler?.(t);
@@ -312,7 +347,7 @@ class Store {
   loopRange(a: number, b: number, play = false) {
     const d = this.duration;
     const lo = Math.max(0, Math.min(a, b)), hi = Math.min(d, Math.max(a, b));
-    if (hi - lo < 1 / this.state.project.fps) return;
+    if (hi - lo < 1 / outputOf(this.state.project, this.state.comp).fps) return;
     this.set({ inPoint: +lo.toFixed(3), outPoint: +hi.toFixed(3), loop: true });
     this.seek(lo);
     if (play) setTimeout(() => (window as any).__player?.play(), 50);
@@ -336,7 +371,12 @@ class Store {
     const before = this.state.project;
     let after = produce(before, fn);
     if (after === before) return;
+    // first what the clips' templates set (the rules after it then see the clips as they will be)
+    const ed = this.state.tplEdit;
+    const tpl = syncTemplates(after, before, this.throughTemplates ? true : ed?.tpl ?? null, ed?.clip);
+    after = tpl.project;
     for (const rule of RULES) after = rule(before, after);
+    if (tpl.blocked.length) { this.blocked.push(...tpl.blocked); onTemplateBlock.run?.(tpl.blocked); }
     if (after === before) return; // less than a frame: nothing changed
     const now = Date.now();
     const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && ((typeof opts === 'object' && opts.whole) || now - this.lastMerge.at < 1200) && this.ptr === this.steps.length - 1 && this.ptr > 0;
@@ -356,7 +396,7 @@ class Store {
     }
     this.lastMerge = merge ? { key: merge, at: now } : null;
     this.state = { ...this.state, project: after, canUndo: this.ptr > 0, canRedo: false, saveState: 'dirty', histVer: this.state.histVer + 1 };
-    this.emit();
+    this.emitAs(this.actor || label0?.startsWith('AI · ') ? 'agent' : 'person');
     this.scheduleSave();
   }
 
@@ -388,7 +428,7 @@ class Store {
     this.ptr = i;
     this.lastMerge = null;
     this.state = { ...this.state, project: this.steps[i].state, canUndo: i > 0, canRedo: i < this.steps.length - 1, saveState: 'dirty', histVer: this.state.histVer + 1 };
-    this.emit();
+    this.emitAs(this.actor ? 'agent' : 'person');
     this.scheduleSave();
   }
 
@@ -564,7 +604,7 @@ export const fmtTime = (t: number) => {
     const i = tempoNow().at(t + 1e-6);
     return `${i.barIndex + 1}.${i.beatInBar + 1}.${Math.floor(i.phase * 4) + 1}`;
   }
-  const fps = s.state.project.fps > 0 ? s.state.project.fps : 30;
+  const rate = outputOf(s.state.project, s.state.comp).fps, fps = rate > 0 ? rate : 30;
   const f = Math.round(t * fps);
   if (how === 'frames') return String(f);
   const r = Math.round(fps), a = Math.abs(f), p2 = (n: number) => String(n).padStart(2, '0');
@@ -574,3 +614,9 @@ export const fmtTime = (t: number) => {
 
 /** a length (not a place on the song): as fmtTime, but in seconds when times are shown as bars */
 export const fmtLen = (t: number) => (getSetting('ui.timeFormat') === 'bars' ? fmtSecs(t) : fmtTime(t));
+
+/** the size and frame rate of the open timeline (a composition can have its own) */
+export const outOf = (s: Pick<UIState, 'project' | 'comp'>) => outputOf(s.project, s.comp);
+export const outNow = () => outOf(store.state);
+/** the project with the open timeline's output in place of its own */
+export const viewNow = () => outputView(store.state.project, store.state.comp);

@@ -109,7 +109,7 @@ export interface Mask {
 /** an effect on a clip: applied to its picture in list order (comp/effects) */
 export interface Effect {
   id: string;
-  /** 'color' | 'tones' | 'channels' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'compression' | 'bands' | 'track' | 'shader:<project-relative path>' */
+  /** 'color' | 'recolor' | 'key' | 'edgeblur' | 'motionblur' | 'sharpen' | 'compression' | 'bands' | 'track' | 'shader:<project-relative path>' */
   type: string;
   enabled: boolean;
   params: ParamMap;
@@ -162,6 +162,10 @@ export interface Comp {
   groups?: Group[];
   /** fill behind the comp's clips; none = transparent */
   background?: string;
+  /** its own picture size and frame rate; unset: the project's (core/output.ts) */
+  width?: number;
+  height?: number;
+  fps?: number;
   /** how its clips are enlarged; unset: the project's */
   resample?: Resample;
   /** song time the comp's 0 lines up with while it's edited on its own (audio, beat grid); default: its first use */
@@ -221,6 +225,26 @@ export interface Layer {
   card?: { board: string; id: string };
   /** a video clip's own sound, mixed with the song (core/clipSound.ts) */
   sound?: ClipSound;
+  /** the template the clip uses (core/templates.ts). `at`: the second of the composition its keyframes count from; it moves with the clip, not with a
+   *  trim, like the clip's keys. `cutIn` / `cutOut`: a cut made this edge, so the template's fade isn't on it */
+  tpl?: { id: string; at: number; cutIn?: boolean; cutOut?: boolean };
+}
+
+/** Settings that several clips share (core/templates.ts). Keyframe times count from the clip's `tpl.at`. */
+export interface ClipTemplate {
+  id: string;
+  name: string;
+  /** the kind of clip it was made from: what it can set */
+  kind: LayerKind;
+  params: ParamMap;
+  fadeIn: number;
+  fadeOut: number;
+  blend?: BlendMode;
+  clipBelow?: boolean;
+  masks?: Mask[];
+  effects?: Effect[];
+  /** absent: it was made from a clip without sound, and leaves a clip's sound alone */
+  sound?: { gain?: number; fx?: DawEffect[] };
 }
 
 /** A clip's sound: the video's audio extracted to a WAV (`src`), or a Wave edit of it (`wave:<id>`), or a baked
@@ -282,7 +306,7 @@ export interface Tag {
 
 /** the project folder's format, kept in the project file's `version`: 2 = phantasma.json, media/, media.json, derived/,
  *  _backup/ (server/layout.ts). The server opens a folder with an older one through scripts/migrate-layout.mjs first */
-export const PROJECT_VERSION = 2;
+export const PROJECT_VERSION = 3;
 
 export interface Project {
   /** the folder's format (PROJECT_VERSION): set by the server, kept as it is on disk when the editor saves */
@@ -304,6 +328,8 @@ export interface Project {
   layers: Layer[];
   /** compositions usable as media (nested timelines) */
   comps?: Comp[];
+  /** clip templates: settings shared by the clips that use them, in any composition */
+  templates?: ClipTemplate[];
   /**
    * folders (or files) under the project folder that footage is picked from; unset = media/ (older projects: the
    * folders their media already came from).
@@ -419,13 +445,14 @@ export interface DawBlock {
 
 export type DawFxType = 'eq' | 'comp' | 'filter' | 'drive' | 'delay' | 'reverb' | 'phone';
 export type EqBandType = 'highpass' | 'lowshelf' | 'peaking' | 'highshelf' | 'lowpass';
-export interface EqBand { type: EqBandType; freq: number; gain: number; q: number; on: boolean }
+export interface EqBand { type: EqBandType; freq: ParamValue; gain: ParamValue; q: ParamValue; on: boolean }
 
 export interface DawEffect {
   id: string;
   type: DawFxType;
   on: boolean;
-  params: Record<string, number>;
+  /** numbers, keyframeable but for the ones that make the effect be built again (core/soundFx.ts) */
+  params: ParamMap;
   /** eq only */
   bands?: EqBand[];
 }
@@ -670,7 +697,7 @@ export interface BoardItem {
   /** ref kind: a numbered dot, or the whole source card (outlined, still editable) */
   refView?: 'index' | 'card';
   /** group kind: how the member cards are laid out — vertical, horizontal, or wrapping inside the group's width (`w`).
-   *  frame kind: its auto layout (unset: across the one it sits in — a column on a row, a row in a column); `free`: none,
+   *  frame kind: its auto layout (unset: across the one it sits in — a column on a row, wrapping rows in a column); `free`: none,
    *  what is in it keeps its own x / y */
   layout?: 'v' | 'h' | 'wrap' | 'free';
   /** frame kind: has its own row in the Plan stage's outline (unset: not shown; the pages in it show under its board) */
@@ -686,8 +713,14 @@ export interface BoardItem {
   page?: string;
   /** provenance for AI-suggested items; `job` = the generation (Plan → Generate) that made it */
   source?: { model: string; at: string; prompt?: string; job?: string; /** the agent's request it answered (gen/outcome.ts) */ ticket?: string; /** the cards it was generated from (those its prompt is on) */ from?: { board: string; cards: string[] } };
-  /** what the person thinks of a card, generated or not (core/gen.ts: verdictOf); unset: not judged. Not a tag: only the person sets it */
+  /** what the person thinks of a card (generated or not), a frame or a group (core/gen.ts: verdictOf); unset: not judged. Not a tag: only the person sets it */
   verdict?: 'approved' | 'rejected';
+  /** the verdict was not given to this card: it was taken over from the picture it was cut from (core/shots.ts: passOn) */
+  verdictFrom?: 'source';
+  /** single shots of its pictures (storyboard grids) the person judged or wrote a note on (core/shots.ts) */
+  shots?: ShotMark[];
+  /** cut out of a picture on another card: it takes that card's verdict until it gets one of its own (core/shots.ts) */
+  derived?: Derived;
   /** how far the work on it is: a mark on a card, group or frame (core/plan.ts: statusOf); unset: none. What is done fades */
   status?: 'todo' | 'done';
   /** generated pictures / clips accepted into the footage: the card's file and the media id it became */
@@ -698,6 +731,30 @@ export interface BoardItem {
   skill?: CardSkill;
   /** a skill waiting for the person: its questions, answered on the card */
   ask?: CardAsk;
+}
+
+/** a part of a picture, as fractions of it: x, y, width, height */
+export type FracBox = [number, number, number, number];
+/** what the person made of one shot of a picture made of several */
+export interface ShotMark {
+  /** the picture on the card */
+  src: string;
+  box: FracBox;
+  /** which one it is, counted row by row from 1, in a grid of rows × cols */
+  n: number;
+  rows: number;
+  cols: number;
+  verdict?: 'approved' | 'rejected';
+  note?: string;
+}
+export interface Derived {
+  /** the picture it was cut from, and the card that showed it */
+  src: string;
+  board: string;
+  card: string;
+  box: FracBox;
+  /** the generation that made that picture (none: the person's own) */
+  job?: string;
 }
 
 export interface SkillQuestion { id: string; question: string; options: string[]; /** more than one option may be picked */ multi?: boolean }

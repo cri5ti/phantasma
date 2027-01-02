@@ -15,9 +15,9 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
       ['Canvas', [
         ['drag empty space', 'box-select'], ['wheel · middle-drag · Space+drag', 'pan'], ['Ctrl / ⌘ + wheel', 'zoom'],
         ['click / Shift-click', 'select / toggle'], ['drag a selected card', 'move the selection (Alt: free of the grid)'],
-        ['Enter / F2', 'edit the card'], ['while editing: Enter · Ctrl / ⌘ + Enter · Esc', 'new line (next list item) · done · discard'], ['arrows', 'go to the next card'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards (up / down: a text card\'s height)'], ['+ / −', 'bigger / smaller card content (nothing selected: zoom)'], ['drag any edge of a card', 'resize it'],
+        ['Enter / F2', 'edit the card'], ['while editing: Enter · Ctrl / ⌘ + Enter · Esc', 'new line (next list item) · done · discard'], ['arrows', 'go to the next card'], ['← / → in a picture opened full screen', 'previous / next one in the same frame or group (or on the board)'], ['G · Shift + G in a picture opened full screen', 'go through a grid shot by shot (← / → shots, ↑ / ↓ pictures) · type its rows × columns'], ['Shift + arrows', 'move cards'], ['Alt + arrows', 'resize cards (up / down: a text card\'s height)'], ['+ / −', 'bigger / smaller card content (nothing selected: zoom)'], ['drag any edge of a card', 'resize it'],
         ['Ctrl+A with nothing selected', 'select all'], ['Ctrl+C / X / V', 'copy / cut / paste (a picture card copies as its image; an image pastes as a card)'], ['Ctrl+D / Ctrl+Shift+D', 'duplicate / as a reference'],
-        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Ctrl / ⌘ + F', 'frame the selection (nothing selected: a new frame under the pointer)'], ['Ctrl / ⌘ + A · J', 'approve · reject the selected cards (again: unmark, once all have it)'], ['Ctrl / ⌘ + T', 'status of the selected cards and frames: to do, done, none (⌘T opens a tab in a browser window: use Ctrl)'], ['Ctrl / ⌘ + 1 2 3 4 · 0', 'lay out the selected frame or group (or the board) as row, column, wrap, free · a frame\'s auto'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'], ['@name', 'refer to the card titled @name'], ['# heading · **bold** · - list · `code` · ``` block', 'markdown in a card'],
+        ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'], ['Ctrl / ⌘ + F', 'frame the selection (nothing selected: a new frame under the pointer)'], ['Ctrl / ⌘ + A · J', 'approve · reject the selected cards and frames (again: unmark, once all have it)'], ['Ctrl / ⌘ + T', 'status of the selected cards and frames: to do, done, none (⌘T opens a tab in a browser window: use Ctrl)'], ['Ctrl / ⌘ + 1 2 3 4 · 0', 'lay out the selected frame or group (or the board) as row, column, wrap, free · a frame\'s auto'], ['F', 'fold / open the selected frames (nothing selected: everything finished, or all of the board)'], ['O', 'the board as an outline'], ['N', 'next card the AI added or changed'], ['Delete', 'delete'], ['Esc', 'clear the selection'], ['#tag in the text', 'tag the card'], ['@name', 'refer to the card titled @name'], ['# heading · **bold** · - list · `code` · ``` block', 'markdown in a card'],
         ['drag cards onto a board', 'move them there (Alt: copy)'], ['hold dragged cards over a page card or a board', 'it opens, still dragging (Esc: put back)'],
       ]],
       ['Blocking timeline', [['Delete', 'take the blocks off the timeline'], ['Alt + drag', 'place freely (no snapping)'], ['Ctrl + wheel', 'zoom'], ['double-click', 'a new card at that time']]],
@@ -115,7 +115,7 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
   media: {
     name: 'Media',
     groups: [
-      ['Library', [['arrows', 'move the selection (Shift: extend)'], ['Enter', 'add at the playhead'], ['F2', 'rename the file'], ['Delete', 'delete'], ['Ctrl+A', 'select all'], ['double-click', 'place on the timeline (comps: open)'], ['Ctrl+V', 'paste a picture / video as footage']]],
+      ['Library', [['arrows', 'move the selection (Shift: extend)'], ['Space', 'play / pause the selected video or sound (Esc closes a video’s popup)'], ['Enter', 'add at the playhead'], ['F2', 'rename the file'], ['Delete', 'delete'], ['Ctrl+A', 'select all'], ['double-click', 'place on the timeline (comps: open)'], ['Ctrl+V', 'paste a picture / video as footage']]],
     ],
   },
   edit: {
@@ -123,7 +123,7 @@ const PAGES: Record<Mode, { name: string; groups: Group[] }> = {
     groups: [
       ['Transport', [
         ['Space', 'play / pause'], ['← / →', 'one frame (Shift: a beat)'], ['Alt+← / →', 'nudge the selected lyric word 10 ms (Shift: 50 ms)'], ['Home / End', 'start / end'], ['[ ]', 'previous / next section, marker or cue'], ['J / K', 'previous / next keyframe of the selected clips'],
-        ['I / O', 'set A / B at the playhead (Shift: clear)'], ['L', 'loop on / off'], ['F', 'player full screen'], ['R', 'transform HUD on the player'], ['M', 'add a marker'], ['C', 'add a cue'], ['T', 'tap the tempo'], ['A', 'auto-key on / off'],
+        ['I / O', 'set A / B at the playhead (Shift: clear)'], ['L', 'loop on / off'], ['F', 'player full screen'], ['R', 'transform HUD on the player'], ['X / Shift+X', 'compare two frames side by side / swap the playhead and the marker'], ['W', 'scopes: the RGB waveform'], ['M', 'add a marker'], ['C', 'add a cue'], ['T', 'tap the tempo'], ['A', 'auto-key on / off'],
       ]],
       ['Clips', [
         ['double-click', 'isolate the clip on the player (comps: open)'], ['Esc', 'exit isolation'], ['S', 'split the selected clip at the playhead'], ['V / B', 'normal / ripple edit mode'], ['N', 'nest the selection into a composition'], ['Ctrl+G / Ctrl+Shift+G', 'group / ungroup'],

@@ -42,7 +42,8 @@ export interface PlayerTiming {
   loop: boolean;
 }
 
-type Ev = 'frameupdate' | 'seeked' | 'play' | 'pause' | 'ended';
+/** shown: another picture is on the canvas (a new frame, or the same one drawn again after an edit) */
+type Ev = 'frameupdate' | 'seeked' | 'play' | 'pause' | 'ended' | 'shown';
 type Listener = (e: { detail: { frame: number } }) => void;
 
 interface Made { bmp: ImageBitmap; own: boolean; complete: boolean }
@@ -130,6 +131,11 @@ export class Player {
     this.listeners.get(type)?.forEach((f) => f(e));
   }
 
+  /** the frame on the canvas (behind `frame` while it is being drawn) */
+  get shownFrame() { return this.shown; }
+  /** a frame asked for is still being drawn */
+  get busy() { return this.pumping || this.want !== null; }
+
   getCurrentFrame() { return this.frame; }
   isPlaying() { return this.playing; }
   toggle() { if (this.playing) this.pause(); else this.play(); }
@@ -191,11 +197,13 @@ export class Player {
   // ---- making frames ---------------------------------------------------------------------------------------------
 
   /** frame f as a picture: from the cache, or drawn (and then cached) */
-  private async make(f: number): Promise<Made | null> {
+  private async make(f: number, keep = true): Promise<Made | null> {
     const k = this.host.keyOf(f);
     if (k && this.cache) {
-      const hit = this.cache.get(k.key) ?? (this.cache.has(k.key) ? await this.cache.fetch(k.key) : null);
+      const hit = this.cache.get(k.key) ?? (keep && this.cache.has(k.key) ? await this.cache.fetch(k.key) : null);
       if (hit) return { bmp: hit, own: false, complete: true };
+      const own = keep ? null : await this.cache.peek(k.key);
+      if (own) return { bmp: own, own: true, complete: true };
     }
     let bmp: ImageBitmap, complete: boolean;
     try {
@@ -210,11 +218,18 @@ export class Player {
       return null;
     }
     // (a frame drawn without something that wasn't loaded in time is shown, never kept)
-    if (k && this.cache && complete) {
+    if (k && this.cache && complete && keep) {
       this.cache.put(k.key, bmp, k.persist);
       return { bmp, own: false, complete };
     }
     return { bmp, own: true, complete };
+  }
+
+  /** any frame of the composition as a picture, without showing it. Draw it at once, then call `done`. `complete` false: footage was missing.
+   *  `keep` false: for a look at many frames, which must not push the ones being played out of the cache */
+  async picture(f: number, keep = true): Promise<{ bmp: ImageBitmap; complete: boolean; done: () => void } | null> {
+    const m = await this.make(Math.max(0, Math.min(this.timing.total - 1, Math.round(f))), keep);
+    return m && { bmp: m.bmp, complete: m.complete, done: () => { if (m.own) m.bmp.close(); } };
   }
 
   private show(m: Made, f: number) {
@@ -224,7 +239,8 @@ export class Player {
       if (v.width !== m.bmp.width || v.height !== m.bmp.height) { v.width = m.bmp.width; v.height = m.bmp.height; }
       g.drawImage(m.bmp, 0, 0);
       this.shown = f;
-    } catch { /* closed meanwhile (cache eviction): the next frame comes along */ }
+    } catch { return; /* closed meanwhile (cache eviction): the next frame comes along */ }
+    this.emit('shown');
   }
 
   /** paused: show frame f once it is whole (the newest request wins) */

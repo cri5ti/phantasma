@@ -13,6 +13,7 @@ import { baseAt, isAnimated, sortedKeys } from './params';
 import { remapAt } from './remap';
 import { pivotOffset } from './xform';
 import type { Comp, Easing, Layer, MediaItem, ParamValue, Project } from './types';
+import { outputOf } from './output';
 
 export interface FcpExport {
   xml: string;
@@ -59,9 +60,10 @@ type Series = { fixed: number[] } | { keys: Key[] };
 export function exportFcpxml(p: Project, compId: string | null, media: MediaItem[], root: string, o: { version: string; audioRate: number }): FcpExport {
   const top: Project | Comp = compId ? p.comps?.find((c) => c.id === compId) ?? p : p;
   const isMainTl = top === p;
-  const fps = p.fps > 0 ? p.fps : 30;
+  const size = outputOf(p, compId);
+  const fps = size.fps > 0 ? size.fps : 30;
   const fd = frameDuration(fps);
-  const W = p.width, H = p.height;
+  const W = size.width, H = size.height;
   const unit = H / 100; // FCPXML position: % of the frame height, y up
   const byId = new Map(media.map((m) => [m.id, m]));
   const notes = new Map<string, number>();

@@ -4,9 +4,13 @@
   body { width: 250px; margin: 0; padding: 12px; font: 13px system-ui, sans-serif; background: #17181d; color: #e6e8ee; }
   label { display: block; margin: 12px 0 4px; color: #9aa0b0; font-size: 12px; }
   input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #3a3d49; border-radius: 6px; background: #0f1014; color: inherit; font: inherit; }
+  label.auto { display: flex; gap: 6px; align-items: center; color: inherit; font-size: 13px; cursor: pointer; }
+  label.auto[hidden] { display: none; }
+  label.auto input { width: auto; margin: 0; accent-color: #7c5cff; }
   button { margin-top: 10px; padding: 6px 12px; border: 0; border-radius: 6px; background: #7c5cff; color: #fff; font: inherit; cursor: pointer; }
 </style>
 <div id="state">Looking for phantasma…</div>
+<label class="auto" id="autoRow" title="Pastes and sends requests by itself in that tab, with 5 seconds to cancel each" hidden><input type="checkbox" id="auto"> Auto in the ChatGPT tab</label>
 <button id="open">Open ChatGPT</button>
 <form id="form">
   <label for="server">phantasma’s address</label>

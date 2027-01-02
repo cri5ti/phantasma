@@ -2,7 +2,7 @@
 // and the pins shared by both — cards and pictures kept in the conversation for follow-ups. A tiny external store like
 // state.ts; the threads and pins are saved to <project>/_phantasma/plan-ai.json (server/ideasChat.ts).
 import { useSyncExternalStore } from 'react';
-import { boardCards, isBox, cardImages, plainText, isVideoSrc, fmt, refTarget, sectionsOf, TIMELINE } from '../../core/plan';
+import { boardCards, isBox, cardImages, plainText, isVideoSrc, fmt, refTarget, sectionsOf, TIMELINE, withFootage } from '../../core/plan';
 import { answersText, findSkill, invocationOf, noWords, skillContext, type Skill } from '../../core/skills';
 import type { BoardItem, SkillAnswer } from '../../core/types';
 import { getSetting, setSetting } from '../settingsStore';
@@ -267,13 +267,14 @@ async function userMessage(t: string, o: { answers?: SkillAnswer[]; decided?: bo
   if (skill?.error) throw new Error(`/${skill.name} can’t run: ${skill.error}`);
   const args = inv ? inv.args : t;
   if (inv && skill?.scope === 'builtin' && noWords(args)) throw new Error(`write what to do after /${skill.name}`);
+  const project = withFootage(store.state.project, store.state.media);
   const x = skillContext({
-    project: store.state.project, boardId: pl.get().board, args, context: skill?.context,
+    project, boardId: pl.get().board, args, context: skill?.context,
     sel: CARD_WORD.test(args) ? pl.get().sel : [],
     own: inv ? st.pins.flatMap((p) => (p.k === 'image' ? [p.src] : [])) : [],
     carried: [...st.ideas].reverse().find((m) => m.carry)?.carry,
   });
-  const rejected = rejectedIn(store.state.project, { refs: x.refs.map((r) => ({ ...r, role: 'reference' as const })), from: { board: pl.get().board, cards: [], used: x.used } });
+  const rejected = rejectedIn(project, { refs: x.refs.map((r) => ({ ...r, role: 'reference' as const })), from: { board: pl.get().board, cards: [], used: x.used } });
   if (x.invalid.length || rejected.length) pl.toast(x.invalid[0]?.why ?? rejected[0].why);
   const answers = o.answers?.length ? answersText(o.answers) : '';
   const name = skill?.name ?? st.skill ?? undefined;

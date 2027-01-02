@@ -1,7 +1,9 @@
 // The command gateway of the ChatGPT Chrome extension (chrome/): picture requests wait here, one at a time, until the
-// extension shows the first one in a ChatGPT tab, the person has it pasted and sends it, and the picture comes back.
+// extension shows the first one in a ChatGPT tab, the person has it pasted and sends it (or the tab does, with Auto on),
+// and the picture comes back.
 // One queue for the whole server (every project). The extension asks; nothing is ever pushed to it.
-//   GET  /api/chatgpt/next?client=&tab=1   → { waiting, request: ExtRequest | null }   tab=1: asked by a ChatGPT tab
+//   GET  /api/chatgpt/next?client=&tab=1   → { waiting, request: ExtRequest | null }   tab=1: asked by a ChatGPT tab;
+//                                            auto=1: which will paste and send it by itself
 //   GET  /api/chatgpt/ref?id=&n=           → a reference picture's bytes
 //   POST /api/chatgpt/claim   {id, client}            the person pressed Paste in that tab (409: another tab has it)
 //   POST /api/chatgpt/sent    {id, client}            the message was sent in ChatGPT
@@ -12,7 +14,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MIME } from './gateways/types';
-import { readBody, send } from './projectApi';
+import { readBody } from './body';
+import { send } from './projectApi';
 
 export interface ExtRef { /** absolute */ file: string; /** what ChatGPT is shown it as */ name: string }
 export interface ExtResult { data: Buffer; ext: string }
@@ -24,13 +27,13 @@ interface Item {
   prompt: string;
   refs: ExtRef[];
   /** the tab that has it, and when it was last heard of */
-  claim?: { client: string; at: number; sent: boolean };
+  claim?: { client: string; at: number; sent: boolean; auto?: boolean };
   done: (r: ExtResult[]) => void;
   fail: (e: Error) => void;
 }
 
 /** kept across vite's re-imports of the server modules (one process) */
-const G = globalThis as { __mvChatgpt?: { queue: Item[]; seen: number; tab: number } };
+const G = globalThis as { __mvChatgpt?: { queue: Item[]; seen: number; tab: number; /** the last tab with Auto on */ auto?: { client: string; at: number } } };
 const S = (G.__mvChatgpt ??= { queue: [], seen: 0, tab: 0 });
 
 /** a tab not heard of for this long lost its request (Chrome lets a hidden tab run only once a minute) */
@@ -60,8 +63,9 @@ export function stageOf(id: string): string {
   const n = S.queue.findIndex((i) => i.id === id);
   if (n > 0) return `queued · ${n} ahead`;
   const c = S.queue[n]?.claim;
-  if (c) return c.sent ? 'ChatGPT is making it' : 'pasted: press Send in ChatGPT';
+  if (c) return c.sent ? 'ChatGPT is making it' : c.auto ? 'pasted: Auto sends it in a few seconds' : 'pasted: press Send in ChatGPT';
   if (!extensionConnected()) return 'waiting for the Chrome extension';
+  if (S.auto && Date.now() - S.auto.at < ALIVE) return 'Auto: ChatGPT takes it next';
   return Date.now() - S.tab < ALIVE ? 'confirm the paste in ChatGPT' : 'open chatgpt.com in Chrome';
 }
 
@@ -83,8 +87,11 @@ export async function chatgptHttp(req: any, res: any, u: URL): Promise<void> {
   if (req.method === 'GET' && p === 'next') {
     const client = u.searchParams.get('client') ?? '';
     if (u.searchParams.get('tab')) S.tab = Date.now();
+    const auto = !!u.searchParams.get('auto');
+    if (auto) S.auto = { client, at: Date.now() };
+    else if (S.auto?.client === client) S.auto = undefined;
     const i = S.queue[0], mine = !!i?.claim && i.claim.client === client;
-    if (mine) i.claim!.at = Date.now();
+    if (mine) Object.assign(i.claim!, { at: Date.now(), auto });
     return send(res, 200, {
       waiting: S.queue.length,
       request: i && (mine || !i.claim) ? { id: i.id, project: i.project, name: i.name, prompt: i.prompt, refs: i.refs.map((r) => r.name), mine } : null,

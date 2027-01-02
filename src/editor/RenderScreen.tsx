@@ -16,6 +16,7 @@ import { chime } from './chime';
 import { compTree, containerOf, type CompNode } from '../core/timeline';
 import { precompName, PRECOMP_SUBDIR } from '../core/precomp';
 import { scanFootage } from './mediaActions';
+import { outputOf } from '../core/output';
 
 // ---- shared job state (topbar status + this screen) --------------------------------------------------
 interface Job extends Partial<ExportProgress> {
@@ -243,12 +244,13 @@ export const RenderScreen: React.FC = () => {
     range = { from: store.time, to: Math.min(dur, store.time + pLen) };
   }
   const a0 = range.from ?? 0, b0 = range.to ?? dur;
-  const frames = Math.max(0, Math.round((b0 - a0) * project.fps));
+  const out = outputOf(project, comp);
+  const frames = Math.max(0, Math.round((b0 - a0) * out.fps));
   const invalid = !!rangeNote;
   useSetting('render.presetTable'); // (re-render when the table changes)
   const pr = presetOf(preset);
-  const outW = Math.round(project.width * pr.scale / 2) * 2, outH = Math.round(project.height * pr.scale / 2) * 2;
-  const autoMbps = (outW * outH * project.fps * pr.bpp) / 1e6;
+  const outW = Math.round(out.width * pr.scale / 2) * 2, outH = Math.round(out.height * pr.scale / 2) * 2;
+  const autoMbps = (outW * outH * out.fps * pr.bpp) / 1e6;
 
   const goAudio = () => startAudioRender({ format: aFormat, limit: aLimit, comp, ...range });
   const go = () => startRender({ preset, codec, mbps: Number(mbps) > 0 ? Number(mbps) : undefined, comp, ...range, ...(preComp ? { dest: 'precomps' as const, name: precompName(project, preComp.id) } : {}) });
@@ -264,7 +266,7 @@ export const RenderScreen: React.FC = () => {
       <div className="find-head">
         <button onClick={closeRender} title="back (Esc)"><L.ArrowLeft /> Back</button>
         <b>Render</b>
-        <span className="dim">{project.name}{comp ? ` · ${target.name}` : ''} · {project.width}×{project.height} @ {project.fps} fps · {fmtLen(dur)}</span>
+        <span className="dim">{project.name}{comp ? ` · ${target.name}` : ''} · {out.width}×{out.height} @ {out.fps} fps · {fmtLen(dur)}</span>
       </div>
 
       <div className="render-body">
@@ -389,7 +391,7 @@ export const RenderScreen: React.FC = () => {
                 {j.total && !audioJob ? <Stat k="frames" v={`${j.done ?? 0} / ${j.total}`} /> : null}
                 {j.running && j.phase === 'rendering' && !audioJob ? <Stat k="ETA" v={eta !== null ? `${fmtDur(eta)} (≈ ${new Date(Date.now() + eta * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : 'estimating…'} /> : null}
                 <Stat k="elapsed" v={fmtDur(elapsed)} />
-                {j.fps && !audioJob ? <Stat k="speed" v={`${j.fps.toFixed(1)} fps (${(j.fps / project.fps).toFixed(2)}× real time)`} /> : null}
+                {j.fps && !audioJob ? <Stat k="speed" v={`${j.fps.toFixed(1)} fps (${(j.fps / outputOf(project, j.opts?.comp).fps).toFixed(2)}× real time)`} /> : null}
               </div>
             ) : null}
             {j.summary ? <div className="hint">{j.summary}</div> : null}

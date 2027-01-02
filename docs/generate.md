@@ -73,10 +73,18 @@ folder. If phantasma does not run on port 5170, click the extension's toolbar bu
 4. When the answer is complete its picture goes to the card, and the next request is offered. An answer with several pictures
    brings them all.
 
+**Auto**, a switch in the popup and under the extension's toolbar button, does steps 2 and 3 for you, in that ChatGPT tab only:
+each request is pasted, a bar runs for 5 seconds, and it is sent. **Cancel**, or typing in the message, stops it: that request is
+then yours to send or put back, and Auto goes on with the one after it. Between the end of one request and sending the next there is a
+random pause of 15 to 30 seconds; **Paste** skips it. Auto waits while the message box has something in it or
+ChatGPT is still answering, and leaves the sending to you when the prompt or pictures did not go in properly. If an answer brings no
+picture, the queue waits for you. Auto also works while its tab is out of view, where you do not see the bar: stop the generation in
+phantasma instead.
+
 If ChatGPT answers with a question, reply in the chat: the next picture is taken. **Use the last picture** takes the newest one in
 the chat by hand, and **Give up** ends the request with ChatGPT's words as the reason. Stopping the generation in phantasma takes
-it out of the queue; **check again** puts it back. Keep the ChatGPT tab in view: Chrome slows down hidden tabs, so a picture can arrive
-up to a minute later.
+it out of the queue; **check again** puts it back. Without Auto, keep the ChatGPT tab in view: Chrome slows down
+hidden tabs, so a picture can arrive up to a minute later.
 
 ## Dialogue
 
@@ -117,7 +125,7 @@ the size of the result: on an M2 Pro about 23 s a tile, so 1024 × 576 takes abo
 - `@card`: the selected cards, including cards that a group contains.
 - `@name`: the nearest card titled `@name` (see [Plan](plan.md#cards)).
 - `[[Title]]`: a card of the same board.
-- Images, video clips, and audio on the referenced cards become references. Each is assigned a use offered by the model
+- Images, video clips, and audio on the referenced cards become references, and so does the file of a footage card. Each is assigned a use offered by the model
   (reference, first frame, last frame, mask, video input, or audio input) or marked not sent. Attachments pasted into the
   prompt are references as well.
 - **Reindex references** (on by default) replaces `@name` with the tag of its picture in the request (`@Image1`,
@@ -148,21 +156,27 @@ the size of the result: on an M2 Pro about 23 s a tile, so 1024 × 576 takes abo
 - **Approve** marks the card as liked (a thin green outline). **Reject** fades it. Both are only marks: nothing becomes
   footage, and both can be undone. Once judged, the buttons go and an icon in the corner shows the verdict; click it to take
   the verdict back.
-- **Ctrl/⌘+A** approves and **Ctrl/⌘+J** rejects the selected cards, of any kind, not only generated ones. Pressing it again
-  takes the mark off; with several selected, only once all of them have it. A selected frame or group stands for the generated results
-  in it. With nothing selected, Ctrl/⌘+A selects all.
+- **Ctrl/⌘+A** approves and **Ctrl/⌘+J** rejects the selected cards, frames and groups, not only generated results. Pressing it again
+  takes the mark off; with several selected, only once all of them have it. A selected frame or group gets the mark itself, and a
+  rejected one fades with everything in it. With nothing selected, Ctrl/⌘+A selects all.
+- The shots of a grid can be judged **one by one**, each with a note, and cards cut from a picture take over its verdict: see
+  [Shot by shot](plan.md#cards).
 - **Verdict** in the side panel filters the board: approved, rejected, not judged (generated cards still waiting for one).
 - **To footage** is a separate step: a small popup asks for the folder and the name, then the file is added to
   [Media](media.md). The card keeps its own file. It cannot be undone.
+- Once added, the card says **in footage**: click it to go to the item in Media. Right-click → **Move to Media folder…** moves it
+  to another folder, or renames it, with the same popup. Clips and cards that use it follow. It cannot be undone.
 - The popup starts at the board's **media folder**: right-click a board (or its background) → **Media folder**, or tick
   **always, for "…"** in the popup. A board called "scene 2" can then always put its footage in `media/scene 2/`. Pages use
   their board's folder unless they have their own. Without one, footage goes to `media/generated/`.
-- Right-click → **Approve** and **Reject** work on every selected card, **Add to footage** on every selected result. In the side panel,
+- Right-click → **Status** has **Approved** and **Rejected** for anything selected; results also have **Approve** and **Reject** in
+  the menu itself, and **Add to footage**. In the side panel,
   right-click a board or frame → **Approve N results** / **Reject N results** judges everything there nobody has judged.
 - Right-click → **Add to timeline at playhead** (several cards: back to back) and **Place on the timeline…**. Both add
   to the footage first, in the board's media folder.
 - Agents over MCP ask before they use a generated card that is not approved as a reference or add it to the footage.
-  They cannot approve for you.
+  A card cut from a
+  generated picture counts as generated too. They cannot approve for you.
 
 ## Jobs and history
 

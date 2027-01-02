@@ -10,10 +10,10 @@ import { Tempo } from '../core/tempo';
 import { allLayers, compUses } from '../core/timeline';
 import type { Comp, MediaItem } from '../core/types';
 import { useDismiss } from './useDismiss';
-import { Splitter, usePersistedSize } from './Resizer';
+import { Splitter, startDrag as startResize, usePersistedSize } from './Resizer';
 import { fmtLen, fmtTime, store, useStore } from './store';
 import { getSetting } from './settingsStore';
-import { reloadMedia, scanFootage } from './mediaActions';
+import { mediaReveal, reloadMedia, scanFootage } from './mediaActions';
 import { TileSplit } from './TileSplit';
 import { originOf, originToCard, originToGenerator, takesOf, type Origin } from './plan/gen/origin';
 import { pasteTarget } from './pasteMedia';
@@ -75,6 +75,30 @@ async function mediaApi<T = any>(path: string, body: unknown): Promise<T | null>
 
 export type MediaMode = 'collapsed' | 'docked' | 'full';
 
+// ---- the columns of the details view: their widths can be dragged, and are kept in this browser ----
+
+/** `track` is the width nobody picked: a number in px, or a share of what is left (never under `min`) */
+const COLS: { key: SortKey; label: string; min: number; track: number | string }[] = [
+  { key: 'name', label: 'Name', min: 120, track: '2fr' }, { key: 'folder', label: 'Folder', min: 80, track: '2fr' },
+  { key: 'kind', label: 'Type', min: 32, track: 56 }, { key: 'size', label: 'Size', min: 32, track: 84 },
+  { key: 'duration', label: 'Duration', min: 32, track: 74 }, { key: 'fps', label: 'FPS', min: 32, track: 44 },
+  { key: 'modified', label: 'Modified', min: 32, track: 74 }, { key: 'use', label: 'Footage use', min: 60, track: '1.5fr' },
+  { key: 'used', label: 'Used', min: 32, track: 44 },
+];
+type ColWidths = Partial<Record<SortKey, number>>;
+const COL_MAX = 1200;
+const loadCols = (): ColWidths => {
+  try {
+    const j = JSON.parse(ls('mv.media.cols', '{}')) ?? {};
+    return Object.fromEntries(COLS.filter((c) => Number.isFinite(j[c.key])).map((c) => [c.key, Math.max(c.min, Math.min(COL_MAX, j[c.key]))]));
+  } catch { return {}; }
+};
+/** the grid's columns, and the width under which the list scrolls sideways (thumbnail 44 px, 8 px gaps, 5 px padding) */
+const colVars = (w: ColWidths) => ({
+  '--mp-cols': ['44px', ...COLS.map((c) => { const t = w[c.key] ?? c.track; return typeof t === 'number' ? `${t}px` : `minmax(${c.min}px, ${t})`; })].join(' '),
+  '--mp-cols-w': `${COLS.reduce((n, c) => n + 8 + (w[c.key] ?? (typeof c.track === 'number' ? c.track : c.min)), 44 + 10)}px`,
+});
+
 const MODES: [MediaMode, string, string][] = [
   ['collapsed', 'PanelLeftClose', 'collapsed: a rail at the side — opens as an overlay over the player'],
   ['docked', 'PanelLeft', 'docked: its own column next to the player'],
@@ -100,6 +124,24 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>(() => ({ key: ls('mv.media.sort', 'name') as SortKey, dir: ls('mv.media.sortdir', '1') === '-1' ? -1 : 1 }));
   /** a second click on a column turns it round; the dates start with the newest */
   const sortBy = (key: SortKey) => { const n = { key, dir: (sort.key === key ? -sort.dir : key === 'modified' ? -1 : 1) as 1 | -1 }; setSort(n); lsSet('mv.media.sort', n.key); lsSet('mv.media.sortdir', String(n.dir)); };
+  const [cols, setColsState] = useState(loadCols);
+  const setCols = (w: ColWidths) => { setColsState(w); lsSet('mv.media.cols', JSON.stringify(w)); };
+  const rowsRef = useRef<HTMLDivElement>(null);
+  /** drag a column's right edge. The stretching columns before it keep the width they have, so the edge stays under the
+   *  pointer; the ones after it take up the difference. Set on the element while dragging: hundreds of rows need no render */
+  const colDown = (e: React.MouseEvent<HTMLElement>, i: number) => {
+    const rows = rowsRef.current;
+    if (e.button !== 0 || !rows) return;
+    const px = [...rows.querySelectorAll<HTMLElement>('.mp-dh')].map((el) => Math.round(el.getBoundingClientRect().width));
+    const base: ColWidths = { ...cols };
+    COLS.slice(0, i).forEach((c, j) => { if (typeof c.track === 'string') base[c.key] ??= px[j]; });
+    let next: ColWidths | null = null;
+    startResize(e, 'x', (d) => {
+      if (!d && !next) return;
+      next = { ...base, [COLS[i].key]: Math.max(COLS[i].min, Math.min(COL_MAX, px[i] + d)) };
+      Object.entries(colVars(next)).forEach(([k, v]) => rows.style.setProperty(k, v));
+    }, () => { if (next) setCols(next); });
+  };
   const [menu, setMenu] = useState<{ x: number; y: number; src: Src; keys: string[] } | null>(null);
   // multi-selection: keys are footage ids / "comp:<id>"; mediaSel stays the primary one (the info line, the timeline link)
   const [selSet, setSelSet] = useState<Set<string>>(() => new Set());
@@ -114,7 +156,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const setRecursive = (v: boolean) => { setRecursiveState(v); lsSet('mv.media.recursive', v ? '1' : '0'); };
   // a permanent preview panel on the right (full view) instead of the hover popup
   const [showPrev, setShowPrevState] = useState(() => ls('mv.media.preview', '0') === '1');
-  const setShowPrev = (v: boolean) => { setShowPrevState(v); lsSet('mv.media.preview', v ? '1' : '0'); };
+  const setShowPrev = (v: boolean) => { hoverEnd(); setShowPrevState(v); lsSet('mv.media.preview', v ? '1' : '0'); };
   const prevOn = showPrev && mode === 'full';
   peekOn = !prevOn;
   const [treeW, setTreeW] = usePersistedSize('media.tree', () => 220);
@@ -128,6 +170,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return () => { pasteTarget.dir = null; };
   }, [mode, dir]);
   const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   // editing-app timelines in the project folder (looked for again on returning from the other app)
   const [timelines, setTimelines] = useState<TimelineFile[]>([]);
   const [tlSel, setTlSel] = useState<string | null>(null);
@@ -142,7 +185,35 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   }, [media]);
   useEffect(() => { if (mediaSel) setTlSel(null); }, [mediaSel]);
   useEffect(() => { if (soundId && soundId !== mediaSel) stopSound(); }, [mediaSel]); // selecting anything else stops the sound
-  useEffect(() => stopSound, []);
+  useEffect(() => () => { stopSound(); hoverEnd(); }, []);
+  useEffect(() => { if (peek?.held && peek.m.id !== mediaSel) hoverEnd(); }, [mediaSel]); // … and closes a clip Space plays
+
+  // Media stage: Space plays and pauses the selected sound or video, wherever the focus is (in Edit, Space is the timeline's).
+  // A video plays in the preview panel, or without it in the hover popup, which then stays until Esc or another selection.
+  useEffect(() => {
+    if (mode !== 'full') return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (store.state.mode !== 'media' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (window as any).__mvModalKeys) return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || tiles || menu || tlMenu || document.querySelector('.fe-modal, [role="dialog"]')) return;
+      if (e.key === 'Escape' && peek?.held) { e.preventDefault(); hoverEnd(); return; }
+      if (e.key !== ' ') return;
+      const sel = store.state.mediaSel;
+      const m = sel ? store.state.media.find((x) => x.id === sel) : peek?.shown ? peek.m : undefined;
+      if (!m || m.kind === 'image') return;
+      e.preventDefault(); // also keeps a focused button from being pressed
+      if (e.repeat) return;
+      // a focused video's own controls play / pause when the key is let go: that would undo it
+      window.addEventListener('keyup', (u) => { if (u.key === ' ') u.preventDefault(); }, { capture: true, once: true });
+      if (m.kind === 'audio') { hoverEnd(); toggleSound(m); return; }
+      const pane = panelRef.current?.querySelector<HTMLVideoElement>('.mp-pv-media video');
+      if (prevOn) { if (pane) toggleVideo(pane); return; }
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-src="${CSS.escape(m.id)}"]`);
+      if (el) playPeek(m, el);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, prevOn, tiles, menu, tlMenu]);
 
   // uses per footage id / comp id, across every composition
   const uses = useMemo(() => {
@@ -203,12 +274,24 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const cs = (comps ?? []).filter((c) => dir === null && (!needle || c.name.toLowerCase().includes(needle)));
   const tls = timelines.filter((t) => (dir === null || t.path.startsWith(`${dir}/`)) && (!needle || t.path.toLowerCase().includes(needle)));
 
+  // opened to show one item (showInMedia): saved filters that hide it are off for now
+  const [revealed, setRevealed] = useState(false);
+  useEffect(() => {
+    if (mode !== 'full' || store.state.mode !== 'media') return;
+    const m = media.find((x) => x.id === mediaReveal.id);
+    mediaReveal.id = null;
+    if (!m) return;
+    if (kind !== m.kind) setKind('all');
+    setHideUsed(false);
+    setRevealed(true);
+  }, []);
+
   // a clip selected in the timeline scrolls its source into view
   useEffect(() => {
     const key = mediaSel ?? linked;
     if (!key) return;
     listRef.current?.querySelector<HTMLElement>(`[data-src="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [mediaSel, linked]);
+  }, [mediaSel, linked, revealed]);
 
   const order = [...cs.map((c) => `comp:${c.id}`), ...foot.map((m) => m.id)];
   // a selection change that came from elsewhere (a timeline clip) replaces the multi-selection
@@ -276,7 +359,10 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const renameRefs = (from: string, to: string) => store.edit((p) => {
     const visit = (v: any) => {
       if (Array.isArray(v)) v.forEach(visit);
-      else if (v && typeof v === 'object') for (const k of Object.keys(v)) { if (k === 'media' && v[k] === from) v[k] = to; else visit(v[k]); }
+      else if (v && typeof v === 'object') {
+        if (v.kind === 'media' && v.media === from && v.text === from) v.text = to; // (a footage card with no note of its own)
+        for (const k of Object.keys(v)) { if (k === 'media' && v[k] === from) v[k] = to; else visit(v[k]); }
+      }
     };
     visit(p);
   }, 'media-rename');
@@ -359,7 +445,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const selComp = mediaSel?.startsWith('comp:') ? comps?.find((c) => `comp:${c.id}` === mediaSel) : undefined;
 
   return (
-    <div className="media-panel" onKeyDown={(e) => {
+    <div className="media-panel" ref={panelRef} onKeyDown={(e) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
       if (e.key === 'Enter' && tlSel && !mediaSel) { e.preventDefault(); importTimeline(tlSel); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selSet.size) { e.preventDefault(); deleteKeys([...selSet]); return; }
@@ -462,12 +548,16 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
         </div>
         {!foot.length && hideUsed && onDisk.length ? <div className="hint pad">All {onDisk.length} clips are used — <button onClick={() => { setHideUsed(false); lsSet('mv.media.hideUsed', '0'); }}>show used</button></div> : null}
         {!onDisk.length && !needle ? <div className="hint pad">No footage yet. Put videos, pictures or sounds in <code>media/</code> inside the project folder (or add folders with the folder button), then rescan.</div> : null}
-        <div className={view === 'grid' ? 'mp-grid' : 'mp-rows'}>
+        <div ref={rowsRef} className={view === 'grid' ? 'mp-grid' : `mp-rows ${view === 'detail' ? 'mp-detail' : ''}`} style={view === 'detail' ? colVars(cols) as React.CSSProperties : undefined}>
           {view === 'detail' ? (
             <div className="mp-dhead">
               <span />
-              {([['name', 'Name'], ['folder', 'Folder'], ['kind', 'Type'], ['size', 'Size'], ['duration', 'Duration'], ['fps', 'FPS'], ['modified', 'Modified'], ['use', 'Footage use'], ['used', 'Used']] as [SortKey, string][]).map(([k, label]) => (
-                <button key={k} className={sort.key === k ? 'on' : ''} onClick={() => sortBy(k)}>{label}{sort.key === k ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}</button>
+              {COLS.map(({ key: k, label }, i) => (
+                <div key={k} className="mp-dh">
+                  <button className={sort.key === k ? 'on' : ''} onClick={() => sortBy(k)}>{label}{sort.key === k ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}</button>
+                  <i className="mp-colgrip" title="drag to resize the column · double-click to reset it" onMouseDown={(e) => colDown(e, i)}
+                    onDoubleClick={() => { const { [k]: _, ...rest } = cols; setCols(rest); }} />
+                </div>
               ))}
             </div>
           ) : null}
@@ -632,7 +722,8 @@ const PlayBtn: React.FC<{ m: MediaItem; big?: boolean; onSelect?: () => void }> 
 
 // ---- hover preview: a big popup next to the hovered footage; moving across the thumb scrubs, holding still plays ----
 
-interface Peek { m: MediaItem; rect: DOMRect; frac: number; shown: boolean }
+/** `held`: Space plays it, so the pointer neither scrubs nor closes it */
+interface Peek { m: MediaItem; rect: DOMRect; frac: number; shown: boolean; held?: boolean }
 let peek: Peek | null = null;
 let peekTimer: ReturnType<typeof setTimeout> | null = null;
 const peekListeners = new Set<() => void>();
@@ -644,6 +735,7 @@ let peekOn = true; // off while the preview panel is showing
 function hoverMove(e: React.MouseEvent<HTMLElement>, m: MediaItem) {
   if (!peekOn || m.kind === 'audio') return; // a sound has nothing to scrub: the preview panel plays it
   if (!getSetting('ui.mediaHover')) return; // Settings → General → Interface
+  if (peek?.held && (peek.m.id === m.id || !peekVideo?.paused)) return;
   const el = e.currentTarget;
   const rect = el.getBoundingClientRect();
   const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
@@ -657,6 +749,16 @@ function hoverMove(e: React.MouseEvent<HTMLElement>, m: MediaItem) {
 function hoverEnd() {
   if (peekTimer) clearTimeout(peekTimer);
   if (peek) setPeek(null);
+}
+const hoverLeave = () => { if (!peek?.held) hoverEnd(); };
+
+const toggleVideo = (v: HTMLVideoElement) => { if (v.paused) v.play().catch(() => null); else v.pause(); };
+let peekVideo: HTMLVideoElement | null = null; // the popup's, while it shows one
+/** Space on a video: play / pause it in the popup, opening it beside its item when it is not there */
+function playPeek(m: MediaItem, el: HTMLElement) {
+  if (peekTimer) clearTimeout(peekTimer);
+  if (peek?.shown && peek.m.id === m.id && peekVideo) { setPeek({ ...peek, held: true }); toggleVideo(peekVideo); return; }
+  setPeek({ m, rect: el.getBoundingClientRect(), frac: 0, shown: true, held: true });
 }
 
 const PEEK_W = 520;
@@ -677,7 +779,8 @@ export const MediaPeek: React.FC = () => {
     if (Math.abs(v.currentTime - at) > 0.02) v.currentTime = at;
     setT(at);
     if (playTimer.current) clearTimeout(playTimer.current);
-    playTimer.current = setTimeout(() => { vref.current?.play().catch(() => null); }, 450);
+    if (p.held) { v.play().catch(() => null); return; }
+    playTimer.current = setTimeout(() => { if (!peek?.held) vref.current?.play().catch(() => null); }, 450);
     return () => { if (playTimer.current) clearTimeout(playTimer.current); };
   }, [p?.frac, p?.shown, m?.id]);
   if (!p?.shown || !m) return null;
@@ -693,7 +796,7 @@ export const MediaPeek: React.FC = () => {
     <div className="mp-peek" style={{ left, top, width: ww }}>
       <div className="mp-peek-media" style={{ height: h }}>
         {m.thumb ? <img src={enc(m.thumb)} /> : null}
-        {video ? <video key={m.id} ref={vref} src={src} muted loop playsInline preload="auto" onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} />
+        {video ? <video key={m.id} ref={(v) => { vref.current = v; peekVideo = v; }} src={src} muted loop playsInline preload="auto" onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} />
           : <img src={src} />}
       </div>
       {video ? <div className="mp-peek-bar"><span style={{ width: `${(t / Math.max(0.01, m.duration)) * 100}%` }} /></div> : null}
@@ -736,7 +839,7 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     },
     onContextMenu: (e: React.MouseEvent) => { hoverEnd(); onCtx(e, src); },
     onMouseMove: (e: React.MouseEvent<HTMLDivElement>) => hoverMove(e, m),
-    onMouseLeave: hoverEnd,
+    onMouseLeave: hoverLeave,
     onMouseDown: hoverEnd,
     title: undefined,
   };

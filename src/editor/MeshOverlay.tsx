@@ -7,7 +7,7 @@ import { containerOf } from '../core/timeline';
 import type { Pt } from '../core/mesh';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { addMeshPoint, keyDeform, meshCtx, moveMeshPoint, removeMeshPoint, type MeshCtx } from './meshEdit';
-import { store, useStore, useTempo, useTime } from './store';
+import { store, useStore, useTempo, useTime, outOf } from './store';
 
 type Drag =
   | { kind: 'move'; i: number; start: Pt; at: Pt }
@@ -17,8 +17,8 @@ export const MeshOverlay: React.FC = () => {
   const mode = useStore((s) => s.meshEdit);
   const layer = useStore((s) => containerOf(s.project, s.comp).layers.find((l) => l.id === s.sel.layerId));
   useStore((s) => s.project.camera);
-  const W = useStore((s) => s.project.width);
-  const H = useStore((s) => s.project.height);
+  const W = useStore((s) => outOf(s).width);
+  const H = useStore((s) => outOf(s).height);
   const radius = useStore((s) => s.meshRadius);
   const t = useTime();
   const tempo = useTempo();

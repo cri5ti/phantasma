@@ -202,7 +202,8 @@
 .bc-verdict svg { width: 11px; height: 11px; flex: none; }
 .bc-verdict .yes:hover:not(:disabled), .bc-verdict .foot:hover:not(:disabled) { border-color: var(--mod); color: var(--mod); }
 .bc-verdict .no:hover:not(:disabled) { border-color: #ff8a8a; color: #ff8a8a; }
-.bc-verdict .in { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: var(--mod); }
+.bc-verdict .in { flex: none; font-size: 10px; color: var(--mod); background: none; border-color: transparent; }
+.bc-verdict .in:hover { border-color: var(--mod); }
 /* where it goes in the footage (FootagePop.tsx) */
 .ftp { position: fixed; z-index: 1200; width: 250px; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 22px #000a; font-size: 11.5px; }
 .ftp label:not(.chk) { display: grid; grid-template-columns: 38px 1fr; align-items: center; gap: 6px; }
@@ -212,8 +213,8 @@
 .ftp .chk span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ftp-foot { display: flex; justify-content: flex-end; gap: 6px; }
 .bcard.approved:not(.sel) { box-shadow: 0 0 0 1px color-mix(in srgb, var(--mod) 55%, transparent); }
-.bcard.rejected { opacity: .5; }
-.bcard.rejected:hover, .bcard.rejected.sel { opacity: .75; }
+:is(.bcard, .bframe, .bgroup).rejected { opacity: .5; }
+:is(.bcard, .bframe, .bgroup).rejected:is(:hover, .sel) { opacity: .75; }
 
 /* ---- a batch of prepared pictures (BatchDialog.tsx) ---- */
 .gp-tabs { display: flex; gap: 3px; flex-wrap: wrap; flex: none; border-bottom: 1px solid var(--line); padding-bottom: 8px; }

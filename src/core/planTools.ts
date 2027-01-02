@@ -24,7 +24,7 @@ const TIME = { type: ['number', 'string'], description: 'seconds, or "m:ss.s"' }
 const META = { type: 'object', additionalProperties: { type: ['string', 'null'] }, description: 'card metadata: free key → value fields (mood, shot, lens, status, location…); merged into what the card has, null removes a key' };
 /** boards and frames lay their cards out themselves: positions and sizes are the exception */
 const LAYOUT_NOTE = 'Rarely needed — leave it out: boards and frames lay out what is in them by themselves (auto layout), and new cards take the size of the cards around them.';
-const DIRECTION = { type: 'string', enum: ['v', 'h', 'wrap'], description: 'how a new frame lays out its cards: "v" a column, "h" a row, "wrap" rows wrapping in its width w (default: across what it sits in — a column on a row board)' };
+const DIRECTION = { type: 'string', enum: ['v', 'h', 'wrap'], description: 'how a new frame lays out its cards: "v" a column, "h" a row, "wrap" rows that wrap (default: across what it sits in — a column on a row board, wrapping rows on a column board)' };
 const AT = { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, description: 'place them absolutely at this top-left point of the board, out of the auto layout' };
 const CARD_SPEC = {
   type: 'object',
@@ -63,9 +63,15 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
     mcpOnly: true,
   },
   {
+    name: 'plan_get_outline',
+    description: 'A board as an outline, the same one the person can show in the editor: one line for each frame, in order, with how many clips, stills, prompts and texts are in it, what is approved, rejected, NOT JUDGED or WAITING, and whether it is finished (its clip is approved and nothing is left to do). Cards are listed only where something is open. Read this first: it is some twenty times shorter than plan_get_board. Then read the one frame you need (plan_get_board with frame). "not seen yet": an AI added or changed it and the person has not looked at it.',
+    params: { board: BOARD, frame: { type: 'string', description: 'only this frame (id or label)' }, cards: { type: 'boolean', description: 'a line for every card too' } },
+    readOnly: true,
+  },
+  {
     name: 'plan_get_board',
-    description: 'The cards on a board, as a tree in layout order: frames with what they hold indented under them; ids, titles, text, tags, metadata, picture descriptions, links, references (with the section or card they stand for). Boards and frames lay out what is in them by themselves (a row, a column, or rows that wrap): order is what you control, not positions. Its "Validation" line says whether cards on it have bad references (plan_validate_board: which, and why).',
-    params: { board: BOARD },
+    description: 'The cards on a board (or in one frame of it), as a tree in layout order: frames with what they hold indented under them; ids, titles, text, tags, metadata, picture descriptions, links, references (with the section or card they stand for). Boards and frames lay out what is in them by themselves (a row, a column, or rows that wrap): order is what you control, not positions. Its "Validation" line says whether cards on it have bad references (plan_validate_board: which, and why). A whole board can be long: plan_get_outline says what is on it in a few lines; give frame to read one frame.',
+    params: { board: BOARD, frame: { type: 'string', description: 'only this frame and what is in it (id or label)' } },
     readOnly: true,
   },
   {
@@ -83,6 +89,20 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
       pictures: { type: 'boolean', description: 'only cards with pictures' }, limit: { type: 'integer', description: 'at most this many (default 60)' },
     },
     readOnly: true,
+  },
+  {
+    name: 'plan_get_changes',
+    description: 'What changed on the cards, newest first: who changed each (the person, an AI, or a result that arrived), when, every field before and after (title, text, pictures, verdict, shots of a grid judged one by one with their notes, status, tags, metadata, links), the card as it is now and the card its prompt is on. Several changes to one card are one entry. Use it at the start of a session and whenever the person says they reviewed or changed something, instead of reading whole boards: reviews: true and by: "person" give their latest review. The answer ends its first line with the time to pass as since next time. Where cards are on the board is not logged.',
+    params: {
+      since: { type: ['string', 'number'], description: 'only what changed after this: a time ("2026-01-31T14:00:00Z", as an earlier answer gave it) or how long ago ("45m", "2h", "3d"). Default: the newest changes there are' },
+      board: { type: 'string', description: 'only this board (id or name)' },
+      by: { type: 'string', enum: ['person', 'agent', 'app'], description: 'only changes by the person, by an AI (agent), or results that arrived (app)' },
+      reviews: { type: 'boolean', description: 'only cards that were approved, rejected or marked to do / done, or with a shot that was judged or got a note' },
+      pictures: { type: 'boolean', description: 'also get the first picture of each card to look at (12 at most)' },
+      limit: { type: 'integer', description: 'at most this many cards (default 40)' },
+    },
+    readOnly: true,
+    mcpOnly: true,
   },
   {
     name: 'plan_get_cards',
@@ -190,8 +210,8 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   // ---- boards ----------------------------------------------------------------------------------------------------
   {
     name: 'plan_create_board',
-    description: 'Make a new board (optionally open it). Returns its id.',
-    params: { name: { type: 'string' }, open: { type: 'boolean', description: 'open it on screen (default false)' }, media_folder: { type: 'string', description: 'where its pictures and clips go when they are added to the footage, e.g. "scene 2" (see plan_set_media_folder)' } },
+    description: 'Make a new board (optionally open it). Returns its id. It lays out what is on it one under the other, and frames on it as wrapping rows: a frame a scene, in it a frame a shot.',
+    params: { name: { type: 'string' }, layout: { type: 'string', enum: ['v', 'h', 'wrap'], description: 'rarely needed: another layout than a column' }, open: { type: 'boolean', description: 'open it on screen (default false)' }, media_folder: { type: 'string', description: 'where its pictures and clips go when they are added to the footage, e.g. "scene 2" (see plan_set_media_folder)' } },
     required: ['name'],
   },
   {
@@ -234,7 +254,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_update_cards',
-    description: 'Change cards on a board: title, text (replace or append; replacing keeps the pictures on the card), tags, metadata, status (to do / done), the pictures it shows (a new order, or fewer). On a reference card or a block, title and text go to the card or section it stands for. To move cards or change their order use plan_put_in_frame.',
+    description: 'Change cards on a board: title, text (replace or append; replacing keeps the pictures on the card), tags, metadata, status (to do / done), the pictures it shows (a new order, or fewer). The person sees what you changed marked on the card, word by word: change only the words that need it, and say why. On a reference card or a block, title and text go to the card or section it stands for. To move cards or change their order use plan_put_in_frame.',
     params: {
       board: BOARD,
       items: {
@@ -243,6 +263,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
           type: 'object',
           properties: {
             id: { type: 'string' }, title: { type: 'string' }, text: { type: 'string', description: 'new words; the card\'s pictures stay' }, append_text: { type: 'string' },
+            why: { type: 'string', description: 'why you change it, in a few words the person recognises ("your note: fixed camera"). It is shown on the card beside the words you took out and put in, until they have looked' },
             drop_pictures: { type: 'boolean', description: 'with text: remove the card\'s pictures too' }, pictures: { ...IDS, description: 'the card\'s pictures / clips (paths) in the order to show them; those left out are taken off the card (the files stay)' },
             tags: IDS, meta: META,
             status: { type: 'string', enum: ['todo', 'done', 'none'], description: 'the to-do mark on a card, frame or group: still to do, done (it fades), or none. Set it when the person asks, or for work they gave you' },
@@ -262,9 +283,36 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
     destructive: true,
   },
   {
+    name: 'plan_arrange',
+    description: 'Put a board, or what is in one frame, in order in one go (one undo step): send the outline you want, as a nested list. A string is the id of a card or frame, { frame, items } is a frame with what goes in it, in that order: `frame` is the id or label of one that exists, or the label of a new one. What you leave out stays where it is, after what you name there; frames left empty by it go. You say what belongs together and in which order; the editor does the rest. Use this instead of many plan_frame_cards / plan_put_in_frame / plan_set_layout calls. What reads best: a frame a scene, in it a frame a shot (its time and a short name as the label), in that the still, the prompt and the result. Returns the outline as it is now. Example: [{"frame": "Scene 1", "items": ["b1", {"frame": "0:14 · the bench", "items": ["b2", "b3", "b4"]}, "f9"]}]',
+    params: {
+      board: BOARD,
+      items: {
+        type: 'array',
+        items: {
+          anyOf: [
+            { type: 'string', description: 'the id of a card or a frame (a frame keeps what is in it)' },
+            {
+              type: 'object',
+              properties: {
+                frame: { type: 'string', description: 'the id or label of a frame, or the label of a new one' },
+                title: { type: 'string', description: 'a new label for a frame that exists' },
+                layout: { type: 'string', enum: ['auto', 'v', 'h', 'wrap'], description: 'rarely needed: how it lays out what is in it (left out: as it was; new: auto)' },
+                items: { type: 'array', items: {}, description: 'what goes in it, in order: ids and frames again' },
+              },
+              required: ['frame'],
+            },
+          ],
+        },
+      },
+      into: { type: 'string', description: 'only what is in this frame (id or label); left out: the board itself' },
+    },
+    required: ['items'],
+  },
+  {
     name: 'plan_frame_cards',
     description: 'Put a labelled frame around cards that are in the same place (on the board itself, or in the same frame): the frame takes the place of the first of them and lays them out in their order.',
-    params: { board: BOARD, ids: IDS, title: { type: 'string' }, layout: { type: 'string', enum: ['v', 'h', 'wrap', 'free'], description: 'how the frame lays them out (default: across what it sits in — a column on a row board)' } },
+    params: { board: BOARD, ids: IDS, title: { type: 'string' }, layout: { type: 'string', enum: ['v', 'h', 'wrap', 'free'], description: 'how the frame lays them out (default: across what it sits in — a column on a row board, wrapping rows on a column board)' } },
     required: ['ids', 'title'],
   },
   {
@@ -278,10 +326,10 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_set_layout',
-    description: 'How a board or a frame lays out what is in it: a row (h), a column (v), rows that wrap in its width (wrap), or no auto layout at all (free: everything placed by hand). A frame set to auto goes across what it sits in (a column on a row board, a row in a column…). Boards are rows by default. Only when the person asks for a different arrangement.',
+    description: 'How a board or a frame lays out what is in it: a row (h), a column (v), rows that wrap (wrap), or no auto layout at all (free: everything placed by hand). A frame set to auto goes across what it sits in (a column on a row board, wrapping rows in a column). Boards are rows by default. Only when the person asks for a different arrangement.',
     params: {
       board: BOARD, frame: { type: 'string', description: 'a frame id or label (omit: the board itself)' },
-      layout: { type: 'string', enum: ['h', 'v', 'wrap', 'free', 'auto'] }, w: { type: 'number', description: 'a frame\'s width (wrap: where its rows wrap; a column: how wide its cards are)' },
+      layout: { type: 'string', enum: ['h', 'v', 'wrap', 'free', 'auto'] }, w: { type: 'number', description: 'rarely needed: a width for the frame (left out: as wide as what it holds; rows then wrap at 2000)' },
     },
     required: ['layout'],
   },
@@ -348,7 +396,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_split_image',
-    description: 'Cut a picture made of several (a reference grid, contact sheet, storyboard page) into one new card per cell, row by row, laid out like the grid next to the source card (or in a new frame). Without rows/cols the grid is found from the gutters between the pictures; with them (count them on the picture: best), each cut goes to the gutter nearest an even cut, so rows / columns of different sizes still split right. A title or caption band around the grid is left out. Each cell\'s plain border is trimmed (trim: false keeps it). Optional titles / texts per cell, row by row. The source card is not changed. You get the new cards\' ids and their pictures, so you can describe each one with plan_describe_images.',
+    description: 'Cut a picture made of several (a reference grid, contact sheet, storyboard page) into one new card per cell, row by row, laid out like the grid next to the source card (or in a new frame). Without rows/cols the grid is found from the gutters between the pictures; with them (count them on the picture: best), each cut goes to the gutter nearest an even cut, so rows / columns of different sizes still split right. A title or caption band around the grid is left out. Each cell\'s plain border is trimmed (trim: false keeps it). Optional titles / texts per cell, row by row. The source card is not changed; the new cards remember what they were cut from and take over its verdict (that of their shot, when the person judged shots one by one). You get the new cards\' ids and their pictures, so you can describe each one with plan_describe_images.',
     params: {
       board: BOARD, card: { type: 'string', description: 'the card with the picture' }, image: { type: 'string', description: 'which of its pictures (path); default the first' },
       rows: { type: 'integer' }, cols: { type: 'integer' }, trim: { type: 'boolean' },
@@ -358,7 +406,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_crop_image',
-    description: 'Cut regions out of a card\'s picture into new cards (one per region), next to the source card or in a new frame. Regions are fractions of the picture (0–1: x, y from the top-left, w, h) unless units is "px". The source is not changed; you get the new pictures back.',
+    description: 'Cut regions out of a card\'s picture into new cards (one per region), next to the source card or in a new frame. Regions are fractions of the picture (0–1: x, y from the top-left, w, h) unless units is "px". The source is not changed; the new cards remember what they were cut from and take over its verdict. You get the new pictures back.',
     params: {
       board: BOARD, card: { type: 'string' }, image: { type: 'string', description: 'which of its pictures (path); default the first' },
       regions: { type: 'array', items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, title: { type: 'string' }, text: { type: 'string' } }, required: ['x', 'y', 'w', 'h'] } },
@@ -421,7 +469,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
       gateway: { type: 'string' },
       model: { type: 'string', description: 'model id (default: the one the editor has chosen for the gateway)' },
       params: { type: 'object', description: 'the model\'s parameters by key (aspect_ratio, resolution, duration…); only what you set is sent. A video made from cards inside a block is as long as the block unless you set duration' },
-      roles: { type: 'object', additionalProperties: { type: 'string', enum: ['reference', 'first_frame', 'last_frame', 'mask', 'video', 'audio', 'off'] }, description: 'what a reference picture is used as, by its path (default: reference)' },
+      roles: { type: 'object', additionalProperties: { type: 'string', enum: ['reference', 'first_frame', 'last_frame', 'mask', 'video', 'audio', 'off'] }, description: 'what a reference picture is used as, by its path as it is now (default: reference). A path that is not in the request, or a use the model does not take, is an error' },
       select: { ...IDS, description: 'card ids on the board that @card stands for (default: what is selected in the editor)' },
       count: { type: 'integer', description: 'requests to make, 1–8 unless the editor\'s settings allow another number (default 1); each is paid for' },
       use_unapproved: { type: 'boolean', description: 'set true ONLY after the person said you may use generated cards they have not approved (the answer names them when you must ask)' },
@@ -450,7 +498,7 @@ export const PLAN_TOOL_SPECS: ToolSpec[] = [
             gateway: { type: 'string' },
             model: { type: 'string', description: 'model id (default: the batch\'s, else the one the editor has chosen for the gateway)' },
             params: { type: 'object', description: 'the model\'s parameters by key (aspect_ratio, resolution, size…); only what is set is sent' },
-            roles: { type: 'object', additionalProperties: { type: 'string', enum: ['reference', 'first_frame', 'last_frame', 'mask', 'video', 'audio', 'off'] }, description: 'what a reference picture is used as, by its path (default: reference)' },
+            roles: { type: 'object', additionalProperties: { type: 'string', enum: ['reference', 'first_frame', 'last_frame', 'mask', 'video', 'audio', 'off'] }, description: 'what a reference picture is used as, by its path as it is now (default: reference). A path that is not in the request, or a use the model does not take, is an error' },
             select: { ...IDS, description: 'card ids on the board that @card stands for in this item (default: what is selected in the editor)' },
             count: { type: 'integer', description: 'requests to make from this item, 1–8 unless the editor\'s settings allow another number (default 1); each is paid for' },
             use_unapproved: { type: 'boolean', description: 'set true ONLY after the person said you may use generated cards they have not approved (the answer names them when you must ask)' },

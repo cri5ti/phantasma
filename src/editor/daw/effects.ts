@@ -1,13 +1,20 @@
 // DAW effects as Web Audio node graphs. Each one is input → … → output with a set() that applies new params
 // without rebuilding (rebuilds happen only when the chain's shape changes: add / remove / bypass / EQ band on-off).
 // Works on any BaseAudioContext, so an OfflineAudioContext bounce builds the very same graph.
-import { delaySeconds, presetParams } from '../../core/daw';
-import type { DawEffect, EqBand } from '../../core/types';
+import { delaySeconds } from '../../core/daw';
+import { fxAt, fxKeySpan, type FxNow } from '../../core/soundFx';
+import type { DawEffect } from '../../core/types';
 
-export interface FxInst {
+type Band = FxNow['bands'][number];
+
+/** a stretch of time as an effect's keyframes see it: from context second `when` to `until` their clock runs from second `at`, `rate` seconds a second */
+export interface AutoSpan { when: number; until: number; at: number; rate: number }
+
+/** an effect's nodes, as its builder makes them */
+interface FxNodes {
   input: AudioNode;
   output: AudioNode;
-  set(fx: DawEffect, bpm: number): void;
+  set(fx: FxNow, bpm: number): void;
   /** compressor: current gain reduction (dB, ≤ 0) */
   reduction?: () => number;
   /** effects with a pattern in time (a bad call's dropouts): at context time `when` the clock shows second `at` */
@@ -16,28 +23,84 @@ export interface FxInst {
   dispose?(): void;
 }
 
+export interface FxInst extends Omit<FxNodes, 'set'> {
+  /**
+   * Take on the effect's parameters. Keyframed ones follow their curves over `spans`, scheduled on the context's clock
+   * ahead of time (so live playback and an offline render are the same). Without keys, or with a span of no length (the
+   * playhead standing still), they are set at once. `more`: these spans come after the ones already scheduled.
+   */
+  update(fx: DawEffect, bpm: number, spans?: AutoSpan[], more?: boolean): void;
+}
+
 export const dbToGain = (db: number) => (db <= -96 ? 0 : Math.pow(10, db / 20));
 
-/** smooth param change (no zipper noise on knob drags) */
+/** while set: ramp() notes what it would set here, and sets nothing (how keyframes are turned into curves) */
+let reading: Map<AudioParam, number> | null = null;
+
+/** smooth param change (no zipper noise on slider drags) */
 function ramp(p: AudioParam, v: number, ctx: BaseAudioContext) {
   if (!Number.isFinite(v)) return;
+  if (reading) { reading.set(p, v); return; }
   if (ctx instanceof OfflineAudioContext) p.value = v;
   else p.setTargetAtTime(v, ctx.currentTime, 0.015);
 }
 
 /** what makes a chain need rebuilding (rather than a set()) */
-export const fxShape = (fx: DawEffect[]) => fx.filter((f) => f.on).map((f) => f.type === 'eq' ? `${f.id}:eq:${(f.bands ?? []).map((b) => +b.on).join('')}` : `${f.id}:${f.type}`).join('|');
+export const fxShape = (fx: DawEffect[]) => fx.filter((f) => f.on).map((f) => f.type === 'eq' ? `${f.id}:eq:${(f.bands ?? []).map((b) => +!!b?.on).join('')}` : `${f.id}:${f.type}`).join('|');
 
-export function createFx(ctx: BaseAudioContext, fx: DawEffect, bpm: number): FxInst {
+/** points a second on a keyframed parameter's curve */
+const AUTO_RATE = 100;
+
+export function createFx(ctx: BaseAudioContext, fx: DawEffect, bpm: number, spans?: AutoSpan[]): FxInst {
   // an effect this version doesn't know passes the sound through
-  if (!Object.hasOwn(BUILDERS, fx.type)) { const g = ctx.createGain(); return { input: g, output: g, set: () => undefined }; }
+  if (!Object.hasOwn(BUILDERS, fx.type)) { const g = ctx.createGain(); return { input: g, output: g, update: () => undefined }; }
   const inst = BUILDERS[fx.type](ctx);
-  // parameters an older project doesn't have take their defaults
-  const full = (f: DawEffect) => ({ ...f, params: presetParams(f.type, f.params) });
-  const set = inst.set;
-  inst.set = (f, b) => set(full(f), b);
-  inst.set(fx, bpm);
-  return inst;
+  /** the parameters that carry scheduled values */
+  const held = new Set<AudioParam>();
+  const drop = () => { for (const p of held) p.cancelScheduledValues(0); held.clear(); };
+  /** what the nodes' parameters are at second t of the keyframes' clock */
+  const read = (f: DawEffect, b: number, t: number) => {
+    const got = (reading = new Map<AudioParam, number>());
+    try { inst.set(fxAt(f, t), b); } finally { reading = null; }
+    return got;
+  };
+  const follow = (f: DawEffect, b: number, [k0, k1]: [number, number], list: AutoSpan[]) => {
+    const live = !(ctx instanceof OfflineAudioContext);
+    for (const s of list) {
+      // a live context can't be told about the past
+      const a = Math.max(s.when, live ? ctx.currentTime + 0.003 : 0), end = s.until;
+      if (!(end - a > 0.002)) continue;
+      const clock = (t: number) => s.at + (t - s.when) * s.rate;
+      read(f, b, clock(a)).forEach((v, p) => { held.add(p); p.setValueAtTime(v, a); });
+      // before the first key and after the last nothing moves
+      const from = Math.min(end, Math.max(a, s.when + (k0 - s.at) / s.rate)), to = Math.max(from, Math.min(end, s.when + (k1 - s.at) / s.rate));
+      if (to - from < 0.004) {
+        // (one key, or two on top of each other: what follows it)
+        if (to > a && to < end) read(f, b, clock(to) + 1e-6).forEach((v, p) => p.setValueAtTime(v, to));
+        continue;
+      }
+      const n = Math.max(2, Math.min(120000, Math.ceil((to - from) * AUTO_RATE) + 1));
+      const curves = new Map<AudioParam, Float32Array<ArrayBuffer>>();
+      for (let i = 0; i < n; i++) {
+        read(f, b, clock(from + ((to - from) * i) / (n - 1))).forEach((v, p) => {
+          let c = curves.get(p);
+          if (!c) curves.set(p, (c = new Float32Array(n)));
+          c[i] = v;
+        });
+      }
+      // (a hair short, so that the next stretch never starts inside it)
+      curves.forEach((c, p) => { if (c.some((v) => v !== c[0])) p.setValueCurveAtTime(c, from, to - from - 5e-4); });
+    }
+  };
+  const update: FxInst['update'] = (f, b, list, more) => {
+    const keys = fxKeySpan(f);
+    if (!more) drop();
+    if (keys && list?.some((s) => s.until > s.when)) follow(f, b, keys, list);
+    else if (!more) inst.set(fxAt(f, list?.[0]?.at ?? 0), b);
+  };
+  update(fx, bpm, spans);
+  const { input, output, reduction, start, dispose } = inst;
+  return { input, output, update, ...(reduction ? { reduction } : {}), ...(start ? { start } : {}), ...(dispose ? { dispose } : {}) };
 }
 
 /** dry + wet (equal sum) around a wet path */
@@ -171,15 +234,15 @@ function lineNoise(ctx: BaseAudioContext) {
   return b;
 }
 
-const BUILDERS: Record<DawEffect['type'], (ctx: BaseAudioContext) => FxInst> = {
+const BUILDERS: Record<DawEffect['type'], (ctx: BaseAudioContext) => FxNodes> = {
   eq(ctx) {
     const input = ctx.createGain(), output = ctx.createGain();
     let nodes: BiquadFilterNode[] = [];
-    let shape = '';
+    let shape: string | null = null; // not '': that is an EQ with no band on, which still has to be wired through
     return {
       input, output,
       set(fx) {
-        const on = (fx.bands ?? []).filter((b) => b.on);
+        const on = fx.bands.filter((b) => b.on);
         const s = on.map((b) => b.type).join(',');
         if (s !== shape) {
           input.disconnect();
@@ -356,7 +419,7 @@ const BUILDERS: Record<DawEffect['type'], (ctx: BaseAudioContext) => FxInst> = {
 /** Web Audio reads a low-/high-pass Q in dB (0.707 linear = Butterworth = -3 dB); bells take it linear; shelves ignore it */
 const qFor = (type: BiquadFilterType, q: number) => (type === 'lowpass' || type === 'highpass' ? 20 * Math.log10(Math.max(q, 0.01)) : q);
 
-function applyBand(n: BiquadFilterNode, b: EqBand, ctx: BaseAudioContext) {
+function applyBand(n: BiquadFilterNode, b: Band, ctx: BaseAudioContext) {
   n.type = b.type;
   ramp(n.frequency, b.freq, ctx);
   ramp(n.Q, qFor(b.type, b.q), ctx);
@@ -364,7 +427,7 @@ function applyBand(n: BiquadFilterNode, b: EqBand, ctx: BaseAudioContext) {
 }
 
 /** the EQ's magnitude response (dB) at `freqs`, from throwaway biquads (exact, the same maths the graph runs) */
-export function eqResponse(ctx: BaseAudioContext, bands: EqBand[], freqs: Float32Array): Float32Array {
+export function eqResponse(ctx: BaseAudioContext, bands: Band[], freqs: Float32Array): Float32Array {
   const out = new Float32Array(freqs.length);
   const mag = new Float32Array(freqs.length), ph = new Float32Array(freqs.length);
   for (const b of bands) {

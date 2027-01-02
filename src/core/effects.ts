@@ -1,6 +1,7 @@
 // Effects as project data: reading them safely and walking every keyframeable param map of a clip. What each effect
 // does lives in comp/effects.
 import { shiftKeys } from './params';
+import { shiftSoundFx, soundFxMaps, soundFxOf } from './soundFx';
 import type { Effect, Layer, ParamMap } from './types';
 
 const isEffect = (e: unknown): e is Effect => {
@@ -29,13 +30,16 @@ export function effectRowIds(list: Effect[]): string[] {
   });
 }
 
-/** every param map of a clip that can hold keyframes: its own, its masks', its effects' */
-export const paramMaps = (l: Pick<Layer, 'params' | 'masks' | 'effects'>): ParamMap[] => [l.params, ...l.masks.map((m) => m.params), ...effectsOf(l).map((e) => e.params)];
+/** every param map of a clip that can hold keyframes: its own, its masks', its effects', its sound's effects' */
+export const paramMaps = (l: Pick<Layer, 'params' | 'masks' | 'effects' | 'sound'>): ParamMap[] =>
+  [l.params, ...l.masks.map((m) => m.params), ...effectsOf(l).map((e) => e.params), ...soundFxMaps(soundFxOf(l))];
 
 /** shift a clip's keyframes (and its masks' and effects') by dt, in place on the clip (or a draft of it) */
-export function shiftLayerKeys(l: { params: ParamMap; masks: { params: ParamMap }[]; effects?: { params: ParamMap }[] }, dt: number) {
+export function shiftLayerKeys(l: { params: ParamMap; masks: { params: ParamMap }[]; effects?: { params: ParamMap }[]; sound?: Layer['sound']; tpl?: Layer['tpl'] }, dt: number) {
   if (!dt) return;
+  if (l.tpl) l.tpl = { ...l.tpl, at: l.tpl.at + dt };
   l.params = shiftKeys(l.params, dt);
   for (const m of l.masks) m.params = shiftKeys(m.params, dt);
   if (Array.isArray(l.effects)) for (const e of l.effects) if (e?.params) e.params = shiftKeys(e.params, dt);
+  shiftSoundFx(soundFxOf(l), dt);
 }

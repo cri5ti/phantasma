@@ -26,6 +26,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readBody } from './body';
 import { BACKUP_DIR } from './layout';
 import { always, dropDeleted, keepScriptBackups } from './retention';
 
@@ -44,7 +45,6 @@ const rev = (s: string) => crypto.createHash('sha1').update(s).digest('hex').sli
 const IMG = /\.(png|jpe?g|webp|gif)$/i;
 const IMG_TYPE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 const raw = (req: any, max: number) => new Promise<Buffer>((ok, bad) => { const c: Buffer[] = []; let n = 0; req.on('data', (b: Buffer) => { n += b.length; if (n > max) { bad(new Error('picture too large')); req.destroy(); } else c.push(b); }); req.on('end', () => ok(Buffer.concat(c))); req.on('error', bad); });
-const body = (req: any) => new Promise<string>((ok, bad) => { let b = ''; req.on('data', (c: Buffer) => (b += c)); req.on('end', () => ok(b)); req.on('error', bad); });
 
 export function scriptApi(project: string) {
   const dir = path.join(project, 'script');
@@ -228,7 +228,7 @@ export function scriptApi(project: string) {
         return true;
       }
       if (url === '/api/script' && req.method === 'PUT') {
-        const b = JSON.parse(await body(req));
+        const b = JSON.parse(await readBody(req));
         const list: { id: string; stem: string; text: string }[] = Array.isArray(b.nodes) ? b.nodes.filter((n: any) => n && ID.test(String(n.id)) && NODE.test(String(n.stem ?? n.id)) && typeof n.text === 'string').map((n: any) => ({ id: n.id, stem: String(n.stem ?? n.id), text: n.text })) : [];
         for (const n of list) write(nodeFile(n.stem), n.stem, n.text);
         for (const stem of nodeStems()) if (!list.some((n) => n.stem === stem)) toTrash(stem);
@@ -244,7 +244,7 @@ export function scriptApi(project: string) {
         return true;
       }
       if (url === '/api/script/fountain-move' && req.method === 'POST') {
-        const b = JSON.parse(await body(req));
+        const b = JSON.parse(await readBody(req));
         const moves: { from: string; to: string }[] = (Array.isArray(b.moves) ? b.moves : []).filter((m: any) => m && NODE.test(String(m.from)) && NODE.test(String(m.to)) && m.from !== m.to);
         const froms = new Set(moves.map((m) => m.from));
         if (new Set(moves.map((m) => m.to)).size !== moves.length || froms.size !== moves.length) { send(res, 400, { error: 'two nodes with one name' }); return true; }
@@ -301,7 +301,7 @@ export function scriptApi(project: string) {
         if (!stemOk(stem)) { send(res, 400, { error: 'not a file name' }); return true; }
         const file = docFile(d, stem);
         if (req.method === 'PUT') {
-          const text = await body(req);
+          const text = await readBody(req);
           const want = String(req.headers['x-rev'] ?? '');
           let from = '';
           try { from = decodeURIComponent(String(req.headers['x-from'] ?? '')); } catch { /* ignore */ }
@@ -337,7 +337,7 @@ export function scriptApi(project: string) {
       const file = m[2] ? nodeFile(m[2]) : indexFile;
       const name = m[2] ?? 'script.json';
       if (req.method === 'PUT') {
-        const text = await body(req);
+        const text = await readBody(req);
         if (!m[2]) JSON.parse(text); // the index must be JSON
         const want = String(req.headers['x-rev'] ?? '');
         const now = read(file);

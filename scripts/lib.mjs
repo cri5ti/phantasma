@@ -22,7 +22,7 @@ export const MEDIA_FILE = 'media.json';
 export const PROJECT_FILE = 'phantasma.json';
 export const LEGACY_PROJECT_FILE = 'mv.project.json';
 /** the folder's format (src/core/types.ts PROJECT_VERSION: keep in sync) */
-export const PROJECT_VERSION = 2;
+export const PROJECT_VERSION = 3;
 /** the project file to read in a folder: phantasma.json, else mv.project.json; phantasma.json when neither is there */
 export function projectFileIn(dir) {
   const f = path.join(dir, PROJECT_FILE);

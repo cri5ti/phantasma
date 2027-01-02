@@ -3,11 +3,12 @@
 import { useRef, useSyncExternalStore } from 'react';
 import type { Draft } from 'immer';
 import {
-  blockEnd, carve, isDawTempo, joinBlocks, DETECT_DEFAULTS, detectRegions, dawSections, estimateTempo, GRID_STEPS, naturalSort, newEffect, newSession, newTrack,
+  blockEnd, carve, isDawTempo, joinBlocks, DETECT_DEFAULTS, detectRegions, dawSections, estimateTempo, GRID_STEPS, naturalSort, newSession, newTrack,
   shiftTime, sliceRange, snapTime, spans, splitBlock, type DetectOpts,
 } from '../../core/daw';
+import { fxKeySpan, sweepSoundFx } from '../../core/soundFx';
 import { Tempo } from '../../core/tempo';
-import type { DawBlock, DawFxType, DawSession, DawTrack, Project } from '../../core/types';
+import type { DawBlock, DawSession, DawTrack, Project } from '../../core/types';
 import { store, type EditOpts, type UIState } from '../store';
 import { getSetting, settingSource } from '../settingsStore';
 import { bakeBlocks } from './mixdown';
@@ -39,8 +40,7 @@ export interface DawUI {
   looping: boolean;
   /** sweep drag in progress (drawn on the lanes) */
   sweep: { at: number; dt: number } | null;
-  /** inspector: which fx card is open, which EQ band is picked */
-  fxOpen: string | null;
+  /** which band the EQs show */
   band: number;
 }
 
@@ -51,7 +51,7 @@ const PERSIST: (keyof DawUI)[] = ['pps', 'trackH', 'grid', 'snap', 'detect', 'wa
 let ui: DawUI = {
   pps: load('pps', 8), scroll: 0, scrollY: 0, trackH: load('trackH', 72), sel: [], range: null, track: null,
   grid: load('grid', 'auto'), snap: load('snap', true), tool: 'select', detect: { ...DETECT_DEFAULTS, ...load('detect', {}) },
-  fxOpen: null, band: 1, waveZoom: load('waveZoom', 1), loop: null, looping: load('looping', false), sweep: null,
+  band: 1, waveZoom: load('waveZoom', 1), loop: null, looping: load('looping', false), sweep: null,
 };
 const subs = new Set<() => void>();
 /** silence detection back to its defaults (Settings → Stages → DAW) */
@@ -166,7 +166,7 @@ export function snap(t: number, alt = false): number {
 
 // ---- import ---------------------------------------------------------------------------------------------
 
-export interface DawFiles { stems: string[]; audio: string[]; /** audio/: sounds for the timeline's audio tracks */ sounds?: string[] }
+export interface DawFiles { stems: string[]; audio: string[]; /** the sounds of the media folders, for the timeline's audio tracks */ sounds?: string[] }
 let filesCache: DawFiles | null = null;
 export async function listFiles(force = false): Promise<DawFiles> {
   if (filesCache && !force) return filesCache;
@@ -448,6 +448,7 @@ export function sweepFrom(orig: DawSession, at: number, dt: number, merge: strin
       const o = orig.tracks.find((x) => x.id === t.id) ?? orig.tracks[i];
       if (!o || (only && t.id !== only)) return;
       t.blocks = shiftTime(o.blocks, at, dt, () => uid('b'));
+      if (o.fx.some(fxKeySpan)) { t.fx = JSON.parse(JSON.stringify(o.fx)); sweepSoundFx(t.fx, at, dt); }
     });
   }, merge);
 }
@@ -485,12 +486,6 @@ export function reorderTrack(id: string, target: string, after: boolean) {
     if (j < 0) { d.tracks.splice(i, 0, t); return; }
     d.tracks.splice(after ? j + 1 : j, 0, t);
   }, { label: 'Reorder tracks' });
-}
-
-export function addFx(trackId: string, type: DawFxType) {
-  const fx = newEffect(uid('fx'), type);
-  editTrack(trackId, (t) => { t.fx.push(fx); });
-  dw.set({ fxOpen: fx.id });
 }
 
 export const blockById = (id: string) => {

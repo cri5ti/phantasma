@@ -5,24 +5,28 @@
 // Used by the Plan's chat (server/agent.ts runs the model) and by outside agents over MCP (editor/mcpBridge.ts).
 // Times are seconds on the song's clock.
 import type { Draft } from 'immer';
+import { picLinks } from '../../core/cardMarkdown';
 import { cardLabel } from '../../core/lyricBoard';
 import { uid } from '../../core/project';
 import {
   asShown, boardCards, boardMediaDir, boardsOf, boundaryRange, cardTags, FRAME_H, FRAME_W, fmt, frameMap, GRID, holderMap, isBox, MAIN, parentMap,
   cardFiles, cardImages, isVideoSrc, isAudioSrc, plainText, refTarget, SECTION_MIN, sectionCard, sectionsOf, snapTo, songEnd, splitSections, tileSections, TIMELINE, wOf,
   BLOCK_H, BLOCK_W, fitBlock, isBlock, setFrame, withAlt, withImages, enclosingFrame, picAlts, type Section,
-  boardLayout, flowKids, flowsOf, insertCards, ROOT, statusOf, type Flows, type Status,
+  blockName, boardLayout, flowKids, flowsOf, insertCards, ROOT, statusOf, withMembers, type Flows, type Status,
 } from '../../core/plan';
 import { PLAN_TOOL_SPECS, type ToolSpec } from '../../core/planTools';
 import { SheetClock, sorted as sheetBlocks } from '../../core/sheet';
 import { CUE_COLORS, CUE_MIN, isRange } from '../../core/cues';
+import { fracBox, handedDown, shotsText } from '../../core/shots';
+import { arrangeBoard, outlineHead, outlineOf, outlineText, type Arranged, type ArrangeItem } from '../../core/boardOutline';
+import { sinceOf, summarise, type CardSummary } from '../../core/cardChanges';
 import { barLines, Tempo } from '../../core/tempo';
 import { chromaFrom, keyOf, type Chroma } from '../../core/tonality';
 import { SCALARS } from '../../core/audio';
 import { DAW_DIR, feedsVideo } from '../../core/daw';
 import { mixState } from '../daw/mixdown';
 import { generatedFiles, mediaName, verdictState } from '../../core/gen';
-import type { BoardItem, Cue, Project } from '../../core/types';
+import type { BoardItem, BoardLayout, Cue, Project } from '../../core/types';
 import { list, seconds, str, type AgentResult, type AgentTool, type ToolCtx } from '../agentTools';
 import { store } from '../store';
 import { createBoard, deleteBoard, editBoard, flowPlace, generateFile, genInfo, makePages, nextFree, pageFromSelection, renameBoard, sendCards, setBoardLayout, setMediaDir, unmakePage, uploadCardFile } from './actions';
@@ -32,7 +36,9 @@ import { cropName, findGrid, fromFractions, loadImage, saveCrop, type Box } from
 import { historyTool, jobTool, modelsTool, prepareBatch, prepareGeneration } from './gen/agent';
 import { waitTool } from './gen/wait';
 import { addToFootage, confirmUnapproved, isLooseFile, moveToFootage, unapprovedAmong } from './gen/verdict';
+import { readChanges } from './changeLog';
 import { dismissed, readIssues, warned } from './check';
+import { newsOn, sayWhy } from './news';
 import { pl } from './state';
 
 const P = () => store.state.project;
@@ -188,7 +194,10 @@ function cardLine(c: BoardItem, frames: Map<string, string>, full = false, flows
   const tags = cardTags(c);
   if (tags.length && !isBox(c)) bits.push(`#${tags.join(' #')}`);
   const v = verdictState(c);
-  if (v) bits.push(`${generatedFiles(c).length ? 'GENERATED, ' : ''}${VERDICT_TEXT[v]}`);
+  if (v) bits.push(`${generatedFiles(c).length ? 'GENERATED, ' : ''}${v === 'open' && c.shots?.some((s) => s.verdict) ? 'judged shot by shot, not as a whole' : VERDICT_TEXT[v]}${c.verdictFrom ? ' (through the picture it was cut from)' : ''}${isBox(c) && v === 'rejected' ? ', with everything in it' : ''}`);
+  const shots = shotsText(c);
+  if (shots) bits.push(shots);
+  if (c.derived) bits.push(`cut from ${c.derived.src} of [${c.derived.card}]`);
   const st = statusOf(c);
   if (st) bits.push(st === 'todo' ? 'status TO DO' : 'status DONE');
   const m = metaText(c.meta);
@@ -205,6 +214,20 @@ function cardLine(c: BoardItem, frames: Map<string, string>, full = false, flows
 const VERDICT_TEXT = { approved: 'APPROVED by the person', rejected: 'REJECTED by the person', open: 'not judged yet' } as const;
 /** where a board's pictures and clips go in the footage, for the tools' answers */
 const mediaDirText = (id: string) => { const d = boardMediaDir(P(), id); return d ? ` · its footage goes to "${d}"` : ''; };
+
+/** a card's changes for plan_get_changes: who and when, each field before and after, and the card as it is now */
+function changeText(s: CardSummary, c: BoardItem | undefined): string {
+  const who = s.by.map((b) => ({ person: 'the person', agent: 'an AI', app: 'a result' })[b]).join(' and ');
+  const q = (v: string | undefined) => (v === undefined ? 'nothing' : `"${clip(one(v), 300)}"`);
+  const out = [`- on "${boardLabel(s.board)}" [${s.board}] [${s.card}] "${s.name}": ${s.what} by ${who}, ${new Date(s.at).toISOString()}`];
+  if (s.why) out.push(`    why: ${s.why}`);
+  if (s.what === 'changed') for (const k of new Set([...Object.keys(s.was), ...Object.keys(s.now)])) out.push(`    ${k}: ${q(s.was[k])} → ${q(s.now[k])}`);
+  if (!c) return [...out, ...(s.what === 'removed' ? [] : ['    (the card is gone, or moved to another board under a new id)'])].join('\n');
+  out.push(`    now: ${cardLine(c, new Map())}`);
+  const from = c.source?.from;
+  if (from?.cards?.length) out.push(`    made from: ${from.cards.map((id) => { const p = boardCards(P(), from.board)?.find((k) => k.id === id); return `[${id}]${p ? ` "${clip(one(cardLabel(p)), 60)}"` : ' (gone)'}`; }).join(', ')} on "${boardLabel(from.board)}"`);
+  return out.join('\n');
+}
 
 /** a card in full, for plan_get_cards */
 function cardFull(board: string, c: BoardItem): string {
@@ -238,7 +261,7 @@ function cardH(c: BoardItem): number {
   if (b.kind === 'frame') return b.h ?? FRAME_H;
   const w = wOf(b);
   const chars = plainText(b.text).length;
-  const pics = (b.text ?? '').match(/!\[[^\]]*\]\([^)]+\)/g)?.length ?? 0;
+  const pics = (b.text ?? '').match(picLinks())?.length ?? 0;
   const lines = chars ? Math.ceil(chars / Math.max(12, (w - 20) / 6.4)) : b.title ? 0 : 1;
   const a = picAspect.get(c.id);
   const words = plainText(b.text).trim().length;
@@ -414,7 +437,7 @@ function place(board: string, specs: NewCard[], x: Record<string, unknown>, what
   if (frame) {
     const dir = DIRS[str(lay.direction ?? (typeof x.layout === 'string' ? x.layout : ''))];
     if (dir) frame.layout = dir;
-    if (Number(lay.w) >= 80) frame.w = snapTo(Number(lay.w)); else if (dir !== 'wrap') delete frame.w;
+    if (Number(lay.w) >= 80) frame.w = snapTo(Number(lay.w)); else delete frame.w; // (as wide as what is in it)
   }
   editBoard(board, (d) => {
     const b = d.board as BoardItem[];
@@ -457,11 +480,19 @@ async function pictureOf(x: { board?: unknown; card?: unknown; image?: unknown }
   if (!src) throw new Error(`card [${c.id}] has no picture ${str(x.image)} — it has: ${pics.join(', ')}`);
   return { id, c, src, img: await loadImage(src) };
 }
-/** new picture cards right of `src` (or in a frame), `cols` to a row; one undo step. Returns their ids in order. */
-export function putPictures(board: string, src: BoardItem, paths: string[], boxes: Box[], cols: number, titles: string[], texts: string[], frame: string, what: string): string[] {
+/** new picture cards cut out of the picture `cut` of `src`, right of it (or in a frame), `cols` to a row; one undo step. They say what they were
+ *  cut from, and start with the verdict of that (core/shots.ts). Returns their ids in order. */
+export function putPictures(board: string, src: BoardItem, paths: string[], boxes: Box[], cols: number, titles: string[], texts: string[], frame: string, what: string, cut: { src: string; w: number; h: number }): string[] {
   const w = paths.length > 6 ? 160 : 210;
   const at = { x: snapTo(src.x + wOf(src) + GRID * 2), y: snapTo(src.y) };
   const items = makeCards(paths.map((p, i) => ({ image: p, title: titles[i] || undefined, text: texts[i] || undefined, w, aspect: boxes[i] ? boxes[i].h / Math.max(1, boxes[i].w) : undefined })), frame ? { x: at.x + GRID, y: at.y + GRID * 2 } : at, 'grid-' + cols);
+  const from = src.kind === 'ref' ? refTarget(P(), src.ref) : { board, card: src };
+  if (from) items.forEach((c, i) => {
+    const job = from.card.source?.job ?? from.card.derived?.job;
+    c.derived = { src: cut.src, board: from.board, card: from.card.id, box: fracBox(boxes[i], cut.w, cut.h), ...(job ? { job } : {}) };
+    const v = handedDown(from.card, c.derived);
+    if (v) { c.verdict = v; c.verdictFrom = 'source'; }
+  });
   clearSpot(board, items, frame ? GRID : 0);
   const f = frame ? frameAround(items, frame) : undefined;
   // a grid of cells: a frame of wrapping rows, as wide as the grid
@@ -477,6 +508,9 @@ export function putPictures(board: string, src: BoardItem, paths: string[], boxe
   }, { label: label(what) });
   return items.map((c) => c.id);
 }
+
+/** a new crop's verdict, taken over from its picture, for the answer */
+const judgedAs = (board: string, id: string) => { const v = boardCards(P(), board).find((c) => c.id === id)?.verdict; return v ? ` ${v.toUpperCase()}, as its picture` : ''; };
 
 /** set the description of one of a card's pictures; false: not on the card */
 function setAlt(c: Draft<BoardItem>, src: string, alt: string): boolean {
@@ -638,18 +672,49 @@ async function analysisText(o: { bars?: unknown; beats?: unknown; key?: unknown 
 const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<AgentResult>> = {
   plan_get_overview: () => ({ content: planContext({ bars: false, lyrics: false }), summary: 'read the plan' }),
 
+  plan_get_outline: (x) => {
+    const id = boardOf(x.board), cards = boardCards(P(), id), root = boardLayout(P(), id);
+    const news = newsOn(id);
+    const tree = outlineOf(cards, root, { media: store.state.media, fresh: (c) => !!news[c], nameOf: (c) => (isBlock(c) ? blockName(P(), c) : undefined) });
+    const f = str(x.frame).trim() ? frameByRef(id, x.frame) : undefined;
+    const find = (l: typeof tree): typeof tree => l.flatMap((n) => (n.card.id === f!.id ? [n] : find(n.kids)));
+    const shown = f ? find(tree) : tree;
+    return {
+      content: cards.length ? `${f ? `Frame [${f.id}] of board` : 'Board'} "${boardLabel(id)}" [${id}] (${LAYOUT_NAME[root]}): ${outlineHead(shown)}.
+${outlineText(shown, !!x.cards).join('\n')}${x.cards ? '' : '\n(cards are listed only where something is open; cards: true lists all)'}` : `Board "${boardLabel(id)}" [${id}] is empty.`,
+      summary: `read the outline of ${boardLabel(id)}`,
+    };
+  },
+
+  plan_arrange: (x) => {
+    const id = boardOf(x.board);
+    const into = str(x.into).trim() ? frameByRef(id, x.into).id : undefined;
+    const items = list<ArrangeItem>(x.items);
+    arrangeBoard(JSON.parse(JSON.stringify(boardCards(P(), id))), items, into); // (says what is wrong with it before anything is touched)
+    let out: Arranged | undefined;
+    editBoard(id, (d) => { out = arrangeBoard(d.board as BoardItem[], items, into); }, { label: label(into ? 'Arrange a frame' : 'Arrange the board') });
+    const cards = boardCards(P(), id), tree = outlineOf(cards, boardLayout(P(), id), { media: store.state.media, nameOf: (c) => (isBlock(c) ? blockName(P(), c) : undefined) });
+    const find = (l: typeof tree): typeof tree => l.flatMap((n) => (n.card.id === into ? [n] : find(n.kids)));
+    return {
+      content: `Arranged: ${out!.placed} in place${out!.made.length ? `, new frames ${out!.made.map((f) => `[${f}] "${cards.find((c) => c.id === f)?.title ?? ''}"`).join(', ')}` : ''}${out!.gone.length ? `, ${out!.gone.length} frame(s) left empty by it are gone` : ''}.\n${outlineText(into ? find(tree) : tree, false).join('\n')}`,
+      summary: `arranged ${boardLabel(id)}`,
+    };
+  },
+
   plan_get_board: async (x) => {
     const id = boardOf(x.board);
-    const cards = boardCards(P(), id);
+    const whole = boardCards(P(), id);
+    const only = str(x.frame).trim() ? frameByRef(id, x.frame) : undefined;
+    const cards = only ? whole.filter((c) => new Set(withMembers([only.id], whole)).has(c.id)) : whole;
     if (!cards.length) return { content: `Board "${boardLabel(id)}" [${id}] is empty. It lays out what is put on it as ${LAYOUT_NAME[boardLayout(P(), id)]}.`, summary: `read ${boardLabel(id)}` };
     const root = boardLayout(P(), id);
-    const flows = flowsOf(cards, root);
+    const flows = flowsOf(whole, root);
     const byId = new Map(cards.map((c) => [c.id, c]));
     const done = new Set<string>();
     const lines: string[] = [];
     // what each container holds: what its layout places, in order, then what is placed by hand
     const walk = (k: string, depth: number) => {
-      const order = flowKids(cards, flows, k);
+      const order = flowKids(whole, flows, k);
       const mine = k === ROOT ? cards.filter((c) => (flows.in.get(c.id) ?? ROOT) === ROOT) : (byId.get(k)?.members ?? []).map((m) => byId.get(m)).filter((c): c is BoardItem => !!c && flows.in.get(c.id) === k);
       for (const c of [...order.map((m) => byId.get(m)!), ...mine.filter((c) => !order.includes(c.id))]) {
         if (done.has(c.id)) continue;
@@ -658,12 +723,12 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
         if (isBox(c)) walk(c.id, depth + 1);
       }
     };
-    walk(ROOT, 0);
-    const bad = warned((await readIssues()).get(id));
+    if (only) { done.add(only.id); lines.push(cardLine(only, new Map(), false, flows)); walk(only.id, 1); } else walk(ROOT, 0);
+    const ids = new Set(cards.map((c) => c.id)), bad = warned((await readIssues()).get(id)).filter((i) => ids.has(i.card.id));
     const held = holderMap(cards);
     for (const c of cards) if (!done.has(c.id)) lines.push(cardLine(c, held, false, flows));
     return {
-      content: `Board "${boardLabel(id)}" [${id}], ${cards.length} item(s)${mediaDirText(id)}. It lays out what is on it as ${LAYOUT_NAME[root]}; each frame lays out what it holds (shown indented under it). Positions and sizes are automatic: the order is what counts (plan_put_in_frame changes it).\nValidation: ${bad.length ? `${bad.length} card(s) with bad references: ${bad.slice(0, 20).map((i) => `[${i.card.id}]`).join(', ')}${bad.length > 20 ? ` (+${bad.length - 20})` : ''} — plan_validate_board says what is wrong` : 'no issues'}.\n${lines.join('\n')}`,
+      content: `${only ? `Frame [${only.id}] of board` : 'Board'} "${boardLabel(id)}" [${id}], ${cards.length} item(s)${mediaDirText(id)}. It lays out what is on it as ${LAYOUT_NAME[root]}; each frame lays out what it holds (shown indented under it). Positions and sizes are automatic: the order is what counts (plan_put_in_frame changes it).\nValidation: ${bad.length ? `${bad.length} card(s) with bad references: ${bad.slice(0, 20).map((i) => `[${i.card.id}]`).join(', ')}${bad.length > 20 ? ` (+${bad.length - 20})` : ''} — plan_validate_board says what is wrong` : 'no issues'}.\n${lines.join('\n')}`,
       summary: `read ${boardLabel(id)}`,
     };
   },
@@ -700,6 +765,35 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
     return {
       content: hits.length ? `${hits.length} card(s)${hits.length > max ? `, the first ${max}` : ''}:\n${hits.slice(0, max).map(({ board, c }) => `on "${boardLabel(board)}" [${board}] ${cardLine(c, fr(board))}`).join('\n')}` : 'No cards match.',
       summary: `found ${hits.length} card(s)`,
+    };
+  },
+
+  plan_get_changes: async (x) => {
+    const asked = Date.now();
+    const since = sinceOf(x.since, asked);
+    const by = str(x.by).trim();
+    if (by && !['person', 'agent', 'app'].includes(by)) throw new Error('by is "person", "agent" (any AI) or "app" (results that arrived)');
+    const only = str(x.board).trim() ? boardOf(x.board) : '';
+    const max = Math.max(1, Math.min(200, Number(x.limit) || 40));
+    const { changes, start, saved } = await readChanges(since);
+    const list = summarise(changes.filter((e) => (!only || e.board === only) && (!by || e.by === by)))
+      .filter((s) => !x.reviews || ['verdict', 'shots', 'status'].some((k) => k in s.was || k in s.now));
+    const shown = list.slice(0, max);
+    const pics: string[] = [];
+    const lines = shown.map((s) => {
+      const c = boardCards(P(), s.board)?.find((q) => q.id === s.card);
+      if (c && x.pictures) pics.push(...picsOf(c).slice(0, 1));
+      return changeText(s, c);
+    });
+    const when = since === undefined ? 'the newest changes in the log' : `since ${new Date(since).toISOString()}`;
+    const notes = [
+      !saved ? 'NOTE: the server runs an older version without the change log, so only what changed since the editor page was loaded is known. Ask the person to restart phantasma.' : '',
+      since !== undefined && (start === undefined || start > since) ? `NOTE: ${start === undefined ? 'nothing was logged yet' : `the log begins at ${new Date(start).toISOString()}`}: what changed before that is not known.` : '',
+    ].filter(Boolean);
+    return {
+      content: [`${list.length} card(s) changed (${when}${only ? `, on "${boardLabel(only)}"` : ''}${by ? `, by: ${by}` : ''}${x.reviews ? ', judged or marked' : ''})${list.length > max ? `, the last ${max}` : ''}. To get what changes after this, pass since: "${new Date(asked).toISOString()}".`, ...notes, ...lines].join('\n'),
+      images: pics.slice(0, 12),
+      summary: `read ${list.length} changed card(s)`,
     };
   },
 
@@ -885,7 +979,7 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
   },
 
   plan_create_board: (x) => {
-    const id = createBoard(str(x.name));
+    const id = createBoard(str(x.name), [], (['h', 'v', 'wrap', 'free'].includes(str(x.layout)) ? str(x.layout) : 'v') as BoardLayout);
     if (str(x.media_folder).trim()) setMediaDir(id, str(x.media_folder));
     if (x.open) pl.open(id);
     return { content: `Board [${id}] "${boardLabel(id)}" created${x.open ? ' and opened' : ''}${mediaDirText(id)}.`, summary: `new board ${boardLabel(id)}` };
@@ -948,7 +1042,7 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
 
   plan_update_cards: (x) => {
     const id = boardOf(x.board);
-    const items = list<{ id: string; title?: string; text?: string; append_text?: string; drop_pictures?: boolean; pictures?: string[]; tags?: string[]; meta?: Record<string, unknown>; status?: string; w?: number; x?: number; y?: number; layout?: { w?: unknown; x?: unknown; y?: unknown; absolute?: unknown } }>(x.items);
+    const items = list<{ id: string; title?: string; text?: string; append_text?: string; why?: string; drop_pictures?: boolean; pictures?: string[]; tags?: string[]; meta?: Record<string, unknown>; status?: string; w?: number; x?: number; y?: number; layout?: { w?: unknown; x?: unknown; y?: unknown; absolute?: unknown } }>(x.items);
     const cards = boardCards(P(), id);
     for (const it of items) {
       const c = cards.find((q) => q.id === it.id);
@@ -962,11 +1056,15 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
       if (it.text !== undefined) {
         // new words keep the card's pictures (unless asked to drop them, or the new text has them already)
         const next = str(it.text);
-        const kept = it.drop_pictures ? [] : (c.text?.match(/!\[[^\]\n]*\]\([^)\s]+\)/g) ?? []).filter((tok) => !next.includes(tok.slice(tok.indexOf('](') + 2, -1)));
+        const kept = it.drop_pictures ? [] : (c.text?.match(picLinks()) ?? []).filter((tok) => !next.includes(tok.slice(tok.indexOf('](') + 2, -1)));
         c.text = [...kept, next].filter((t) => t.trim()).join('\n');
       }
       if (it.append_text) c.text = [c.text?.trimEnd(), str(it.append_text)].filter(Boolean).join('\n');
     };
+    for (const it of items) {
+      const c = cards.find((q) => q.id === it.id), why = str(it.why ?? x.why);
+      if (why) sayWhy(c?.ref?.board ?? id, c?.ref?.id ?? it.id, why);
+    }
     editOwn(id, (own, p) => {
       for (const it of items) {
         const c = own.find((q) => q.id === it.id);
@@ -1020,7 +1118,7 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
     const f = frameAround(sorted, str(x.title).trim() || 'Frame');
     const lay = str(x.layout);
     if (['v', 'h', 'wrap', 'free'].includes(lay)) f.layout = lay as BoardItem['layout'];
-    if (f.layout !== 'wrap' && f.layout !== 'free') delete f.w;
+    if (f.layout !== 'free') delete f.w;
     const first = sorted.find((c) => order.includes(c.id));
     editBoard(id, (d) => {
       const b = d.board as BoardItem[];
@@ -1135,8 +1233,7 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
       const c = d.board.find((q) => q.id === f.id);
       if (!c) return;
       if (l === 'auto') delete c.layout; else c.layout = l as BoardItem['layout'];
-      if (w >= 80) c.w = snapTo(w);
-      else if (l === 'wrap' && !c.w) c.w = FRAME_W;
+      if (w >= 80) c.w = snapTo(w); else if (l !== 'free') delete c.w; else c.w ??= FRAME_W;
       if (l === 'free') { // what it held gets places of its own, in a column inside it
         let y = c.y + GRID * 2;
         for (const m of c.members ?? []) { const k = d.board.find((q) => q.id === m); if (k && !k.abs) { k.x = c.x + GRID; k.y = snapTo(y); y += cardH(k as BoardItem) + GRID; } }
@@ -1194,11 +1291,12 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
       if (!c) { lines.push(`[${cid}]: not on "${boardLabel(id)}"`); continue; }
       const src = picsOf(c);
       if (!src.length) { lines.push(`[${cid}]: no pictures`); continue; }
-      const alts = new Map(picsWithAlt(c.kind === 'ref' ? refTarget(P(), c.ref)?.card ?? c : c).map((q) => [q.src, q.alt]));
+      const shown = c.kind === 'ref' ? refTarget(P(), c.ref)?.card ?? c : c;
+      const alts = new Map(picsWithAlt(shown).map((q) => [q.src, q.alt]));
       for (const p of x.all ? src : src.slice(0, 1)) {
         if (pics.length >= 12) break;
         const img = await loadImage(p).catch(() => null);
-        lines.push(`[${cid}] ${p}${img ? ` · ${img.naturalWidth}×${img.naturalHeight}px` : ' (could not load)'}${alts.get(p) ? ` · described as "${alts.get(p)}"` : ' · no description'}`);
+        lines.push(`[${cid}] ${p}${img ? ` · ${img.naturalWidth}×${img.naturalHeight}px` : ' (could not load)'}${alts.get(p) ? ` · described as "${alts.get(p)}"` : ' · no description'}${p === src[0] && shotsText(shown) ? ` · ${shotsText(shown)}` : ''}`);
         if (img) pics.push(p);
       }
     }
@@ -1262,9 +1360,9 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
     if (g.boxes.length < 2) throw new Error('only one cell found — give rows and cols');
     if (g.boxes.length > 64) throw new Error(`${g.boxes.length} cells is too many — give rows and cols`);
     const paths = await Promise.all(g.boxes.map((b, i) => saveCrop(img, src, b, cropName(src, `r${Math.floor(i / g.cols) + 1}c${(i % g.cols) + 1}`))));
-    const made = putPictures(id, c, paths, g.boxes, g.cols, list<string>(x.titles), list<string>(x.texts), str(x.frame).trim(), `Split a picture into ${paths.length} cards`);
+    const made = putPictures(id, c, paths, g.boxes, g.cols, list<string>(x.titles), list<string>(x.texts), str(x.frame).trim(), `Split a picture into ${paths.length} cards`, { src, w: img.naturalWidth, h: img.naturalHeight });
     return {
-      content: `Cut ${src} (${img.naturalWidth}×${img.naturalHeight}) into a ${g.rows}×${g.cols} grid (${g.how === 'gutters' ? 'found from its gutters' : 'cut evenly'}). New cards, row by row:\n${made.map((m, i) => `[${m}] ${paths[i]} (${g.boxes[i].w}×${g.boxes[i].h})`).join('\n')}`,
+      content: `Cut ${src} (${img.naturalWidth}×${img.naturalHeight}) into a ${g.rows}×${g.cols} grid (${g.how === 'gutters' ? 'found from its gutters' : 'cut evenly'}). New cards, row by row:\n${made.map((m, i) => `[${m}] ${paths[i]} (${g.boxes[i].w}×${g.boxes[i].h})${judgedAs(id, m)}`).join('\n')}`,
       images: paths.slice(0, 16),
       summary: `split a picture into ${g.rows}×${g.cols} cards`,
     };
@@ -1278,8 +1376,8 @@ const RUN: Record<string, (x: any, ctx?: ToolCtx) => AgentResult | Promise<Agent
       ? regs.map((r) => ({ x: Math.max(0, Math.round(r.x)), y: Math.max(0, Math.round(r.y)), w: Math.max(1, Math.min(img.naturalWidth - r.x, Math.round(r.w))), h: Math.max(1, Math.min(img.naturalHeight - r.y, Math.round(r.h))) }))
       : fromFractions(img, regs);
     const paths = await Promise.all(boxes.map((b, i) => saveCrop(img, src, b, cropName(src, `crop${i + 1}`))));
-    const made = putPictures(id, c, paths, boxes, Math.min(4, paths.length), regs.map((r) => str(r.title)), regs.map((r) => str(r.text)), str(x.frame).trim(), `Crop ${paths.length} picture(s)`);
-    return { content: `New cards: ${made.map((m, i) => `[${m}] ${paths[i]} (${boxes[i].w}×${boxes[i].h})`).join('; ')}`, images: paths.slice(0, 16), summary: `cut ${paths.length} region(s) into cards` };
+    const made = putPictures(id, c, paths, boxes, Math.min(4, paths.length), regs.map((r) => str(r.title)), regs.map((r) => str(r.text)), str(x.frame).trim(), `Crop ${paths.length} picture(s)`, { src, w: img.naturalWidth, h: img.naturalHeight });
+    return { content: `New cards: ${made.map((m, i) => `[${m}] ${paths[i]} (${boxes[i].w}×${boxes[i].h})${judgedAs(id, m)}`).join('; ')}`, images: paths.slice(0, 16), summary: `cut ${paths.length} region(s) into cards` };
   },
 
   plan_generate_image: async (x) => {

@@ -38,13 +38,13 @@ const EffectMenu: React.FC<{ clips: Layer[] }> = ({ clips }) => {
   return (
     <PickMenu search={clips.length > 1 ? `Add to ${clips.length} clips…` : 'Add an effect…'} columns={[
       [
-        { title: 'Colour', items: builtIn('color', 'tones', 'channels') },
+        { title: 'Colour', items: builtIn('color', 'recolor') },
         { title: 'Key & blur', items: builtIn('key', 'edgeblur') },
         { title: 'Detail', items: builtIn('sharpen', 'compression') },
         { title: 'Frame', items: builtIn('bands') },
         { title: 'Motion', items: builtIn('track', 'screen', 'motionblur', 'cadence') },
       ],
-      [{ title: 'Looks', hint: 'a starting grade: sets up the Color and Tones effects', items: Object.keys(GRADE_PRESETS).map((k) => ({ key: k, label: k, run: () => { applyLook(ids, k); close(); } })) }],
+      [{ title: 'Looks', hint: 'a starting grade: sets up Color correction', items: Object.keys(GRADE_PRESETS).map((k) => ({ key: k, label: k, run: () => { applyLook(ids, k); close(); } })) }],
       [library],
       [own],
     ]} />

@@ -2,6 +2,7 @@
 // button on a keyframe row, or next to a param's name in the Inspector). Keys drag in time and value, bezier keys show
 // handles, double-click adds a key, right-click has the easings and handle kinds. Time runs with the timeline.
 // The graph view (GraphView) is the same lane over the whole timeline, with every track's graphed params in it.
+import { pathLocked } from './templateActions';
 import { onFrame } from '../core/frames';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -9,10 +10,10 @@ import { handlesAt, type Handle } from '../core/curve';
 import { baseAt, insertKey, isAnimated, segNumber, setKey, sortedKeys, type ParamDef } from '../core/params';
 import type { Animated, Keyframe, Layer, ParamValue } from '../core/types';
 import {
-  deleteKeys, graphId, isNumberRow, paramKeys, pathDef, sameKey, writeKeys, type KeyRow, paramMap } from './dopesheet';
+  deleteKeys, graphId, isNumberRow, paramKeys, pathDef, rowPath, sameKey, writeKeys, type KeyRow, paramMap } from './dopesheet';
 import { effectsOf } from '../core/effects';
 import { EASE_LABELS } from './Easing';
-import { fmtTime, store, useStore, useTime, type KeyRef } from './store';
+import { fmtTime, store, useStore, useTime, type KeyRef, outNow } from './store';
 import { findClip } from './tracks';
 import { useDismiss } from './useDismiss';
 
@@ -192,6 +193,9 @@ export const ParamGraphButton: React.FC<{ id: string; raw: ParamValue | undefine
     const key = id.slice(id.lastIndexOf('.') + 1);
     const e = effectsOf(l).find((x) => x.params[key] === raw);
     if (e) path = `e.${e.id}.${key}`;
+  } else if (id.startsWith('sfx.')) {
+    const p = rowPath(l, id);
+    if (p && paramMap(l, p)?.[p.slice(p.lastIndexOf('.') + 1)] === raw) path = p;
   }
   if (!path) return null;
   const on = graph.includes(graphId(l.track, path));
@@ -380,7 +384,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     }
     if (!selected(s, p, i)) sel = [ref];
     store.set({ keySel: sel, sel: { layerId: p.layer.id } });
-    if (p.layer.locked) return;
+    if (p.layer.locked || pathLocked(p.layer, s.path)) return;
     const lists = new Map<string, { layer: string; path: string; keys: Keyframe[]; at: number[]; s?: Series; def?: ParamDef }>();
     for (const r of sel) {
       const id = `${r.layer}|${r.path}`;
@@ -388,7 +392,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
       if (!l) {
         const of = series.find((x) => x.path === r.path && x.parts.some((q) => q.layer.id === r.layer));
         const part = of?.parts.find((x) => x.layer.id === r.layer);
-        if (part?.layer.locked) continue;
+        if (part && (part.layer.locked || pathLocked(part.layer, r.path))) continue;
         lists.set(id, (l = { layer: r.layer, path: r.path, keys: paramKeys(r.layer, r.path), at: [], s: part ? of : undefined, def: part?.def }));
       }
       const j = l.keys.findIndex((k) => Math.abs(k.t - r.t) < EPS);
@@ -405,7 +409,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     let last: { dt: number; at: KeyRef[] } = { dt: 0, at: sel };
     /** the lists with the picked keys moved (a key under a moved one goes) */
     const build = (dt: number, dy: number) => {
-      const fps = store.state.project.fps;
+      const fps = outNow().fps;
       const refs: KeyRef[] = [];
       const out = moving.map((l) => {
         const picked = l.at.map((j) => {
@@ -443,7 +447,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
 
   // ---- drag a handle ------------------------------------------------------------------------------
   const dragHandle = (e: React.MouseEvent, s: Series, p: Part, i: number, side: Side) => {
-    if (p.layer.locked) return;
+    if (p.layer.locked || pathLocked(p.layer, s.path)) return;
     const keys = paramKeys(p.layer.id, s.path);
     const eff = handlesAt(keys, i);
     const other: Side = side === 'hi' ? 'ho' : 'hi';
@@ -490,9 +494,9 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     if (hit && hit.kind !== 'curve') return;
     const s = hit?.s ?? active;
     if (!s) return;
-    const t = onFrame(Math.max(0, hit ? hit.t : T(x)), store.state.project.fps);
+    const t = onFrame(Math.max(0, hit ? hit.t : T(x)), outNow().fps);
     const p = hit?.p ?? s.parts.find((q) => { const [a, b] = span(q); return t >= a && t <= b; });
-    if (!p || p.layer.locked) return;
+    if (!p || p.layer.locked || pathLocked(p.layer, s.path)) return;
     const raw = { ...p.raw, $k: paramKeys(p.layer.id, s.path) };
     // on the curve: as it is; elsewhere: where the pointer is
     const next = hit ? insertKey(raw, t, 0) : setKey(raw, t, legal(V(s, y), p.def, Number(baseAt(raw, t, 0))), raw.$k.filter((k) => k.t < t).pop()?.e);

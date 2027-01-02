@@ -103,7 +103,7 @@ export async function ensureStemMixes(p: Project = store.state.project) {
 export function openStems(id: string, at = 0) {
   if (!docOf(id)) { toast('⚠ that stem audio is not in the project any more'); return; }
   engine.stop();
-  dw.set({ sel: [], range: null, track: null, loop: null, looping: false, sweep: null, fxOpen: null, scroll: 0, scrollY: 0 });
+  dw.set({ sel: [], range: null, track: null, loop: null, looping: false, sweep: null, scroll: 0, scrollY: 0 });
   startAt = at;
   store.set({ stems: id, mode: 'daw' });
   void prepare(id).catch((e) => toast(`⚠ ${e?.message ?? e}`));
@@ -114,7 +114,7 @@ export const takeStart = () => { const t = startAt; startAt = null; return t; };
 
 /** the DAW stage on the song's own session */
 export function openSongDaw() {
-  if (store.state.stems) dw.set({ sel: [], range: null, track: null, loop: null, sweep: null, fxOpen: null, scroll: 0, scrollY: 0 });
+  if (store.state.stems) dw.set({ sel: [], range: null, track: null, loop: null, sweep: null, scroll: 0, scrollY: 0 });
   store.set({ stems: null, mode: 'daw' });
 }
 

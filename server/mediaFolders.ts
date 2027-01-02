@@ -6,7 +6,7 @@ import path from 'node:path';
 import { mediaName } from '../src/core/gen';
 import type { MadeBy } from '../src/core/types';
 import { STEMS_FILE, STEMS_MIX } from '../src/core/stems';
-import { BACKUP_DIR, DERIVED_DIR, MEDIA_FILE, projectFileIn, WORK_DIR } from './layout';
+import { AUDIO_SUBDIR, BACKUP_DIR, CLIP_AUDIO_SUBDIR, DERIVED_DIR, MEDIA_FILE, projectFileIn, WORK_DIR } from './layout';
 
 export const DEFAULT_MEDIA_FOLDERS = ['media'];
 const MEDIA_EXT = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg']);
@@ -29,6 +29,18 @@ export function mediaFolders(project: string): { folders: string[]; configured: 
 /** where phantasma puts media files of its own (prerenders, a clip's sound, baked audio): the first media folder that is a folder */
 export function firstMediaDir(project: string): string {
   return mediaFolders(project).folders.find((f) => { const a = path.join(project, f); return !fs.existsSync(a) || fs.statSync(a).isDirectory(); }) ?? DEFAULT_MEDIA_FOLDERS[0];
+}
+
+/** where sounds and stem audios go when no folder is named: `audio` in the first media folder */
+export function soundsDir(project: string): string {
+  const root = firstMediaDir(project);
+  return root.split('/').pop() === AUDIO_SUBDIR ? root : `${root}/${AUDIO_SUBDIR}`;
+}
+
+/** a folder the page named, when it is a media folder or inside one; null otherwise */
+export function insideMedia(project: string, dir: unknown): string | null {
+  const rel = cleanRel(dir ?? '');
+  return rel && rel.split('/').every((x) => x && !x.startsWith('.')) && mediaFolders(project).folders.some((f) => rel === f || rel.startsWith(`${f}/`)) ? rel : null;
 }
 
 function walk(project: string, rel: string): string[] {
@@ -56,6 +68,14 @@ export function mediaOnDisk(project: string): string[] {
     for (const f of files) if (MEDIA_EXT.has(path.extname(f).toLowerCase())) out.add(f);
   }
   return [...out];
+}
+
+const SOUND_EXT = new Set(['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg']);
+/** the sound files of the media folders, in any sub-folder; not the stem audios (listed by their name) nor the sounds taken out of videos (clips/) */
+export function soundsOnDisk(project: string): string[] {
+  const clips = `${firstMediaDir(project)}/${CLIP_AUDIO_SUBDIR}/`;
+  return mediaOnDisk(project).filter((f) => SOUND_EXT.has(path.extname(f).toLowerCase()) && !f.startsWith(clips)
+    && !(path.basename(f) === STEMS_MIX && fs.existsSync(path.join(project, path.dirname(f), STEMS_FILE))));
 }
 
 /** top-level folders of the project (suggestions when adding a media folder), with media file counts */

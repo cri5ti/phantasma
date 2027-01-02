@@ -1,10 +1,10 @@
 // Plan stage, pure logic (no React / DOM): boards, inline markup (#tags, ![images](ideas/…), [[mentions]]), the
 // clipboard format for cards, prompt composition for AI-video shots, and the blocking timeline → boards bridge.
 // Spec: design/plan.md
-import { codeText, maskCode, shieldCode, stripBold, stripHeadings } from './cardMarkdown';
+import { codeText, maskCode, PIC_LINK, picLinks, shieldCode, stripBold, stripHeadings } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
 import { uid } from './project';
-import type { BoardItem, BoardKind, BoardLayout, Plan, PlanBoard, Project, ScriptFrom } from './types';
+import type { MediaItem, BoardItem, BoardKind, BoardLayout, Plan, PlanBoard, Project, ScriptFrom } from './types';
 
 export const MAIN = 'main';
 export const CARD_W = 210;
@@ -226,7 +226,7 @@ export type Seg =
   | { t: 'tag'; v: string }
   | { t: 'ref'; v: string };
 
-const TOKEN = /!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]\n]{1,80})\]\]|(^|[\s(\[,;*])#([\p{L}][\p{L}\p{N}_/-]*)/gu;
+const TOKEN = new RegExp(String.raw`${PIC_LINK}|\[\[([^\]\n]{1,80})\]\]|(^|[\s(\[,;*])#([\p{L}][\p{L}\p{N}_/-]*)`, 'gu');
 const HEX = /^[0-9a-f]{3,8}$/i;
 
 /** split text into plain runs, inline images, #tags and [[mentions]]; code is plain text */
@@ -257,6 +257,24 @@ export const cardTags = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>): string[
 export const cardFiles = (b: Pick<BoardItem, 'image' | 'text'>): string[] =>
   [...(b.image ? [b.image] : []), ...(b.text ? segments(b.text).flatMap((s) => (s.t === 'img' ? [s.src] : [])) : [])];
 
+/** The project with the file of each footage card (`kind: 'media'`, which only holds the id of a media item) on the card, as its
+ *  `image`: for all that takes cards' files as references. The project itself when it has no such card. */
+export function withFootage<P extends Pick<Project, 'plan'>>(p: P, media: MediaItem[]): P {
+  if (!p.plan) return p;
+  const fill = (cards: BoardItem[]): BoardItem[] => {
+    if (!cards.some((c) => c.kind === 'media')) return cards;
+    return cards.map((c) => { const m = c.kind === 'media' && !c.image ? media.find((x) => x.id === c.media) : undefined; return m ? { ...c, image: m.src } : c; });
+  };
+  const { main, timeline } = p.plan;
+  const boards = p.plan.boards.map((b) => { const board = fill(b.board); return board === b.board ? b : { ...b, board }; });
+  const top = main && fill(main.board), line = timeline && fill(timeline.board);
+  if (top === main?.board && line === timeline?.board && boards.every((b, i) => b === p.plan!.boards[i])) return p;
+  return { ...p, plan: { ...p.plan, boards, ...(main ? { main: { ...main, board: top! } } : {}), ...(timeline ? { timeline: { ...timeline, board: line! } } : {}) } };
+}
+
+/** a card's words for a prompt: a footage card without a note of its own carries the id of its media item as text, which says nothing */
+export const ownText = (b: Pick<BoardItem, 'kind' | 'text' | 'media'>): string | undefined => (b.kind === 'media' && b.text?.trim() === b.media ? undefined : b.text);
+
 /** the visual attachments shown on a card */
 export const cardImages = (b: Pick<BoardItem, 'image' | 'text'>): string[] => cardFiles(b).filter((src) => !isAudioSrc(src));
 
@@ -264,7 +282,7 @@ export const cardImages = (b: Pick<BoardItem, 'image' | 'text'>): string[] => ca
 export function withImages(b: Pick<BoardItem, 'image' | 'text'>, list: string[]): { text: string | undefined; image: undefined } {
   const alt = new Map<string, string>();
   for (const s of b.text ? segments(b.text) : []) if (s.t === 'img') alt.set(s.src, s.alt);
-  const words = shieldCode(b.text ?? '', (s) => s.replace(/!\[[^\]\n]*\]\(([^)\s]+)\)/g, (match, src: string) => isAudioSrc(src) ? match : '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
+  const words = shieldCode(b.text ?? '', (s) => s.replace(picLinks(), (match, _alt, src: string) => isAudioSrc(src) ? match : '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
   const files = b.image && isAudioSrc(b.image) ? [b.image, ...list] : list;
   const text = [words, ...files.map((src) => `![${alt.get(src) ?? ''}](${src})`)].filter(Boolean).join('\n');
   return { text: text || undefined, image: undefined };
@@ -316,11 +334,11 @@ export const imageUrl = (src: string) => (/^(https?:|data:|blob:|\/\/)/.test(src
 
 /** text without markup: images dropped, [[x]] → x, #tag → tag, bold and code marks gone */
 export const plainText = (text: string | undefined) =>
-  shieldCode(text ?? '', (s) => stripBold(stripHeadings(s).replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/(^|[\s(\[,;*])#(?=[\p{L}])/gu, '$1').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')), codeText).trim();
+  shieldCode(text ?? '', (s) => stripBold(stripHeadings(s).replace(picLinks(), '').replace(/\[\[([^\]\n]+)\]\]/g, '$1').replace(/(^|[\s(\[,;*])#(?=[\p{L}])/gu, '$1').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')), codeText).trim();
 
 /** text for a prompt: like plainText, but tags written at the end of a line are metadata, not words */
 export const promptText = (text: string | undefined) =>
-  plainText(shieldCode(text ?? '', (s) => s.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').split('\n').map((l) => l.replace(/(?:^|[ \t]+)#[\p{L}][\p{L}\p{N}_/-]*(?:[ \t]+#[\p{L}][\p{L}\p{N}_/-]*)*[ \t.,;]*$/u, '')).join('\n')));
+  plainText(shieldCode(text ?? '', (s) => s.replace(picLinks(), '').split('\n').map((l) => l.replace(/(?:^|[ \t]+)#[\p{L}][\p{L}\p{N}_/-]*(?:[ \t]+#[\p{L}][\p{L}\p{N}_/-]*)*[ \t.,;]*$/u, '')).join('\n')));
 
 export const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
 export const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
@@ -437,7 +455,7 @@ export function setFrame(cards: BoardItem[], ids: string[], frame: string | unde
 // ---- auto layout ------------------------------------------------------------------------------------------
 // A board and its frames lay out what is directly in them (CSS flex in the editor): a row, a column, or rows wrapping in
 // the frame's width, with a padding round them and a gap between. The board is a row unless set otherwise; a frame with
-// no layout of its own goes across the one it sits in (a column on a row, a row in a column…). What is laid out keeps
+// no layout of its own goes across the one it sits in (a column on a row, wrapping rows in a column…). What is laid out keeps
 // its order — a frame's `members`, the board's own order of the cards on it — and its x / y are not used. A card set
 // `abs` is out of the layout: its own x / y place it (in board units, as the frame's own x / y are). A `free` board or
 // frame lays out nothing: everything in it is placed by x / y, as before there was auto layout.
@@ -450,13 +468,13 @@ export const FLOW_GAP = GRID, FLOW_PAD = GRID;
 export const BOARD_LAYOUTS: { id: BoardLayout; label: string; hint: string }[] = [
   { id: 'h', label: 'Row', hint: 'side by side, left to right' },
   { id: 'v', label: 'Column', hint: 'one under the other' },
-  { id: 'wrap', label: 'Wrap', hint: 'rows that wrap inside the width' },
+  { id: 'wrap', label: 'Wrap', hint: 'rows that wrap' },
   { id: 'free', label: 'Free', hint: 'no auto layout: everything stays where it is put' },
 ];
-/** a frame with no layout of its own on a board / in a frame laid out as `l` */
-export const across = (l: BoardLayout): Flow => (l === 'v' ? 'h' : 'v');
-/** the width a board laid out as wrap wraps at */
-export const WRAP_W = 1600;
+/** a frame with no layout of its own on a board / in a frame laid out as `l`: a column, or in a column rows, which wrap at WRAP_W */
+export const across = (l: BoardLayout): Flow => (l === 'v' ? 'wrap' : 'v');
+/** the width a board laid out as wrap wraps at, and a frame that has no width of its own */
+export const WRAP_W = 2000;
 
 /** how a board lays out what is on it directly */
 export function boardLayout(p: Pick<Project, 'plan'>, id: string): BoardLayout {
@@ -684,6 +702,31 @@ export function refNumbers(p: Pick<Project, 'plan'>): Map<string, number> {
   return out;
 }
 
+/** cards placed by hand in the order they are read: row by row, a row being those that start above the middle of its first */
+function inRows(cards: BoardItem[], box: (c: BoardItem) => { x: number; y: number; h: number }): BoardItem[] {
+  const left = cards.map((c) => ({ c, r: box(c) })).sort((a, b) => a.r.y - b.r.y || a.r.x - b.r.x);
+  const out: BoardItem[] = [];
+  while (left.length) {
+    const mid = left[0].r.y + left[0].r.h / 2, end = left.findIndex((k, i) => i > 0 && k.r.y >= mid);
+    out.push(...left.splice(0, end < 0 ? left.length : end).sort((a, b) => a.r.x - b.r.x).map((k) => k.c));
+  }
+  return out;
+}
+
+/** What the full-screen viewer steps through from a card: the pictures and clips of the cards directly in the same frame
+ *  or group (or on the board itself), in the order they are laid out, then those of the cards placed by hand there. One
+ *  that several of the cards have is in the list once. `box`: where a card is drawn. */
+export function picsBeside(p: Pick<Project, 'plan'>, cards: BoardItem[], flows: Flows, id: string, box: (c: BoardItem) => { x: number; y: number; h: number }): string[] {
+  const container = flows.in.get(id);
+  if (container === undefined) return [];
+  // (a reference shows the pictures of its card, or none while it is a dot)
+  const pics = (c: BoardItem) => (isBox(c) ? [] : c.kind !== 'ref' ? cardImages(c) : (c.refView ?? 'index') === 'index' ? [] : cardImages(refTarget(p, c.ref)?.card ?? {}));
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const laid = flowKids(cards, flows, container).map((k) => byId.get(k)!), set = new Set(laid);
+  const rest = cards.filter((c) => flows.in.get(c.id) === container && !set.has(c) && pics(c).length);
+  return [...new Set([...laid, ...inRows(rest, box)].flatMap(pics))];
+}
+
 /** a card that is nothing but pictures (#tags aside) */
 export const pictureOnly = (b: Pick<BoardItem, 'kind' | 'text' | 'image'>) =>
   !isBox(b) && !['ref', 'media'].includes(b.kind) && cardImages(b).length > 0 && !cardFiles(b).some(isAudioSrc) && segments(b.text ?? '').every((s) => s.t === 'img' || s.t === 'tag' || (s.t === 'text' && !s.v.trim()));
@@ -716,12 +759,12 @@ export function composePrompt(b: BoardItem, cards: BoardItem[]): PromptParts {
   const linked = outgoing(b, cards).map((id) => cards.find((x) => x.id === id)!).filter((c) => c && !isBox(c));
   const one = (s: string) => s.replace(/\s+/g, ' ').replace(/[.\s]+$/, '');
   const parts: string[] = [];
-  const action = one(promptText(b.text));
+  const action = one(promptText(ownText(b)));
   if (action) parts.push(action + '.');
   if (b.camera?.trim()) parts.push(`Camera: ${one(b.camera)}.`);
   const used: BoardItem[] = [];
   for (const c of linked) {
-    const t = one(promptText(c.text));
+    const t = one(promptText(ownText(c)));
     if (!t) continue;
     used.push(c);
     parts.push(`${c.title?.trim() ? `${c.title.trim()}: ` : ''}${t}.`);

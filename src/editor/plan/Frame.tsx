@@ -2,17 +2,22 @@
 // layout (the usual) it lays them out itself — a row, a column, or rows wrapping in its width — and is as big as they
 // are; cards set absolute sit on top, where their own x / y say. A `free` frame lays nothing out: they keep their own
 // places; moving the frame moves them, resizing it moves only its bounds, and what then lies outside is reached with
-// the frame's scrollbars. A frame is selected by a click on its edge (or label); only then is it dragged and resized.
-// Until then the space inside it is like the board's own.
+// the frame's scrollbars. A frame is selected by a click on it; only then is it resized, and dragged by its label or
+// edge. A drag in the space inside it is like one on the board's own: it box-selects.
 import * as L from 'lucide-react';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { fmt, FRAME_H, FRAME_W, statusOf, type Flow } from '../../core/plan';
+import { verdictOf } from '../../core/gen';
 import type { BoardItem } from '../../core/types';
 import { Handles, type Edge } from './Card';
 import { scrolls } from './frames';
 import { StatusMark } from './Status';
+import { VerdictMark } from './gen/VerdictBar';
 
 const PAD = 10;
+
+/** a folded frame: what it does not show, in words, and what of that wants looking at */
+export interface FoldInfo { shut: boolean; rest?: string; n?: number; w?: number; waiting?: number; unjudged?: number; fresh?: number; toggle: () => void }
 
 /** a block: the section it stands for, what of it is on the editor timeline, and the jump to it on the plan timeline */
 export interface BlockInfo {
@@ -60,10 +65,16 @@ export const FrameView: React.FC<{
   flowKids?: React.ReactNode;
   /** placed by the auto layout of the board or frame it is in (not by its own x / y) */
   placed?: boolean;
-}> = ({ b, board, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block, flow, flowKids, placed }) => {
+  /** whether it is folded to its result, and the switch (unset: there is nothing in it to fold) */
+  fold?: FoldInfo;
+}> = ({ b, board, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onAddAt, onLayout, block, flow, flowKids, placed, fold }) => {
   const w = b.w ?? FRAME_W, h = b.h ?? FRAME_H;
   const status = statusOf(b);
-  const mark = status ? <StatusMark b={b} at={{ board, id: b.id }} /> : null;
+  const verdict = verdictOf(b);
+  const twist = fold ? (
+    <button className="bf-fold" title={fold.shut ? 'open it: everything in it' : 'fold it to its result'} onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); fold.toggle(); }}>{fold.shut ? <L.ChevronRight /> : <L.ChevronDown />}</button>
+  ) : null;
+  const mark = status || verdict ? <><VerdictMark b={b} at={{ board, id: b.id }} /><StatusMark b={b} at={{ board, id: b.id }} /></> : null;
   const view = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   /** whether the content reaches past the bounds; `nx`, `ny`: how far left of / above them; `sw`, `sh`: the scrolled
@@ -112,11 +123,12 @@ export const FrameView: React.FC<{
   /** the event is the frame's own: not a card's or a nested frame's */
   const own = (e: React.SyntheticEvent) => { const t = e.target as HTMLElement; return t === e.currentTarget || t === view.current || t === pane.current || t.parentElement === view.current; };
   const onScrollbar = (e: React.MouseEvent) => { const el = view.current; return !!el && e.target === el && (e.nativeEvent.offsetX >= el.clientWidth || e.nativeEvent.offsetY >= el.clientHeight); };
-  const size: React.CSSProperties = flow ? { width: flow === 'wrap' ? w : b.w } : { width: w, height: h };
+  // (laid out: as wide as what it holds, unless it has a width of its own; rows wrap at WRAP_W then)
+  const size: React.CSSProperties = fold?.shut ? { maxWidth: fold.w } : flow ? { width: b.w } : { width: w, height: h };
   return (
     <div
       data-id={b.id}
-      className={`bframe ${flow ? `bflow l-${flow} ${b.w ? 'fixed' : 'hug'}` : ''} ${placed ? 'placed' : ''} ${b.title || block || status ? 'labelled' : ''} ${status === 'done' ? 'st-done' : ''} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
+      className={`bframe ${flow ? `bflow l-${flow} ${b.w && !fold?.shut ? 'fixed' : 'hug'}` : ''} ${fold?.shut ? 'shut' : ''} ${placed ? 'placed' : ''} ${b.title || block || mark ? 'labelled' : ''} ${status === 'done' ? 'st-done' : ''} ${verdict ?? ''} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${block ? 'block' : ''} ${block && !block.span ? 'gone' : ''}`}
       style={{ left: placed ? undefined : b.x, top: placed ? undefined : b.y, ...size, '--blk': block?.color } as React.CSSProperties}
       onMouseDown={(e) => { if (!own(e)) return; if (onScrollbar(e)) { e.stopPropagation(); return; } onDown(e); }}
       onContextMenu={(e) => { const t = e.target as HTMLElement; if (own(e)) onContext(e, false); else if (t.parentElement === e.currentTarget && t.classList.contains('bc-resize')) onContext(e, true); }}
@@ -130,6 +142,7 @@ export const FrameView: React.FC<{
       ) : block ? (
         <div className="bf-label bf-block" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); if (block.span) onEdit(true); }}
           title={block.span ? `the section “${block.name}” of the plan timeline: what is put in it is planned for this part of the song\n${selected ? 'drag to move the block' : 'click to select the block'} · double-click to rename the section` : 'the section this block stood for is gone from the plan timeline'}>
+          {twist}
           <i className="dot" />
           {mark}
           <b>{block.name}</b>
@@ -143,11 +156,18 @@ export const FrameView: React.FC<{
           ) : null}
         </div>
       ) : b.title || mark ? (
-        <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{mark}{b.title}</div>
+        <div className="bf-label" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title={selected ? 'drag to move the frame · double-click to rename' : 'click to select the frame · double-click to rename'}>{twist}{mark}{b.title}</div>
+      ) : selected ? ( // no label to move it by: a grip in its place
+        <div className="bf-label bf-grip" onMouseDown={(e) => { e.stopPropagation(); onDown(e); }} onContextMenu={(e) => { e.stopPropagation(); onContext(e, true); }} onDoubleClick={(e) => { e.stopPropagation(); onEdit(true); }} title="drag to move the frame · double-click to label it"><L.GripHorizontal /></div>
       ) : null}
       {flow ? <>
         {flowKids}
-        {!React.Children.count(flowKids) ? <div className="bf-empty dim">{over ? '' : 'drop cards here'}</div> : null}
+        {fold?.shut ? (
+          <button className="bf-more" title="open it: everything in it" onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); fold.toggle(); }}>
+            <L.ChevronRight /><span>{fold.n ? `${fold.n} more` : 'open'}{fold.rest ? <i>{fold.rest}</i> : null}</span>
+            {fold.waiting ? <b className="wait">{fold.waiting} waiting</b> : null}{fold.unjudged ? <b className="judge">{fold.unjudged} to judge</b> : null}{fold.fresh ? <b className="new">{fold.fresh} new</b> : null}
+          </button>
+        ) : !React.Children.count(flowKids) ? <div className="bf-empty dim">{over ? '' : 'drop cards here'}</div> : null}
         <div className="bf-pane" ref={pane} style={{ left: -b.x, top: -b.y }}>{children}</div>
       </> : (
         <div className={`bf-view ${spills ? 'scroll' : ''}`} ref={view}

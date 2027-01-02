@@ -102,11 +102,23 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
 - **Status** (`BoardItem.status`: `todo` / `done`, unset: none; `Status.tsx`, `statusOf` / `nextStatus` in core/plan.ts): a mark on
   a card, frame or group, separate from the verdict. Ctrl/⌘+T cycles the selected items themselves (`markable`), not what a
   frame holds; a reference shown as its card marks the source. A done one fades (`.st-done`), once: not again inside a done frame.
-  Agents read it and set it (`plan_update_cards`: `status`).
+  Agents read it and set it (`plan_update_cards`: `status`). The Status menu also has the verdict (`BoardItem.verdict`,
+  design/generate.md), which frames and groups can have too: a separate field, so an item can have both; *None* clears both
+  (`clearMarks`). A rejected frame fades like a done one, and what is in it is not counted as waiting for a verdict (`inRejected`).
 - **Text size** (`textSize`, px): + / −, or the slider in the right-click menu. On a picture-only card + / − scales
   the card. A reference has its own height and text size.
 - **There are no card kinds in the Plan stage: just cards and tags** (a card is a note under the hood; `media` / `group` are carriers, not kinds). Anything can be linked; a card's prompt is its text + camera + the cards it links to.
 - Double-click the canvas for a card there. A card holding only pictures is just the picture. Right-click a picture: make main, move left / right, delete.
+- The full-screen viewer (`Lightbox.tsx`) steps through `picsBeside` (core/plan.ts). Its shot by shot view draws the cells of a grid from
+  the loaded picture on a canvas; no file is made. The grid is `findGrid`'s (`shotsOf`, imageOps.ts: gutters, else hairlines at full
+  size); when none is found, or with Shift+G, the person types rows × columns, kept per picture until the page is reloaded.
+  Judging there writes `BoardItem.shots` (`ShotMark`: the box as fractions of the picture, verdict, note; core/shots.ts, `setShot` in
+  gen/verdict.ts). A mark is found by its box, not its
+  number. Judging a shot of another rows × columns drops the marks of the earlier count (it was counted wrong).
+- **Cut cards** (`putPictures`) keep `derived` (card, picture, box, job). `passOn` (core/shots.ts) hands them the shot's verdict, else the
+  picture's, and marks it `verdictFrom: 'source'`; a verdict the person gives the cut card itself has no `verdictFrom` and stays. Every place that
+  sets a verdict must call it. `derived.job` makes a crop count as generated (`generatedFiles`).
+- **Pictures in text** are found by `picLinks` (core/cardMarkdown.ts), never by a pattern of one's own: media folders have spaces and brackets.
 - **Markdown** in card text (`core/cardMarkdown.ts`, deliberately small): `**bold**`, `- ` / `1. ` lists (indent to
   nest), `` `code` `` and ``` fenced blocks, which have a copy button. Code is literal: no tags, images or mentions
   inside it. Names and prompts get the words without the marks. While editing, Enter inside an open fence is a new line.
@@ -129,9 +141,8 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   lay out what is directly in them — `h` a row, `v` a column, `wrap` rows wrapping in the width (the board's: `WRAP_W`),
   with a padding (`FLOW_PAD`) round and a gap (`FLOW_GAP`; the board's own: twice that) between. The board's layout is
   `PlanBoard.layout` / `plan.mainLayout` (unset: `h`); a frame's is its `layout` (unset: `across` the one it sits in —
-  `v` on a row, `h` in a column…). `free` lays nothing out: x / y place everything, as before auto layout. The cross axis
-  stretches (a column's cards are as wide as it, a row's frames as tall as the row; cards on the board itself, picture-only
-  cards and reference dots keep their own height). A column with no `w` is as wide as its widest card (`--cw`, `min-width`;
+  `v` on a row, `wrap` in a column). `free` lays nothing out: x / y place everything, as before auto layout. A column's cards
+  are as wide as it; in a row everything keeps its own height. A `wrap` frame with no `w` is as wide as its rows, up to `WRAP_W`. A column with no `w` is as wide as its widest card (`--cw`, `min-width`;
   cards in it have `contain: inline-size` so their text does not widen it); with `w` its cards follow that width. A frame
   in a flow is always as tall as what it holds (only its sides resize it; resizing a card across a column frame resizes
   the frame). **Order is the data**: a frame's `members`, the board's own top-level cards in the order of its list; x / y
@@ -144,6 +155,21 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   and take the width most cards there have (`siblingW`). Shift+arrows move along the order; Tidy reorders. Old projects
   are put in auto layout once on load (`flowBoards`, marked `plan.flow`): each frame's layout from how its cards were spread
   (side by side → `h`, stacked → `v`, both → `wrap`), everything ordered as it was seen.
+- **Folding** (`core/boardFold.ts` says what is hidden, pure; `plan/folds.ts` keeps what is open). It is how the person looks at a board: not in the
+  project, not in the history. `isFinished`: marked done, or a frame with an approved clip of its own and nothing waiting, unjudged, to do,
+  or rejected with no other take. Finished frames fold when the board opens, never while it is looked at (`folds.auto`). What the person
+  folded by hand and *all open* are in localStorage, what they opened lasts until the page is loaded again. `foldBoard` gives `shut` (frame →
+  its face and a tally), `tucked` (container → replaced takes), `short` (prompts, long texts) and `hidden`. Everything that walks the cards on
+  screen must skip `isHidden` (box select, select all, arrow keys), and whatever goes to a card calls `openTo` first. Opening and folding
+  keep the clicked frame where it is on screen (`keepStill`).
+- **What is new** (`core/boardNews.ts`, pure: `newsAfter`; `plan/news.ts` keeps it; `NewsView.tsx` draws it): fed by the same look at the store as the
+  change log (`changeLog.ts`), saved through `/api/plan/news` in `_phantasma/news.json` (board → card → `CardNews`), not in the project, so that
+  looking is not an edit. `was` holds the words as the person last saw them; back to those words, the mark goes. A mark goes when its card was
+  selected and is left (`look`, `leave`), not at the click, so that the text does not change under the pointer. Changed words: `core/textDiff.ts`;
+  over `REWRITE` different, the two texts are shown instead. Without the server part, marks last until the page is loaded again.
+- **Outline** (`core/boardOutline.ts`; `Outline.tsx` over the canvas): one tree for the person and for agents (`plan_get_outline`). `arrangeBoard` takes
+  such a tree back (`plan_arrange`): cards and frames by id, frames also by label, new ones made, emptied ones removed, what is not named
+  left in place after the rest. Agents do not give widths; the layout is the editor's.
 - **Groups** (`kind: 'group'`, `members`, `layout: v | h | wrap`, `title` = label, `w` = width for wrap): a dashed
   border around cards, which it lays out itself (CSS flex) — vertical and horizontal size to their cards, wrap uses its
   resizable width. Drag a card out to free it, drop cards on a group to join it (position follows the pointer); a
@@ -205,6 +231,11 @@ Code: `src/editor/plan/*` (UI), `src/core/plan.ts` (pure), `server/planApi.ts` (
   text files go into the model's copy of the message as `<file name=…>` blocks; pictures go as images (this message's
   and the latest earlier ones, up to 6). Chips and the text reader are `editor/ChatFiles.tsx`, kept generic for the
   other chats.
+
+- **Log of changed cards** (`changeLog.ts`, core/cardChanges.ts, `/api/plan/changes` in server/planApi.ts): the page compares the plan before and
+  after edits once they pause (2.5 s, at most 20 s) and appends one line per changed card to `_phantasma/card-log.jsonl` (cut in half above
+  4 MB). `changedBy` in store.ts says who: `person`, `agent` or `app` (a result, autosave moving files). A tool that waits for the person must wait
+  inside `ctx.idle()`, or their edits are logged as the agent's. `plan_get_changes` reads it.
 
 History: edits are filed under the `plan` scope (labels from `cardsVerb` / `sectionsVerb` in `history/scopes.ts`).
 

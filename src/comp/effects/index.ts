@@ -19,13 +19,14 @@ import { applyEdgeBlur, EDGE_PARAMS, edgePad, type Sides } from './edgeBlur';
 import { applyGrade } from './grade';
 import { MOTION_PARAMS } from './motion';
 import { applySharpen, SHARPEN_PARAMS, sharpenSpec } from './sharpen';
+import { applyRecolor, RECOLOR_PARAMS, recolorSpec } from './recolor';
 import { SCREEN_PARAMS } from './screen';
 import { TRACK_PARAMS } from './track';
 
 export { NO_SIDES, type Sides } from './edgeBlur';
 
 /** track: moves the clip (its transform), no pixels of its own to run · screen: places the finished clip on a tracked screen (the renderer's placement matrix) · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
-export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'screen' | 'motion' | 'sharpen' | 'cadence' | 'bands' | 'compress';
+export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'screen' | 'motion' | 'sharpen' | 'cadence' | 'bands' | 'compress' | 'recolor';
 
 export interface EffectDef {
   type: string;
@@ -35,12 +36,9 @@ export interface EffectDef {
   hint?: string;
 }
 
-const grade = (group: string): ParamDef[] => GRADE_PARAMS.filter((d) => d.group === group).map((d) => ({ ...d, group: 'Effect' }));
-
 export const EFFECTS: EffectDef[] = [
-  { type: 'color', name: 'Color', kind: 'color', params: grade('Color'), hint: 'exposure, white balance, contrast, saturation, vibrance, hue' },
-  { type: 'tones', name: 'Tones', kind: 'color', params: grade('Color · Tones'), hint: 'blacks to whites, split toning' },
-  { type: 'channels', name: 'Channels', kind: 'color', params: grade('Color · Channels'), hint: 'gain, lift and gamma per channel' },
+  { type: 'color', name: 'Color correction', kind: 'color', params: GRADE_PARAMS, hint: 'exposure, white balance, contrast, saturation, tones, and colour wheels: lift, gamma, gain, offset, and log shadow, midtone, highlight' },
+  { type: 'recolor', name: 'Replace colour', kind: 'recolor', params: RECOLOR_PARAMS, hint: 'change one colour into another, keeping light and shade: green glow left on a face or in glasses, or any object\'s colour' },
   { type: 'key', name: 'Green screen', kind: 'key', params: KEY_PARAMS, hint: 'key out a screen colour' },
   { type: 'track', name: 'Motion track', kind: 'track', params: TRACK_PARAMS, hint: 'follow a shape tracked on another clip: position, scale, rotation' },
   { type: 'screen', name: 'Screen pin', kind: 'screen', params: SCREEN_PARAMS, hint: 'pin the clip onto a screen followed through other footage, perspective and all' },
@@ -92,16 +90,16 @@ export interface LayerEffects {
   pixel: Step[];
   /** colour filters that go on top as an SVG filter */
   filters: GradeSpec[];
-  /** the editor is showing a key effect: its input (picking the colour) or its matte */
+  /** the editor is showing a key or replace colour effect: its input (picking a colour) or what it selects */
   view: KeyView['view'] | null;
 }
 
 /** how a clip's effects are carried out. `pixels` false: the clip has no pixels to work on (a composition) */
 export function layerEffects(layer: Layer, ec: EvalCtx, keyView?: KeyView | null, pixels = true): LayerEffects {
   const list = effectsOf(layer);
-  const at = keyView?.id === layer.id ? list.findIndex((e) => e.id === keyView.fx && e.type === 'key') : -1;
+  const at = keyView?.id === layer.id ? list.findIndex((e) => e.id === keyView.fx && (e.type === 'key' || e.type === 'recolor')) : -1;
   if (at >= 0 && pixels) {
-    // the effects before that key (edge blur would move the picture), then for the matte the key itself
+    // the effects before that one (edge blur would move the picture), then for the matte the effect itself
     const before = effectSteps(layer, ec, list.slice(0, at)).filter((s) => s.def.kind !== 'edge');
     const view = keyView!.view;
     const key = view === 'matte' ? effectSteps(layer, ec, [{ ...list[at], enabled: true }]) : [];
@@ -212,6 +210,13 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       const out = scratch(key, outW, outH);
       applySharpen(sp, p.img as TexImageSource, p.w, p.h, outW, outH, sp.radius * (sx + sy) / 2, p.resample ?? 'bicubic', out);
       return { ...p, img: out.canvas, w: outW, h: outH, sx, sy, unit: p.unit * (kx + ky) / 2 };
+    }
+    case 'recolor': {
+      const sp = recolorSpec(s.v);
+      if (!matte && sp.amount <= 0) return p;
+      const out = scratch(key, p.w, p.h);
+      applyRecolor(sp, p.img as TexImageSource, p.w, p.h, out, matte);
+      return { ...p, img: out.canvas };
     }
     case 'compress': {
       const out = scratch(key, p.w, p.h);

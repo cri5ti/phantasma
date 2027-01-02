@@ -11,7 +11,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { isTyping } from './feViews';
 import { insp, isFiltering, matches, pickNext, useFiltering, useInsp } from './insp';
 import { clampFrom, NumBox, NumControl } from './Slider';
-import { store } from './store';
+import { store, outNow } from './store';
 
 // ---- groups ---------------------------------------------------------------------------------------------
 
@@ -46,7 +46,16 @@ const rows = new Map<string, React.MutableRefObject<RowApi>>();
 /** the clip whose properties the rows inside are: they can be Ctrl / ⌘ / Shift selected and copied */
 export const PickScope = createContext('');
 /** a clip's own settings, params, mask and effect rows (not its track: that is where it is, not how it looks) */
-const copyable = (id: string) => /^(p|l|m\d+|fx)\./.test(id) && id !== 'l.track';
+const copyable = (id: string) => /^(p|l|m\d+|fx|sfx|tfx|dfx)\./.test(id) && id !== 'l.track';
+/** rows a Shift range can take together: a clip's, or those of the audio track it is on */
+const family = (id: string) => /^(tfx|dfx)\./.exec(id)?.[1] ?? 'clip';
+
+/** rows outside the properties panel (the DAW's side): its search doesn't hide them */
+export const Unfiltered = createContext(false);
+
+/** which rows (by id) are read-only here: what a clip's template sets (templateActions.ts). undefined: none */
+export const LockCtx = createContext<((id: string) => boolean) | undefined>(undefined);
+export const useLocked = (id: string) => !!useContext(LockCtx)?.(id);
 
 /** is the property row there for this selection (not filtered out or folded away)? */
 export const hasRow = (id: string) => rows.has(id);
@@ -60,7 +69,7 @@ function pressRow(e: React.MouseEvent<HTMLElement>, id: string, layer: string) {
   e.preventDefault(); // no text selection
   window.getSelection()?.removeAllRanges();
   (document.activeElement as HTMLElement | null)?.blur(); // Ctrl+C / V must not stay in a field
-  const list = shownRows(e.currentTarget.closest('.insp')).map((el) => el.dataset.prop!).filter(copyable);
+  const list = shownRows(e.currentTarget.closest('.insp, .dw-side')).map((el) => el.dataset.prop!).filter((x) => copyable(x) && family(x) === family(id));
   const { current, pick: was } = insp.state;
   const pick = pickNext(was, layer, 'prop', id, list, { toggle, range }, current);
   insp.set({ armed: true, pick, current: pick?.ids.includes(id) ? id : pick?.ids[pick.ids.length - 1] ?? null });
@@ -69,7 +78,8 @@ function pressRow(e: React.MouseEvent<HTMLElement>, id: string, layer: string) {
 /** does the row pass the search and the keyframed-only filter? */
 export function useShown(label: string, keys: number[] | undefined, search = ''): boolean {
   const section = useContext(SectionCtx);
-  return useInsp((s) => (!s.keyed || !!keys?.length) && (!s.query.trim() || matches(s.query, label, search, section)));
+  const free = useContext(Unfiltered);
+  return useInsp((s) => free || (!s.keyed || !!keys?.length) && (!s.query.trim() || matches(s.query, label, search, section)));
 }
 
 export interface PropProps extends RowApi {
@@ -97,29 +107,30 @@ const Row: React.FC<PropProps> = ({ id, label, hint, className = '', side, wide,
   const cur = useInsp((s) => s.current === id);
   const armed = useInsp((s) => s.current === id && s.armed);
   const layer = useContext(PickScope);
+  const locked = useLocked(id);
   const picked = useInsp((s) => s.pick?.kind === 'prop' && s.pick.layer === layer && s.pick.ids.includes(id));
   const api = useRef<RowApi>({});
-  api.current = { nudge, keys };
+  api.current = { nudge: locked ? undefined : nudge, keys };
   useEffect(() => {
     rows.set(id, api);
     return () => { if (rows.get(id) === api) rows.delete(id); };
   }, [id]);
   return (
-    <div className={`field iprop ${wide ? 'wide' : ''} ${cur ? 'cur' : ''} ${armed ? 'armed' : ''} ${picked ? 'picked' : ''} ${className}`} data-prop={id} data-anchor={`p:${id}`}
+    <div className={`field iprop ${wide ? 'wide' : ''} ${cur ? 'cur' : ''} ${armed ? 'armed' : ''} ${picked ? 'picked' : ''} ${locked ? 'ro' : ''} ${className}`} data-prop={id} data-anchor={`p:${id}`}
       onMouseDownCapture={(e) => pressRow(e, id, layer)}
       onContextMenu={(e) => { if (e.ctrlKey) e.preventDefault(); /* macOS: Ctrl-click */ }}>
       {/* htmlFor="": a label otherwise passes a click on the name to the first button inside it (the graph one) */}
       {tag ? <label className="tagged" htmlFor="" title={hint}><span>{label}</span>{tag}</label> : <label title={hint}>{label}</label>}
-      <div className="control">{children}</div>
+      <div className="control" inert={locked}>{children}</div>
       {wide ? null : <div className="kf">{side}</div>}
-      {extra}
+      {extra ? locked ? <div inert>{extra}</div> : extra : null}
     </div>
   );
 };
 
 /** the key before / after the playhead. Compared in frames: the player lands on whole frames, keys need not. */
 export function keyBeside(keys: number[], t: number, dir: 1 | -1): number | undefined {
-  const fps = store.state.project.fps, now = Math.round(t * fps);
+  const fps = outNow().fps, now = Math.round(t * fps);
   return dir > 0 ? keys.find((k) => Math.round(k * fps) > now) : [...keys].reverse().find((k) => Math.round(k * fps) < now);
 }
 
@@ -232,6 +243,7 @@ export function useInspKeys(root: React.RefObject<HTMLElement | null>) {
     const press = (e: MouseEvent) => insp.set({ armed: !!root.current?.contains(e.target as Node) });
     const key = (e: KeyboardEvent) => {
       if ((window as any).__mvModalKeys || store.state.mode !== 'edit' || isTyping(e.target) || document.querySelector('.hist-host, .mpick-pop, .ease-menu, .pick-pop')) return;
+      if ((e.target as HTMLElement | null)?.closest?.('.cw-disc')) return; // a colour wheel in focus has the arrows
       const { current, armed, pick } = insp.state;
       if (e.key === 'Escape' && armed && pick) { e.preventDefault(); e.stopPropagation(); insp.set({ current: null, pick: null }); return; }
       if (!current) return;

@@ -59,7 +59,9 @@ export function startMcpBridge() {
       store.actor = 'Agent';
       let r: Awaited<ReturnType<typeof runAgentTool>>;
       const progress = (message: string) => void fetch('api/mcp/progress', { method: 'POST', body: JSON.stringify({ call, message }) }).catch(() => { /* the call is gone */ });
-      try { r = await runAgentTool(TOOLS, name, input, { progress }); } finally { setActor('AI'); store.actor = null; }
+      // a call that waits for the person (a generation to send) does nothing itself: what is edited meanwhile is the person's
+      const idle = () => { setActor('AI'); store.actor = null; };
+      try { r = await runAgentTool(TOOLS, name, input, { progress, idle }); } finally { setActor('AI'); store.actor = null; }
       const imageData = (await Promise.all((r.images ?? []).slice(0, 12).map(small))).filter((x) => !!x);
       set({ calls: [{ at: Date.now(), tool: name, summary: r.summary, ok: !r.error }, ...st.calls].slice(0, 30) });
       if (!READ_ONLY.has(name) || r.error) toast(`${r.error ? '⚠ ' : ''}Agent · ${r.summary}`);

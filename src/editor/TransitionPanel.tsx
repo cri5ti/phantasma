@@ -16,7 +16,7 @@ import type { Layer, MediaItem, Prim, Transition, TransitionType } from '../core
 import { ParamField } from './ParamField';
 import { Prop, Section, stepped } from './Props';
 import { NumBox } from './Slider';
-import { fmtTime, store, useStore, useTempo } from './store';
+import { fmtTime, store, useStore, useTempo, outOf } from './store';
 import { editCur } from './tracks';
 import { addTransition, editTransition, flipMorph, lastTransition, removeTransition, rollCut, setTransType, transRoom } from './transitionActions';
 import { getSetting } from './settingsStore';
@@ -82,7 +82,7 @@ export const TransitionPanel: React.FC<{ id: string }> = ({ id }) => {
   const [editing, setEditing] = useState(false);
   const audio = useStore((s) => s.audio);
   const tempo = useTempo();
-  const fps = useStore((s) => s.project.fps);
+  const fps = useStore((s) => outOf(s).fps);
   const to = layers.find((l) => l.id === id);
   const from = to ? prevClip(layers, to) : undefined;
   const lastType = lastTransition().type;

@@ -12,7 +12,7 @@ in the editor's tab: frames are encoded on the GPU as they are drawn and written
 ## Settings
 
 - **Timeline**: the main timeline, or any composition on its own (sub-compositions are listed under the timelines that
-  place them). A composition renders at its own length, with the song from its **Audition at** point, and its name is added
+  place them). A composition renders at its own [size and frame rate](compositions.md#a-size-and-frame-rate-of-its-own) and length, with the song from its **Audition at** point, and its name is added
   to the file name.
 - **Quality**
   - **Preview**: half-size output, quarter-resolution generators, proxies. For checking timing and look.
@@ -50,7 +50,7 @@ doesn't clip; it never raises the level. The progress card ends with the file's 
 - The preview stops playing while a render runs. Keep the tab open until the render finishes: closing or reloading it
   stops the render.
 - A soft two-note chime plays when a render finishes after 5 seconds or more. Generations, analyses and other background
-  jobs chime the same way. To turn it off, run `localStorage['mv.chime'] = '0'` in the browser console.
+  jobs chime the same way. Its volume and on / off are in [Settings → General → Interface](settings.md#general).
 
 ![Render in progress: 28 of 180 frames at 26 frames per second](screenshots/render-running.webp)
 

@@ -24,16 +24,18 @@ async function dataUrl(r) {
   return `data:${r.headers.get('content-type') || 'application/octet-stream'};base64,${btoa(s)}`;
 }
 
-async function next(client, tab) {
+async function next(client, tab, auto) {
   try {
-    const j = await (await call(`next?client=${encodeURIComponent(client)}${tab ? '&tab=1' : ''}`)).json();
+    const j = await (await call(`next?client=${encodeURIComponent(client)}${tab ? '&tab=1' : ''}${auto ? '&auto=1' : ''}`)).json();
     void chrome.action.setBadgeText({ text: j.waiting ? String(j.waiting) : '' });
     return j;
   } catch (e) { void chrome.action.setBadgeText({ text: '' }); throw e; }
 }
 
 const DO = {
-  next: (m) => next(m.client, true),
+  next: (m) => next(m.client, true, m.auto),
+  // a hidden tab's own timers are held back
+  sleep: (m) => new Promise((r) => setTimeout(r, Math.min(m.ms, 5000))),
   status: async () => ({ ...(await next('popup', false)), server: await address() }),
   ref: async (m) => dataUrl(await call(`ref?id=${encodeURIComponent(m.id)}&n=${m.n}`)),
   post: async (m) => (await call(m.what, m.body)).json(),

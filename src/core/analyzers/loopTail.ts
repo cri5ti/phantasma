@@ -3,6 +3,7 @@
 // plays — the picture jumps back to the first frame for an instant and the cut looks like a glitch.
 import { clipLoops, sourceLen } from '../timeline';
 import { clock, frames, places, showing, type Analyzer, type Issue } from './types';
+import { outputOf } from '../output';
 
 /** a repeat of a loop `opts.loopLong` s or longer is "a few extra frames" while it is under `opts.loopTail` s, and a
  *  shorter loop's tail while it is under this share of the loop */
@@ -15,8 +16,8 @@ export const loopTail: Analyzer = {
   run({ project: p, media, opts }) {
     const LONG_LOOP = opts.loopLong, MAX_TAIL = opts.loopTail;
     const out: Issue[] = [];
-    const half = 0.5 / p.fps;
     for (const { id, c } of places(p)) {
+      const { fps } = outputOf(p, id), half = 0.5 / fps;
       for (const l of showing(c)) {
         if ((l.kind !== 'video' && l.kind !== 'comp') || !clipLoops(l)) continue;
         // one play of the source, on the timeline (null: stills, generators, frozen or time-remapped clips…)
@@ -28,7 +29,7 @@ export const loopTail: Analyzer = {
         const tail = total - plays * one;
         if (tail < half || tail > one - half) continue; // a whole number of plays (or a hair short of one): nothing stuck on
         if (!(one >= LONG_LOOP ? tail < MAX_TAIL : tail < one * SHORT_SHARE)) continue;
-        const n = Math.max(1, Math.round(tail * p.fps));
+        const n = Math.max(1, Math.round(tail * fps));
         const clean = l.end - tail;
         out.push({
           analyzer: 'loop-tail', severity: 'warn', comp: id, layer: l.id, name: l.name,

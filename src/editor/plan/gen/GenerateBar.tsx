@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { cleanParams, composeRequest, voiceCards, voicesIn, fmtCost, hasPrice, focusCards, promptPlace, GEN_WHATS, mediaName, mediaOf, refName, refNumbersOf, refTag, ROLE_LABEL, rolesFor, shapeOf, timesCost, type GatewayInfo, type GenSpec, type GenWhat, type Preview, type RefRole, type TaskCard } from '../../../core/gen';
 import { priceWant, withKnownChoices } from '../../../core/genPrice';
 import { GEN_TYPES, cardLabel } from '../../../core/lyricBoard';
-import { boardCards, imageUrl, stillOf } from '../../../core/plan';
+import { boardCards, imageUrl, stillOf, withFootage } from '../../../core/plan';
 import { findSkill, invocationOf } from '../../../core/skills';
 import type { BoardItem } from '../../../core/types';
 import { useSetting } from '../../settingsStore';
@@ -64,7 +64,8 @@ export const GenerateBar: React.FC<{ boardId: string; /** `ids`: the cards it is
   const plan = useStore((x) => x.project.plan);
   const sheet = useStore((x) => x.project.sheet);
   const songLength = useStore((x) => x.project.duration);
-  const project = useMemo(() => ({ plan }), [plan]);
+  const media = useStore((x) => x.media);
+  const project = useMemo(() => withFootage({ plan }, media), [plan, media]);
   const cards = useMemo(() => boardCards(project, boardId) ?? NO_CARDS, [project, boardId]);
   const [llm] = useLLM('plan'); // with no text model picked here: the card tools' model
   const what = s.what;

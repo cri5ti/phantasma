@@ -1,6 +1,6 @@
 // Lyrics: the version graph (git-like history of the sheet) and the AI board (notes about ideas, styles, themes).
 // Pure functions, shared by the editor and the server.
-import { maskCode, stripMarks } from './cardMarkdown';
+import { maskCode, picLinks, stripMarks } from './cardMarkdown';
 import type { BoardItem, BoardKind } from './types';
 
 // ---- version graph: now generic (core/history.ts), re-exported for the lyrics code ---------------------
@@ -35,9 +35,9 @@ const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 /** the name a card is referred to by: its title, else the start of its text */
 export function cardLabel(b: Pick<BoardItem, 'title' | 'text' | 'kind' | 'media'> & { image?: string }): string {
   if (b.title?.trim()) return b.title.trim();
-  const t = stripMarks((b.text ?? '').replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '')).replace(/\s+/g, ' ').trim();
+  const t = stripMarks((b.text ?? '').replace(picLinks(), '')).replace(/\s+/g, ' ').trim();
   if (t) return t.length > 40 ? t.slice(0, 38).replace(/\s\S*$/, '') + '…' : t;
-  const img = (b as any).image ?? /!\[[^\]\n]*\]\(([^)\s]+)\)/.exec(b.text ?? '')?.[1];
+  const img = (b as any).image ?? picLinks().exec(b.text ?? '')?.[2];
   if (img) return String(img).split('/').pop()!.replace(/\.\w+$/, '');
   return b.kind === 'media' ? `footage ${b.media}` : b.kind;
 }
@@ -80,7 +80,7 @@ export function atMentions(text: string, cards: BoardItem[]): BoardItem[] {
 export function cardText(b: BoardItem, cards: BoardItem[] = [], full = true): string {
   const links = outgoing(b, cards).map((id) => cardLabel(cards.find((x) => x.id === id)!));
   const head = `[${b.id}] ${b.kind}: ${cardLabel(b)}${b.tags.length ? ` {${b.tags.join(', ')}}` : ''}${b.pinned ? ' ★' : ''}${links.length ? ` → ${links.join('; ')}` : ''}`;
-  const body = (b.text ?? '').replace(/!\[([^\]\n]*)\]\([^)\s]+\)/g, (_, a) => `[image${a ? `: ${a}` : ''}]`).trim();
+  const body = (b.text ?? '').replace(picLinks(), (_, a) => `[image${a ? `: ${a}` : ''}]`).trim();
   if (!body || body === cardLabel(b)) return head;
   return full ? `${head}\n${body.split('\n').map((l) => `    ${l}`).join('\n')}` : `${head} — ${body.replace(/\s+/g, ' ').slice(0, 120)}`;
 }

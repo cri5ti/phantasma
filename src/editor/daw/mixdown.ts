@@ -13,6 +13,7 @@ import type { DawBlock, DawSession } from '../../core/types';
 import { getSetting } from '../settingsStore';
 import { store } from '../store';
 import { analyzeInBackground } from './background';
+import { fxMost } from '../../core/soundFx';
 import { createFx, dbToGain } from './effects';
 import { engine, playBlock } from './engine';
 import { dawTempo, songLength, usesSongTempo } from './state';
@@ -58,10 +59,10 @@ function preroll(s: DawSession, bpm: number): number {
   let p = 0.5;
   for (const t of s.tracks) for (const f of t.fx) {
     if (!f.on) continue;
-    if (f.type === 'reverb') p = Math.max(p, (f.params.size ?? 2.2) + (f.params.predelay ?? 0) + 0.2);
+    if (f.type === 'reverb') p = Math.max(p, fxMost(f, 'size') + fxMost(f, 'predelay') + 0.2);
     if (f.type === 'delay') {
-      const d = f.params.sync ? (60 / bpm) * f.params.sync : f.params.time;
-      const fb = Math.min(0.95, Math.max(0.01, f.params.feedback));
+      const sync = fxMost(f, 'sync'), d = sync ? (60 / bpm) * sync : fxMost(f, 'time');
+      const fb = Math.min(0.95, Math.max(0.01, fxMost(f, 'feedback')));
       p = Math.max(p, d * (1 + Math.log(0.001) / Math.log(fb)));
     }
   }
@@ -86,7 +87,7 @@ async function renderRange(s: DawSession, sr: number, bpm: number, A: number, B:
     let prev: AudioNode = input;
     for (const f of t.fx) {
       if (!f.on) continue;
-      const fx = createFx(ctx, f, bpm);
+      const fx = createFx(ctx, f, bpm, [{ when: 0, until: Infinity, at: from, rate: 1 }]);
       fx.start?.(0, from);
       prev.connect(fx.input);
       prev = fx.output;

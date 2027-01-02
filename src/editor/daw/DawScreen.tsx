@@ -10,7 +10,11 @@ import { Splitter, usePersistedSize } from '../Resizer';
 import { store, useStore } from '../store';
 import { Arrange, RULER_H, scrollBy, viewWidth, zoomAt, zoomFit } from './Arrange';
 import { engine } from './engine';
-import { FxRack } from './Fx';
+import { AddFx, FxRack } from './Fx';
+import { KeyClockCtx, type KeyClock } from '../ParamField';
+import { Unfiltered } from '../Props';
+import { insp } from '../insp';
+import { copyFromPanel, deletePickedEffects, pasteOntoTrack, readPanelClip, setDawTrack } from '../propClipboard';
 import { Knob, fmtValue } from './Knob';
 import { tip } from '../Tooltip';
 import { alignBest, lyricsTools } from '../lyricsActions';
@@ -334,6 +338,17 @@ const MasterHead: React.FC = () => {
 
 // ---- inspector ------------------------------------------------------------------------------------------
 
+/** the effects' keyframes are on the session's clock: found and set at the DAW's playhead */
+const DAW_CLOCK: KeyClock = {
+  useTime: () => {
+    const [t, set] = useState(() => engine.position());
+    useEffect(() => onTick(set), []);
+    return t;
+  },
+  seek: (t) => engine.seek(t),
+  useAutoKey: () => false,
+};
+
 const Side: React.FC = () => {
   const daw = useStore(dawOf);
   const stems = useStore((s) => s.stems);
@@ -349,8 +364,16 @@ const Side: React.FC = () => {
     editDaw((d) => { for (const tr of d.tracks) for (const b of tr.blocks) if (ids.has(b.id)) fn(b); }, merge);
   };
   const b0 = blocks[0]?.b;
+  // ⌘C / Delete are the effects' after a press in here, the blocks' after one elsewhere
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => { setDawTrack(focus); }, [focus]);
+  useEffect(() => {
+    const press = (e: MouseEvent) => insp.set({ armed: !!root.current?.contains(e.target as Node) });
+    window.addEventListener('mousedown', press, true);
+    return () => { window.removeEventListener('mousedown', press, true); insp.set({ armed: false, pick: null }); };
+  }, []);
   return (
-    <div className="dw-side">
+    <div className="dw-side" ref={root}>
       {range ? (
         <section>
           <h4>Range</h4>
@@ -398,8 +421,10 @@ const Side: React.FC = () => {
             </div>
           </div>
           <div className="dim mono">{t.src || 'empty track'} · {t.blocks.length} blocks</div>
-          <h5>Effects</h5>
-          <FxRack t={t} />
+          <h5 className="dw-fxtitle"><span>Effects{t.fx.length ? ` (${t.fx.length})` : ''}</span><AddFx to={[{ scope: 'dfx', id: t.id }]} /></h5>
+          <div className="dw-fx">
+            <KeyClockCtx.Provider value={DAW_CLOCK}><Unfiltered.Provider value><FxRack host={{ scope: 'dfx', id: t.id, color: t.color, fx: t.fx }} /></Unfiltered.Provider></KeyClockCtx.Provider>
+          </div>
           {t.src && !stems ? <><h5>Lyrics</h5><LyricsBox t={t} /></> : null}
           <h5>Blocks from silence</h5>
           <div className="dw-detect">
@@ -471,10 +496,20 @@ function useKeys() {
     const onCopy = (e: ClipboardEvent) => {
       if (store.state.mode !== 'daw' || (window as any).__mvModalKeys || e.defaultPrevented || !e.clipboardData) return;
       if (takesText(e.target as HTMLInputElement)) return;
+      if (copyFromPanel(e.clipboardData)) { e.preventDefault(); return; }
       const blocks = copySelection();
       if (!blocks) return;
       e.preventDefault();
       writeDawBlocks(e.clipboardData, blocks);
+    };
+    // copied effects go onto the track the side shows; anything else on the clipboard: the blocks copied last, at the playhead
+    const onPaste = (e: ClipboardEvent) => {
+      if (store.state.mode !== 'daw' || (window as any).__mvModalKeys || e.defaultPrevented || takesText(e.target as HTMLInputElement)) return;
+      e.preventDefault();
+      const clip = readPanelClip(e.clipboardData?.getData('text/plain') ?? '');
+      const t = session().tracks.find((x) => x.id === dw.get().track);
+      if (!clip) paste(snap(engine.position()));
+      else if (t) pasteOntoTrack(clip, { scope: 'dfx', id: t.id, name: t.name });
     };
     const onKey = (e: KeyboardEvent) => {
       if (store.state.mode !== 'daw' || (window as any).__mvModalKeys) return;
@@ -492,13 +527,12 @@ function useKeys() {
       else if (ctrl && k === 's') void store.save();
       else if (ctrl && k === 'a') selectAll();
       else if (ctrl && k === 'x') copySelection(true);
-      else if (ctrl && k === 'v') paste(snap(engine.position()));
       else if (ctrl && k === 'd') duplicate();
       else if (ctrl && k === 'e') splitSmart();
       else if (ctrl) used = false;
       else if (k === 'enter' || k === 'home') engine.seek(u.range?.a ?? 0);
       else if (k === 's') splitSmart();
-      else if (k === 'delete' || k === 'backspace') deleteSelection();
+      else if (k === 'delete' || k === 'backspace') { if (!deletePickedEffects()) deleteSelection(); }
       else if (k === 'escape') dw.set({ sel: [], range: null });
       else if (k === 'v') dw.set({ tool: 'select' });
       else if (k === 'c') dw.set({ tool: 'split' });
@@ -522,7 +556,8 @@ function useKeys() {
     };
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('copy', onCopy);
-    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('copy', onCopy); };
+    document.addEventListener('paste', onPaste);
+    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('copy', onCopy); document.removeEventListener('paste', onPaste); };
   }, []);
 }
 

@@ -356,7 +356,13 @@ export function snapTime(tempo: TempoLike, t: number, step: number): number {
 
 // ---- effects --------------------------------------------------------------------------------------------
 
-export interface FxParamDef { key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean; def: number; choices?: { v: number; label: string }[] }
+export interface FxParamDef {
+  key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean; def: number;
+  /** a choice, not an amount (never keyframed) */
+  choices?: { v: number; label: string }[];
+  /** changing it builds a part of the effect again, so it can't move while the sound plays: no keyframes */
+  fixed?: boolean;
+}
 
 /** delay times as beat fractions (synced to the grid tempo) */
 export const DELAY_SYNC = [
@@ -376,7 +382,7 @@ export const FX_DEFS: Record<DawFxType, FxDef> = {
   eq: { name: 'EQ', hint: 'parametric: high-pass, shelves, two bells, low-pass — drag the points', params: [{ key: 'out', label: 'Output', min: -24, max: 12, unit: 'dB', def: 0 }] },
   comp: {
     name: 'Compressor', hint: 'evens out the level', params: [
-      { key: 'threshold', label: 'Thresh', min: -60, max: 0, unit: 'dB', def: -24 },
+      { key: 'threshold', label: 'Threshold', min: -60, max: 0, unit: 'dB', def: -24 },
       { key: 'ratio', label: 'Ratio', min: 1, max: 20, step: 0.1, unit: ':1', def: 4 },
       { key: 'attack', label: 'Attack', min: 0.001, max: 0.3, step: 0.001, unit: 's', log: true, def: 0.01 },
       { key: 'release', label: 'Release', min: 0.02, max: 1, step: 0.01, unit: 's', log: true, def: 0.2 },
@@ -388,7 +394,7 @@ export const FX_DEFS: Record<DawFxType, FxDef> = {
     name: 'Filter', hint: 'resonant low-/high-/band-pass', params: [
       { key: 'mode', label: 'Mode', min: 0, max: 2, step: 1, def: 0, choices: [{ v: 0, label: 'low-pass' }, { v: 1, label: 'high-pass' }, { v: 2, label: 'band-pass' }] },
       { key: 'freq', label: 'Cutoff', min: 20, max: 20000, unit: 'Hz', log: true, def: 2000 },
-      { key: 'q', label: 'Reso', min: 0.1, max: 18, step: 0.1, log: true, def: 1 },
+      { key: 'q', label: 'Resonance', min: 0.1, max: 18, step: 0.1, log: true, def: 1 },
       { key: 'mix', label: 'Mix', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
     ],
   },
@@ -411,13 +417,13 @@ export const FX_DEFS: Record<DawFxType, FxDef> = {
   },
   reverb: {
     name: 'Reverb', hint: 'a room: its size, how long it rings, how soft its walls are', params: [
-      { key: 'room', label: 'Room', min: 1.5, max: 40, step: 0.1, unit: 'm', log: true, def: 8 },
-      { key: 'size', label: 'Decay', min: 0.1, max: 10, step: 0.05, unit: 's', log: true, def: 2.2 },
-      { key: 'predelay', label: 'Pre-dly', min: 0, max: 0.2, step: 0.001, unit: 's', def: 0.02 },
-      { key: 'early', label: 'Early', min: 0, max: 1, step: 0.01, unit: '%', def: 0.35 },
-      { key: 'diffusion', label: 'Diffusion', min: 0, max: 1, step: 0.01, unit: '%', def: 0.8 },
-      { key: 'damp', label: 'Damping', min: 0, max: 1, step: 0.01, unit: '%', def: 0.5 },
-      { key: 'width', label: 'Width', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
+      { key: 'room', fixed: true, label: 'Room', min: 1.5, max: 40, step: 0.1, unit: 'm', log: true, def: 8 },
+      { key: 'size', fixed: true, label: 'Decay', min: 0.1, max: 10, step: 0.05, unit: 's', log: true, def: 2.2 },
+      { key: 'predelay', label: 'Pre-delay', min: 0, max: 0.2, step: 0.001, unit: 's', def: 0.02 },
+      { key: 'early', fixed: true, label: 'Early', min: 0, max: 1, step: 0.01, unit: '%', def: 0.35 },
+      { key: 'diffusion', fixed: true, label: 'Diffusion', min: 0, max: 1, step: 0.01, unit: '%', def: 0.8 },
+      { key: 'damp', fixed: true, label: 'Damping', min: 0, max: 1, step: 0.01, unit: '%', def: 0.5 },
+      { key: 'width', fixed: true, label: 'Width', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
       { key: 'lowcut', label: 'Low cut', min: 20, max: 1000, unit: 'Hz', log: true, def: 80 },
       { key: 'tone', label: 'High cut', min: 1000, max: 20000, unit: 'Hz', log: true, def: 7000 },
       { key: 'mix', label: 'Mix', min: 0, max: 1, step: 0.01, unit: '%', def: 0.25 },
@@ -440,8 +446,8 @@ export const FX_DEFS: Record<DawFxType, FxDef> = {
       { key: 'low', label: 'Low cut', min: 80, max: 1000, unit: 'Hz', log: true, def: 300 },
       { key: 'high', label: 'High cut', min: 1200, max: 12000, unit: 'Hz', log: true, def: 3400 },
       { key: 'drive', label: 'Overdrive', min: 0, max: 30, unit: 'dB', def: 8 },
-      { key: 'crush', label: 'Codec', min: 0, max: 1, step: 0.01, unit: '%', def: 0.35 },
-      { key: 'dropouts', label: 'Dropouts', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
+      { key: 'crush', fixed: true, label: 'Codec', min: 0, max: 1, step: 0.01, unit: '%', def: 0.35 },
+      { key: 'dropouts', fixed: true, label: 'Dropouts', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
       { key: 'jitter', label: 'Warble', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
       { key: 'noise', label: 'Noise', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
       { key: 'mix', label: 'Mix', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
@@ -465,6 +471,8 @@ export const presetParams = (type: DawFxType, preset: Record<string, number>): R
 /** an effect list as stored in a project, without what this version can't play (junk, unknown types) */
 export const playableFx = (fx: unknown): DawEffect[] => (Array.isArray(fx) ? fx.filter((f): f is DawEffect => !!f && typeof f === 'object' && Object.hasOwn(FX_DEFS, f.type) && !!f.params) : []);
 
+/** how far an EQ band's numbers go */
+export const EQ_BAND_RANGE = { freq: [20, 20000], gain: [-18, 18], q: [0.1, 18] } as const;
 export const EQ_DEFAULT_BANDS: EqBand[] = [
   { type: 'highpass', freq: 30, gain: 0, q: 0.71, on: false },
   { type: 'lowshelf', freq: 110, gain: 0, q: 0.71, on: true },

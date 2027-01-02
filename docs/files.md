@@ -16,7 +16,9 @@
 - `stems/*.wav`: DAW tracks, one file each.
 - `media/**` and added media folders: pictures, clips and sounds. phantasma puts its own into the first media folder:
   `generated/` (accepted generations), `precomps/` (prerendered compositions), `clips/` (a video's own sound, extracted
-  as a WAV) and `audio/baked/` (baked DAW blocks and Wave edits).
+  as a WAV), `audio/` (imported sounds, when no other folder was open in the Media) and `audio/baked/` (baked DAW blocks and
+  Wave edits). Sounds can be in any sub-folder. Projects that kept them in an `audio/` folder beside `media/` get them moved to
+  `media/audio/` when they are opened.
 - `media/audio/<name>/` with a `stems.json`: a [stem audio](daw.md#stem-audios). Its stems, its DAW session (`stems.json`) and its mix
   (`mix.wav`, made again when the session changes). It can be in any folder of the media.
 - `media.json`: the media list, with the id each file is known by (clips name their media by it).
@@ -32,7 +34,7 @@
   `scripts/` (the last versions of board and script files), and `boards/deleted/`, `scripts/deleted/` (removed boards and
   script scenes and pages). Not needed to open the project: version it or leave it out.
 - `_phantasma/`: caches, rebuilt when missing: analysis, proxies, thumbnails, the DAW mix, the frame cache, the Blender scenes
-  as read (`blender/`), the Plan AI chat, job history and the AI log. Safe to delete; never version it.
+  as read (`blender/`), the Plan AI chat, job history, the log of changed cards and the AI log. Safe to delete; never version it.
 - `out/`: renders ([Render](render.md)).
 - `.env`: API keys for this project. Keys are also read from the phantasma folder ([Getting started](getting-started.md#api-keys)).
 

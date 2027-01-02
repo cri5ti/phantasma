@@ -1,5 +1,5 @@
-// "Add sounds…" on an audio track: the project's sound files in a menu (audio/, the song's folder, stems/), or files from
-// the computer (uploaded to audio/ by the importer). Each becomes an audio clip at the playhead.
+// "Add sounds…" on an audio track: the project's sound files in a menu (the media folders', by folder, the song's folder, stems/), or files from
+// the computer (into the media by the importer). Each becomes an audio clip at the playhead.
 import { listFiles } from './daw/state';
 import { importFiles } from './importer';
 import { addAudioClips } from './clipSoundActions';
@@ -14,11 +14,13 @@ export async function pickSounds(track: string | undefined, x: number, y: number
   const docs = stemDocs(store.state.project);
   const at = +store.time.toFixed(3);
   const add = (src: string) => () => void addAudioClips([src], { at, track });
-  const section = (head: string, files: string[]): MenuItem[] => (files.length ? [{ head }, ...files.map((s) => ({ label: name(s), hint: s.includes('/') ? s.slice(0, s.lastIndexOf('/')) : undefined, on: add(s) }))] : []);
+  const section = (head: string, files: string[], where = true): MenuItem[] => (files.length ? [{ head }, ...files.map((s) => ({ label: name(s), hint: where && s.includes('/') ? s.slice(0, s.lastIndexOf('/')) : undefined, on: add(s) }))] : []);
+  const byFolder = new Map<string, string[]>();
+  for (const s of f.sounds ?? []) { const d = s.slice(0, s.lastIndexOf('/')); byFolder.set(d, [...(byFolder.get(d) ?? []), s]); }
   const items: MenuItem[] = [
     { label: 'From the computer…', on: () => fromComputer(at, track) },
     ...(docs.length ? [{ head: 'Stem audios' }, ...docs.map((d) => ({ label: d.name, hint: `${d.session.tracks.length} stems`, on: add(mixOf(d)) }))] : []),
-    ...section('Sounds · audio/', f.sounds ?? []),
+    ...[...byFolder].flatMap(([dir, files]) => section(`${dir}/`, files, false)),
     ...section('Project folder', f.audio),
     ...section('Stems', f.stems),
   ];

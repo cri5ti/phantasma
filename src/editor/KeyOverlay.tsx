@@ -1,5 +1,5 @@
-// Picking the green screen colour on the player (Inspector → Effects → Green screen → Pick): meanwhile the player shows
-// only that clip, as it goes into the key; a click maps back through camera / layer transform / flip / fit to that
+// Picking a colour on the player (Inspector → Effects → Green screen or Replace colour → Pick): meanwhile the player shows
+// only that clip, as it goes into the effect; a click maps back through camera / layer transform / flip / fit to that
 // picture and takes the median colour around the spot.
 import React, { useEffect, useRef, useState } from 'react';
 import { trackedCommon } from '../comp/effects/track';
@@ -8,7 +8,7 @@ import { sourceFrame } from '../render/sourceFrames';
 import { evalParams } from '../core/params';
 import { editEffect } from './effectActions';
 import { containerOf } from '../core/timeline';
-import { store, useStore, useTempo, useTime } from './store';
+import { store, useStore, useTempo, useTime, outOf } from './store';
 
 const R = 3; // sample (2R+1)² source pixels
 
@@ -23,7 +23,7 @@ export const KeyOverlay: React.FC = () => {
   const tempo = useTempo();
   const svg = useRef<SVGSVGElement>(null);
   const [miss, setMiss] = useState('');
-  const picking = view?.view === 'pick';
+  const picking = view?.view === 'pick', param = view?.param ?? 'kColor';
   useEffect(() => {
     setMiss('');
     if (!view) return;
@@ -38,9 +38,9 @@ export const KeyOverlay: React.FC = () => {
   }, [view]);
 
   if (!view || !layer) return null;
-  const { width: W, height: H } = project;
+  const { width: W, height: H } = outOf({ project, comp });
   const here = t >= layer.start && t < layer.end;
-  const msg = !here ? 'move the playhead onto the clip' : miss || (picking ? 'click the screen to take its colour · Esc cancels' : 'matte: white = kept · Esc closes');
+  const msg = !here ? 'move the playhead onto the clip' : miss || (picking ? `click ${param === 'kColor' ? 'the screen' : 'a spot'} to take its colour · Esc cancels` : param === 'kColor' ? 'matte: white = kept · Esc closes' : 'white = replaced · Esc closes');
 
   const pick = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -84,7 +84,7 @@ export const KeyOverlay: React.FC = () => {
     });
     if (ch[0] === undefined) return setMiss('that spot is transparent');
     const hex = '#' + ch.map((x) => x!.toString(16).padStart(2, '0')).join('');
-    editEffect(layer.id, view.fx, (fx) => { fx.params.kColor = hex; fx.enabled = true; });
+    editEffect(layer.id, view.fx, (fx) => { fx.params[param] = hex; fx.enabled = true; });
     store.set({ keyView: null });
   };
 

@@ -2,10 +2,10 @@
 // the current property, the search and the scroll position. Open groups are remembered per browser.
 import { useRef, useSyncExternalStore } from 'react';
 
-/** what is selected for copying: property rows, or effect cards, of one clip */
+/** what is selected for copying: property rows, or effect cards (of its picture, or of its sound), of one clip or audio track */
 export interface Pick {
   layer: string;
-  kind: 'prop' | 'fx';
+  kind: 'prop' | 'fx' | 'sfx';
   /** row ids / effect ids */
   ids: string[];
   /** where a Shift range starts */

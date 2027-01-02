@@ -5,7 +5,7 @@ import type { Effect, Layer } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { trackFile } from '../gen/trackData';
 import { editEffect } from './effectActions';
-import { store, useStore, useTime } from './store';
+import { store, useStore, useTime, outOf } from './store';
 import { setTrackEdit, setTrackShow } from './TrackOverlay';
 import { openLegacyOutline, refit, savedTimes, setSource, sourceOf, sourcesFor, writeOutline } from './trackActions';
 import { adoptRefit } from './trackProgress';
@@ -32,7 +32,7 @@ export const TrackControls: React.FC<{ layer: Layer; fx: Effect }> = ({layer,fx}
   const inClip = !!src && time >= src.layer.start && time < src.layer.end;
   const legacy = !keys.length && fx.params.bw !== undefined;
   const times = legacy && src ? savedTimes(fx, src.layer, file) : keys.map(k => k.t);
-  const fps = useStore(s => s.project.fps);
+  const fps = useStore((s) => outOf(s).fps);
   return <div className="point-tracker">
     <label>Footage <select value={src?.layer.id ?? ''} onChange={e=>setSource(layer.id,fx.id,e.target.value)}>
       <option value="" disabled>Choose footage</option>

@@ -11,6 +11,7 @@ import type { EncodeOpts, EncodeReq, EncodeRes } from './video/encode.worker';
 import { SETTINGS } from '../core/settings';
 import { getSetting } from '../editor/settingsStore';
 import { peakOf, wavPieces, type WavBits } from './wav';
+import { outputOf } from '../core/output';
 
 export type ExportPreset = 'preview' | 'draft' | 'final';
 
@@ -259,9 +260,10 @@ export function fileNameOf(template: string, p: Project, comp: string | null | u
 export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress) => void = () => {}): Promise<ExportProgress> {
   const preset = presetOf(o.preset ?? 'final');
   const p = o.project;
-  const fps = p.fps;
+  const size = outputOf(p, o.comp);
+  const fps = size.fps;
   const c = containerOf(p, o.comp ?? null);
-  const total = Math.max(1, Math.ceil(c.duration * fps));
+  const total = Math.max(1, Math.ceil(c.duration * fps - 1e-6)); // 33.2 × 30 is a hair over 996: no black frame for that
   const prog: ExportProgress = { phase: 'loading', done: 0, total: 0, fps: 0, eta: null, startedAt: Date.now() };
   const tell = () => onProgress({ ...prog });
   const engine = new Engine();
@@ -299,7 +301,7 @@ export async function exportVideo(o: ExportOpts, onProgress: (p: ExportProgress)
     if (!(b >= a)) throw new Error(`nothing to render: frames ${a}–${b}`);
     const n = b - a + 1;
     prog.total = n;
-    const width = even(p.width * preset.scale), height = even(p.height * preset.scale);
+    const width = even(size.width * preset.scale), height = even(size.height * preset.scale);
     const bitrate = Math.round((o.mbps && o.mbps > 0 ? o.mbps * 1e6 : width * height * fps * preset.bpp));
     const codec = o.codec ?? 'avc';
     // a storyboard is script time: it has no song

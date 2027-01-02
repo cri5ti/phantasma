@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="phantasma">
+<!-- The waves of phantasma-logo.svg: five of its fifteen, thicker, so they stay apart in a browser tab.
+     favicon.ico, which browsers ask for by themselves, is this at 16 to 256 px: make it again after a change here. -->
+<path fill="#eb008b" d="M4 14.5Q9.2 13.015 4 9Q-1.2 13.015 4 14.5Z"/>
+<path fill="#eb008b" d="M4 17.5Q9.2 18.985 4 23Q-1.2 18.985 4 17.5Z"/>
+<path fill="#e714d9" d="M10 14.5Q15.2 11.8 10 4.5Q4.8 11.8 10 14.5Z"/>
+<path fill="#e714d9" d="M10 17.5Q15.2 20.2 10 27.5Q4.8 20.2 10 17.5Z"/>
+<path fill="#a12afa" d="M16 14.5Q21.2 10.855 16 1Q10.8 10.855 16 14.5Z"/>
+<path fill="#a12afa" d="M16 17.5Q21.2 21.145 16 31Q10.8 21.145 16 17.5Z"/>
+<path fill="#4386f7" d="M22 14.5Q27.2 11.935 22 5Q16.8 11.935 22 14.5Z"/>
+<path fill="#4386f7" d="M22 17.5Q27.2 20.065 22 27Q16.8 20.065 22 17.5Z"/>
+<path fill="#00c6e9" d="M28 14.5Q33.2 13.15 28 9.5Q22.8 13.15 28 14.5Z"/>
+<path fill="#00c6e9" d="M28 17.5Q33.2 18.85 28 22.5Q22.8 18.85 28 17.5Z"/>
+</svg>

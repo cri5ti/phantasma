@@ -13,7 +13,7 @@ import { pl } from './state';
 export type BoardDraft = { board: BoardItem[] };
 
 /** the card list of a board, for editing (the default board is created if the project has none yet) */
-function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
+export function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
   if (id === MAIN) { p.plan ??= { boards: [] }; return (p.plan.main ??= { board: [] }) as Draft<BoardDraft>; }
   if (id === TIMELINE) { p.plan ??= { boards: [] }; return (p.plan.timeline ??= { board: [] }) as Draft<BoardDraft>; }
   return p.plan?.boards.find((x) => x.id === id) as Draft<BoardDraft> | undefined;
@@ -77,9 +77,10 @@ export const boardName = (id: string) => boardsOf(store.state.project).find((b) 
 
 // ---- boards ---------------------------------------------------------------------------------------------------
 
-export function createBoard(name?: string, board: BoardItem[] = []): string {
+export function createBoard(name?: string, board: BoardItem[] = [], layout?: BoardLayout): string {
   const n = boardsOf(store.state.project).length;
   const b = newPlanBoard(name?.trim() || `Board ${n + 1}`, board);
+  if (layout && layout !== 'h') b.layout = layout; // (a row is the default)
   store.edit((p) => { (p.plan ??= { boards: [] }).boards.push(b); }, { scope: 'plan' });
   return b.id;
 }

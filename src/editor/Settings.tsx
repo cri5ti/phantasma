@@ -13,7 +13,7 @@ import { AiGenerationPage, AiKeysPage, AiModelsPage } from './settings/AiPages';
 import { McpPage } from './settings/McpPage';
 import { AudioPage, PreviewPage, RenderPage } from './settings/PlaybackPages';
 import { PerformancePage, PythonPage, ToolsPage } from './settings/MachinePages';
-import { AnalyzersPage, DawStagePage, EditStagePage, ServerPage, Stage3dPage, TrackingPage } from './settings/StagesPages';
+import { AnalyzersPage, DawStagePage, EditStagePage, PlanStagePage, ServerPage, Stage3dPage, TrackingPage } from './settings/StagesPages';
 
 /** `group`: listed under that heading; without one, a top-level page */
 interface Section { id: string; group?: string; label: string; icon: React.ReactNode; body: React.FC }
@@ -43,6 +43,7 @@ const SECTIONS: Section[] = [
   { id: 'machine-performance', group: 'Machine', label: 'Performance', icon: <L.Gauge />, body: PerformancePage },
 
   { id: 'stages-edit', group: 'Stages', label: 'Edit', icon: <L.Film />, body: EditStagePage },
+  { id: 'stages-plan', group: 'Stages', label: 'Plan', icon: <L.LayoutDashboard />, body: PlanStagePage },
   { id: 'stages-daw', group: 'Stages', label: 'Wave & DAW', icon: <L.AudioLines />, body: DawStagePage },
   { id: 'stages-3d', group: 'Stages', label: '3D', icon: <L.Box />, body: Stage3dPage },
   { id: 'stages-tracking', group: 'Stages', label: 'Tracking & flow', icon: <L.Crosshair />, body: TrackingPage },

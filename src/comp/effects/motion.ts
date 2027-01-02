@@ -167,7 +167,7 @@ export function mediaPlacement(layer: Layer, env: Env, now: CamState, moving: bo
     const ec = evalCtx(e, layer);
     const c = commonAt(e, layer, ec);
     const cam = affine3(cameraMatrix(camera(env, t, now, moving), c.depth, env.W, env.H));
-    const pin = screenPin(layer, ec, e);
+    const pin = screenPin(layer, ec, e, env.t);
     const home = layerHomography(c as LayerXform, env.W, env.H);
     return mul3(cam, mul3(pin ? mul3(pin, home) : home, mul3(F, rect)));
   };
@@ -184,7 +184,7 @@ export function genPlacement(layer: Layer, env: Env, now: CamState, moving: bool
     const c = evalParams(layer.params, COMMON_PARAMS, ec);
     const turn = mul3(layerHomography({ ...(c as LayerXform), scale: 1, rotation: 0 }, env.W, env.H), [1, 0, -c.x, 0, 1, -c.y, 0, 0, 1]);
     const cam = affine3(cameraMatrix(camera(env, t, now, moving), c.depth, env.W, env.H));
-    const pin = screenPin(layer, ec, e);
+    const pin = screenPin(layer, ec, e, env.t);
     return mul3(cam, mul3(pin ? mul3(pin, turn) : turn, mul3(affine3(clipPlacement(layer, c, ec, e)), full)));
   };
 }

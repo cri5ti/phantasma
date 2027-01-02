@@ -2,10 +2,11 @@
 // request ("spec") the editor builds, jobs, and the prompt expansion — `@card` (the selected cards), `@name` (cards
 // titled @name) and [[Title]] are replaced by the cards' words, and their pictures become the request's references.
 // Spec: design/generate.md
-import { maskCode } from './cardMarkdown';
+import { maskCode, PIC_LINK, picLinks } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
-import { boardCards, boardsOf, cardFiles, cardTags, commonFrame, handleOf, isAudioSrc, isBox, isVideoSrc, mentionSplit, promptText, refTarget, withMembers } from './plan';
+import { boardCards, boardsOf, cardFiles, cardTags, commonFrame, handleOf, isAudioSrc, isBox, isVideoSrc, mentionSplit, ownText, promptText, refTarget, withMembers } from './plan';
 import { namesOf, type Names, type Place } from './planNames';
+import { shotsOn } from './shots';
 import type { SkillSpec } from './skills';
 import type { BoardItem, Project, SkillQuestion } from './types';
 
@@ -578,6 +579,16 @@ export function assignRoles(refs: { src: string; from: string }[], slots: RefSlo
   });
 }
 
+/** what is wrong with the uses an agent asked for, by path: a path the request does not have (a picture's path changes when it is filed in
+ *  another folder), or a use the model has no place for. Undefined: nothing */
+export function badRoles(asked: (readonly [src: string, role: RefRole])[], refs: GenRef[], slots: RefSlot[], model: string): string | undefined {
+  const lost = asked.filter(([src]) => !refs.some((r) => r.src === src));
+  if (lost.length) return `roles: ${lost.map(([src, role]) => `"${src}" (${role})`).join(', ')} is not a picture or clip of this request, so it would not be used. The request has: ${refs.map((r) => `${r.src} (from ${r.from})`).join(', ') || 'no references'}. A path changes when the file is moved to another folder: use the ones listed here.`;
+  const odd = asked.filter(([src, role]) => refs.find((r) => r.src === src)!.role !== role);
+  if (!odd.length) return undefined;
+  return `roles: ${odd.map(([src, role]) => `${model} does not take ${src} as ${role} (for ${mediaOf(src)}s it takes: ${rolesFor(slots, mediaOf(src)).join(', ') || 'nothing'})`).join('; ')}`;
+}
+
 /** the roles whose files the prompt can point at by number (a frame is just “the first frame”) */
 const NUMBERED: RefRole[] = ['reference', 'video', 'audio'];
 /** the number each of those has among the files of its kind, in the order sent */
@@ -629,7 +640,7 @@ export function noteMarks(text: string, own: string[], missing = (name: string) 
  *  seen from `place`, and it is not one of the card's own `own` files by number. Code, pictures and [[links]] are left be. */
 export function unresolvedRefs(text: string, own: string[], names: Names, place: Place): { at: number; name: string; why: string }[] {
   if (!text.includes('@')) return [];
-  const masked = maskCode(text).replace(/!\[[^\]\n]*\]\([^)\s]+\)|\[\[[^\]\n]{1,80}\]\]/g, (m) => '\uE000'.repeat(m.length));
+  const masked = maskCode(text).replace(new RegExp(`${PIC_LINK}|\\[\\[[^\\]\\n]{1,80}\\]\\]`, 'g'), (m) => '\uE000'.repeat(m.length));
   const out: { at: number; name: string; why: string }[] = [];
   let at = 0;
   for (const p of mentionSplit(masked, names.visible(place))) {
@@ -724,7 +735,7 @@ export function focusCards(project: ExpandOpts['project'], boardId: string, sele
 
 /** the words of a card, as a model should get them */
 const wordsOf = (c: BoardItem) => {
-  const body = promptText(c.text).trim();
+  const body = promptText(ownText(c)).trim();
   const cam = c.camera?.trim().replace(/[.\s]+$/, '');
   if (!cam) return body;
   if (!body) return `Camera: ${cam}.`;
@@ -769,7 +780,7 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
 
   // images pasted into the prompt itself are references too
   const pasted: string[] = [];
-  const body = template.replace(/!\[[^\]\n]*\]\(([^)\s]+)\)/g, (_, src) => { pasted.push(src); return ''; });
+  const body = template.replace(picLinks(), (_, _alt, src) => { pasted.push(src); return ''; });
 
   // [[Title]] written in the prompt is the same as naming the card
   const hits: { board: string; card: BoardItem }[] = [];
@@ -845,6 +856,9 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
     const primary = files.find((src) => mediaOf(src) === tag[1].toLowerCase());
     return primary === undefined ? files : [primary];
   };
+
+  // footage that is no longer in the media: said, or the request would go without it unnoticed
+  for (const u of used) if (u.card.kind === 'media' && !cardFiles(u.card).length) nowhere(handleOf(u.card.title) ? `@${nameOf(u.card)}` : `[[${nameOf(u.card)}]]`, `“${u.label}”: its footage “${u.card.media}” is not in the media`);
 
   const refs: Expansion['refs'] = [];
   const sources = new Map<string, string>();
@@ -996,8 +1010,13 @@ export const isApproved = (b: Pick<BoardItem, 'verdict'>) => verdictOf(b) === 'a
 export type VerdictFilter = Verdict | 'open';
 /** undefined: no verdict, and not a generated card, which waits for one */
 export const verdictState = (b: BoardItem): VerdictFilter | undefined => verdictOf(b) ?? (generatedFiles(b).length ? 'open' : undefined);
-/** a card a verdict can go on: any but the ones still to become something (a request, a generation on its way) */
-export const canJudge = (b: BoardItem): boolean => !['frame', 'group', 'ref'].includes(b.kind) && !b.gen && !b.proposal;
+/** what a verdict can go on: any card, frame or group but the ones still to become something (a request, a generation on its way) */
+export const canJudge = (b: BoardItem): boolean => b.kind !== 'ref' && !b.gen && !b.proposal;
+/** what is inside the frames and groups of a board that were rejected as a whole */
+export const inRejected = (cards: BoardItem[]): Set<string> => {
+  const boxes = cards.filter((c) => isBox(c) && isRejected(c));
+  return new Set(boxes.flatMap((c) => withMembers(c.members ?? [], cards)));
+};
 
 /** a card the person rejected that a request uses */
 export interface RejectedRef { board: string; card: string; /** `@name`, or its label in quotes */ label: string; why: string; /** the files of it that are sent */ srcs: string[] }
@@ -1052,17 +1071,18 @@ export function madeFrom(spec: Pick<GenSpec, 'from'>): { board: string; cards: s
   return from?.cards?.length ? { board: from.board, cards: from.cards } : undefined;
 }
 
-/** the pictures / clips / recordings of a generated card: the ones that can be judged and added to the footage (none: not generated) */
+/** the pictures / clips / recordings of a generated card, or of one cut out of a generated picture: the ones that can be judged and added to the footage (none: not generated) */
 export const generatedFiles = (b: BoardItem): string[] =>
-  (b.source?.job && !b.gen ? cardFiles(b).filter((s) => !/^(https?:|data:|blob:)/.test(s)) : []);
+  ((b.source?.job || b.derived?.job) && !b.gen ? cardFiles(b).filter((s) => !/^(https?:|data:|blob:)/.test(s)) : []);
 
 /** the footage a card's file became, if it was added and that footage is still there */
 export const takeOf = (b: Pick<BoardItem, 'takes'>, src: string, media: { id: string }[]): string | undefined =>
   (Array.isArray(b.takes) ? b.takes.find((t) => t?.src === src && media.some((m) => m.id === t.media))?.media : undefined);
 
-/** a generated card nobody has judged yet: it has files, is neither approved nor rejected, and is not (all) footage yet */
+/** a generated card nobody has judged yet: it has files, is neither approved nor rejected, and is not (all) footage yet. A grid whose shots
+ *  were judged does not wait, nor does a card cut from a picture: that picture does */
 export const awaitsVerdict = (b: BoardItem, media: { id: string }[]): boolean =>
-  !verdictOf(b) && generatedFiles(b).some((src) => !takeOf(b, src, media));
+  !verdictOf(b) && !b.derived && !shotsOn(b).some((s) => s.verdict) && generatedFiles(b).some((src) => !takeOf(b, src, media));
 
 /** generated cards the person has not approved: what an agent must ask before it uses them as references */
 export const unapproved = (b: BoardItem): boolean => generatedFiles(b).length > 0 && !isApproved(b);

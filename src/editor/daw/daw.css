@@ -92,21 +92,13 @@ body.dw-dragging-v, body.dw-dragging-v * { cursor: ns-resize !important; user-se
 .dw-detect input { width: 56px; }
 
 /* effects */
-.dw-fx { display: flex; flex-direction: column; gap: 6px; }
-.dw-fxcard { border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); overflow: hidden; }
-.dw-fxcard.off { opacity: .6; }
-.dw-fxhead { display: flex; align-items: center; gap: 5px; padding: 4px 6px; cursor: pointer; background: #20232d; }
-.dw-fxname { font-weight: 600; }
-.dw-pow { width: 22px; height: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-dim); }
-.dw-pow.on { color: var(--mod); border-color: #2b6b52; }
+.dw-fx .mask { margin: 0 0 6px; }
+.dw-side h5.dw-fxtitle { display: flex; align-items: center; justify-content: space-between; }
 .dw-ib { width: 20px; height: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border-color: transparent; color: var(--fg-dim); }
 .dw-ib:hover:not(:disabled) { color: var(--fg); }
-.dw-chev { color: var(--fg-dim); }
-.dw-fxbody { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-.dw-addfx { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
 .dw-gr { width: 40px; height: 5px; background: #0b0c10; border-radius: 2px; overflow: hidden; display: inline-block; }
 .dw-gr span { display: block; height: 100%; width: 0; background: var(--key); margin-left: auto; }
-.dw-eq { display: flex; flex-direction: column; gap: 6px; }
+.dw-eq { display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; }
 .dw-eqgraph { width: 100%; height: 150px; position: relative; border-radius: 4px; overflow: hidden; }
 .dw-eqgraph canvas { position: absolute; left: 0; top: 0; cursor: pointer; }
 .dw-bands { display: flex; gap: 3px; }

@@ -11,6 +11,7 @@
 // a comp reacts to whatever part of the song it is placed over. Editing a comp on its own lines its 0 up with its
 // audition point (`auditionOf`).
 import { alignProject, during } from './frames';
+import { convertGrades } from './gradeConvert';
 import { isRemapped, remapSlowest, remapSpan, sourceTime } from './remap';
 import type { Comp, Layer, Lyrics, MediaItem, Project, Track } from './types';
 import { soundLen } from './wave';
@@ -29,7 +30,7 @@ export function containerOf<T extends Project>(p: T, id: string | null | undefin
   return p.comps?.find((c) => c.id === id) ?? p;
 }
 
-export const isMain = (c: Container): c is Project => 'fps' in c;
+export const isMain = (c: Container): c is Project => 'tempo' in c;
 
 /** audio clips (sound only, never drawn) and the tracks that hold them: the video code never sees them */
 export const isAudioClip = (l: Pick<Layer, 'kind'>) => l.kind === 'audio';
@@ -117,10 +118,11 @@ const normCache = new WeakMap<Project, Project>();
 export function normalizeProject(p: Project): Project {
   const hit = normCache.get(p);
   if (hit) return hit;
-  let out: Project = normalizeContainer(p);
-  if (p.comps?.length) {
-    const comps = p.comps.map((c) => normalizeContainer(c));
-    if (comps.some((c, i) => c !== p.comps![i])) out = { ...out, comps };
+  const q = convertGrades(p); // the colour effects of before
+  let out: Project = normalizeContainer(q);
+  if (q.comps?.length) {
+    const comps = q.comps.map((c) => normalizeContainer(c));
+    if (comps.some((c, i) => c !== q.comps![i])) out = { ...out, comps };
   }
   out = alignProject(out); // clips and keys on whole frames
   normCache.set(p, out);

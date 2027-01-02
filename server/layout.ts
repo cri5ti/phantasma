@@ -27,5 +27,7 @@ export const FLOW_DIR = `${DERIVED_DIR}/optical-flow`;
 export const MEDIA_FILE = 'media.json';
 /** inside the first media folder: a video's own sound as a WAV (made once per file version) */
 export const CLIP_AUDIO_SUBDIR = 'clips';
+/** inside the first media folder: sounds imported while no folder is open in the Media, and stem audios */
+export const AUDIO_SUBDIR = 'audio';
 /** inside the first media folder: baked DAW blocks and Wave edits */
 export const BAKED_AUDIO_SUBDIR = 'audio/baked';

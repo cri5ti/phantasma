@@ -1,5 +1,5 @@
 import * as L from 'lucide-react';
-import React from 'react';
+import React, { createContext, useContext } from 'react';
 import {
   baseAt, easeForKey, evalParam, insertKey, isAnimated, keyAt, paramLabel, removeKey, setKey, setMods, setValue, sortedKeys, type ParamDef,
 } from '../core/params';
@@ -7,7 +7,7 @@ import type { Easing, Modulation, ModSource, ParamValue, Prim } from '../core/ty
 import { store, useStore, useTempo, useTime } from './store';
 import { footageOpts, MediaPick } from './MediaPick';
 import { insp, useInsp } from './insp';
-import { keyBeside, neighbour, Prop, stepped, useShown } from './Props';
+import { keyBeside, neighbour, Prop, stepped, useLocked, useShown } from './Props';
 import { NumBox, NumControl, Slider } from './Slider';
 import { easeLabel, EasePicker, isEaseName } from './Easing';
 import { ParamGraphButton } from './Graph';
@@ -43,6 +43,11 @@ export function fmtNum(v: number, step = 0.01) {
   return v.toFixed(d);
 }
 
+/** the playhead the rows' keyframes are set and found at: the timeline's, unless a stage with a clock of its own says so */
+export interface KeyClock { useTime: () => number; seek: (t: number) => void; useAutoKey: () => boolean }
+export const TIMELINE_CLOCK: KeyClock = { useTime, seek: (t) => store.seek(t), useAutoKey: () => useStore((s) => s.autoKey) };
+export const KeyClockCtx = createContext<KeyClock>(TIMELINE_CLOCK);
+
 interface Props {
   /** the row's id in the panel (insp.ts): "p.<key>", "m<n>.<key>" … */
   id: string;
@@ -61,8 +66,9 @@ export const ParamField: React.FC<Props> = (p) => {
 };
 
 const ParamRow: React.FC<Props> = ({ id, def, raw, onChange, mergeKey, layerStart, layerEnd }) => {
-  const t = useTime();
-  const autoKey = useStore((s) => s.autoKey);
+  const clock = useContext(KeyClockCtx);
+  const t = clock.useTime();
+  const autoKey = clock.useAutoKey();
   const audio = useStore((s) => s.audio);
   const media = useStore((s) => s.media);
   const tempo = useTempo();
@@ -73,6 +79,7 @@ const ParamRow: React.FC<Props> = ({ id, def, raw, onChange, mergeKey, layerStar
   const base = baseAt(raw, t, def.default);
   const live = mods.length ? evalParam(raw, def, { t, audio, tempo, layerStart, layerEnd }) : null;
   const label = paramLabel(def);
+  const locked = useLocked(id);
 
   const set = (v: Prim, final = false) => onChange(setValue(raw, t, v, autoKey && !def.static, easeForKey(def, raw, t)), final ? undefined : mergeKey);
 
@@ -84,9 +91,10 @@ const ParamRow: React.FC<Props> = ({ id, def, raw, onChange, mergeKey, layerStar
       const step = def.step ?? 0.01;
       const box = { value: v, text: fmtNum(v, step), step, onChange: (x: number) => set(x) };
       control = def.min !== undefined && def.max !== undefined
-        ? <NumControl {...box} min={def.min} max={def.max} />
+        ? <NumControl {...box} min={def.min} max={def.max} log={def.log} />
         : <div className="ip-numctl bare"><NumBox {...box} /></div>;
-      nudge = (dir, mult) => set(stepped(v, dir * step * mult, def.min, def.max));
+      // (on a slider of ratios a step is about 1 %)
+      nudge = (dir, mult) => set(stepped(v, dir * mult * (def.log ? Math.max(step, +(v * 0.01).toPrecision(1)) : step), def.min, def.max));
       break;
     }
     case 'color': {
@@ -148,19 +156,20 @@ const ParamRow: React.FC<Props> = ({ id, def, raw, onChange, mergeKey, layerStar
       wide={def.static && def.type !== 'number'}
       side={def.static ? null : (
         <>
-          <button className="nav" disabled={prevKey === undefined} onClick={() => prevKey !== undefined && store.seek(prevKey)} title="previous key (⌘ ←)"><L.ChevronLeft /></button>
+          <button className="nav" disabled={prevKey === undefined} onClick={() => prevKey !== undefined && clock.seek(prevKey)} title="previous key (⌘ ←)"><L.ChevronLeft /></button>
           <button
             className={`diamond ${k ? 'on' : animated ? 'anim' : ''}`}
+            disabled={locked}
             title={k ? 'remove keyframe' : 'add keyframe at playhead'}
             onClick={() => onChange(k ? removeKey(raw, t) : addKey())}
           >
             <L.Diamond />
           </button>
-          <button className="nav" disabled={nextKey === undefined} onClick={() => nextKey !== undefined && store.seek(nextKey)} title="next key (⌘ →)"><L.ChevronRight /></button>
+          <button className="nav" disabled={nextKey === undefined} onClick={() => nextKey !== undefined && clock.seek(nextKey)} title="next key (⌘ →)"><L.ChevronRight /></button>
           {def.type === 'number' && !def.noMod ? (
-            <button className={`mod ${mods.length ? 'on' : ''}`} title="audio / beat modulation" onClick={() => insp.set({ mods: { ...insp.state.mods, [id]: !modOpen } })}><L.AudioWaveform /></button>
+            <button className={`mod ${mods.length ? 'on' : ''}`} title="audio / beat modulation" disabled={locked} onClick={() => insp.set({ mods: { ...insp.state.mods, [id]: !modOpen } })}><L.AudioWaveform /></button>
           ) : <span className="mod-spacer" />}
-          {k ? (
+          {k && !locked ? (
             <EasePicker iconOnly className="ease-btn" value={k.e ?? 'easeInOut'} title={`Ease to next key: ${easeLabel(k.e ?? 'easeInOut')}`}
               onChange={(v) => onChange(setKey(raw, t, k.v, v as Easing))} />
           ) : <span className="ease-spacer" />}

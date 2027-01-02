@@ -104,6 +104,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export async function waitForOutcome(ids: string[], waitSecs: number, ctx?: ToolCtx, request: string[] = []): Promise<AgentResult> {
   const targets = ids.map(targetOf);
   if (!targets.length) throw new Error('nothing to wait for: no request is open (ids are the request ids of a prepare answer, or generation ids)');
+  ctx?.idle?.();
   const end = Date.now() + waitSecs * 1000;
   let said = '';
   let saidAt = 0;

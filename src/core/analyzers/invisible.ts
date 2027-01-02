@@ -11,6 +11,7 @@ import { alphaAt } from './alpha';
 import { runsOutAt } from './blank';
 import { profile, TOL, judged, type Profile } from './coverage';
 import { num, places, showing, type Analyzer, type Issue } from './types';
+import { outputOf } from '../output';
 
 const SEEN = 0.002;
 const SCALE = COMMON_PARAMS.find((d) => d.key === 'scale')!;
@@ -23,7 +24,6 @@ export const invisible: Analyzer = {
     const { project: p, media, audio, tempo } = ctx;
     const byId = new Map(media.map((m) => [m.id, m]));
     const out: Issue[] = [];
-    const fps = p.fps;
     const push = (comp: string | null, l: Layer, title: string, detail: string) =>
       out.push({ analyzer: 'invisible', severity: 'warn', comp, layer: l.id, name: l.name, title, detail, t0: l.start, t1: l.end, key: `invisible|${comp ?? ''}|${l.id}` });
 
@@ -37,6 +37,7 @@ export const invisible: Analyzer = {
     const wins = transWindows(p.layers);
 
     for (const { id, c } of places(p)) {
+      const fps = outputOf(p, id).fps;
       const n = frameCount(c.duration, fps);
       for (const l of showing(c)) {
         if (!(l.end > l.start)) continue;

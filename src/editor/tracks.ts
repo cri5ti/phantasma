@@ -11,8 +11,9 @@ import {
 } from '../core/timeline';
 import type { Comp, Layer, MediaItem, ParamMap, Project, Track } from '../core/types';
 import { addAudioClips } from './clipSoundActions';
-import { store } from './store';
+import { store, outNow } from './store';
 import { getSetting } from './settingsStore';
+import { compOutput, outputOf } from '../core/output';
 
 // ---- the open composition ------------------------------------------------------------------------------------
 
@@ -183,7 +184,7 @@ export const srcKey = (s: Src) => (s.kind === 'comp' ? `comp:${s.id}` : s.id);
 /** natural length of a source when dropped at t: a video / comp at its own length, an image to the section end (or a set length) */
 export function srcSpan(src: Src, t: number, comp: string | null = store.state.comp): [number, number] {
   const s = store.state, p = s.project;
-  const dur = containerOf(p, comp).duration;
+  const dur = containerOf(p, comp).duration, { fps } = outputOf(p, comp);
   if (src.kind === 'comp') {
     const c = p.comps?.find((x) => x.id === src.id);
     return [t, t + Math.max(0.1, c?.duration ?? 4)];
@@ -191,10 +192,10 @@ export function srcSpan(src: Src, t: number, comp: string | null = store.state.c
   const m = s.media.find((x) => x.id === src.id);
   if (m?.kind === 'audio' && m.duration > 0) return [t, t + m.duration]; // a sound: all of it
   // footage: the whole frames it has
-  if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * p.fps + 0.01)) / p.fps];
+  if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * fps + 0.01)) / fps];
   // images: to the end of the song section under t (main timeline), else a fixed length (Settings → Stages → Edit)
   const sec = !comp && getSetting('edit.stillToSection') ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
-  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + getSetting('edit.stillSecs')), p.fps)];
+  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + getSetting('edit.stillSecs')), fps)];
 }
 
 export function srcName(src: Src): string {
@@ -264,7 +265,7 @@ export function isolateClip(id: string, at?: number) {
   const l = findClip(id);
   if (!l) return;
   store.set({ isolate: id, sel: { layerId: id }, keySel: [] });
-  if (!during(store.time, l.start, l.end)) store.seek(Math.max(l.start, Math.min(l.end - 1 / store.state.project.fps, at ?? l.start)));
+  if (!during(store.time, l.start, l.end)) store.seek(Math.max(l.start, Math.min(l.end - 1 / outNow().fps, at ?? l.start)));
 }
 
 export const exitIsolation = () => store.set({ isolate: null });
@@ -310,7 +311,11 @@ export function duplicateComp(id: string | null): string | null {
     name: '',
     duration: id ? (from as Comp).duration : p.duration,
   };
-  if (id) copy.color = (from as Comp).color;
+  if (id) {
+    const f = from as Comp;
+    copy.color = f.color;
+    for (const k of ['width', 'height', 'fps'] as const) if (f[k]) copy[k] = f[k];
+  }
   // a storyboard follows its script: its copy is an ordinary timeline (kind and links to the script dropped)
   const names = new Set(p.comps?.map((x) => x.name));
   const base = id ? (from as Comp).name : 'Main';
@@ -438,6 +443,9 @@ export function nestSelection(ids: string[], name?: string): string | null {
   const a = Math.min(...clips.map((l) => l.start));
   const b = Math.max(...clips.map((l) => l.end));
   const comp = newComp(p, name, +(b - a).toFixed(4));
+  // a part of a composition with a size or rate of its own has the same
+  const open = store.state.comp ? p.comps?.find((x) => x.id === store.state.comp) : undefined;
+  for (const k of ['width', 'height', 'fps'] as const) if (open?.[k]) comp[k] = open[k];
   const used = c.tracks.filter((t) => clips.some((l) => l.track === t.id));
   const tmap = new Map(used.map((t) => [t.id, { ...t, id: uid('t') }]));
   comp.tracks = used.map((t) => tmap.get(t.id)!);
@@ -471,6 +479,9 @@ export function unnest(layerId: string) {
   const l = findClip(layerId);
   const c = l?.kind === 'comp' ? p.comps?.find((x) => x.id === l.comp) : undefined;
   if (!l || !c || isRemapped(l)) return; // a remapped comp's timing can't be written into its clips
+  // (positions are in the frame's own pixels)
+  const size = compOutput(p, c), here = outNow();
+  if (size.width !== here.width || size.height !== here.height) { store.set({ busy: `${c.name} has another size than this timeline: its clips can't be put into it` }); return; }
   const off = compOffset(l);
   const dt = l.start - off;
   // only what shows inside the clip's window comes out (trimmed to it)

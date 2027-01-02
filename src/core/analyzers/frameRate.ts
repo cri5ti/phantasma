@@ -6,6 +6,7 @@ import { flowCovers } from '../timeline';
 import { isRemapped } from '../remap';
 import type { Layer, MediaItem } from '../types';
 import { num, places, showing, type Analyzer, type Issue } from './types';
+import { outputOf } from '../output';
 
 /** is x within 1.5% of a whole number (≥ 1)? */
 const whole = (x: number) => Math.round(x) >= 1 && Math.abs(x - Math.round(x)) <= 0.015 * x;
@@ -19,6 +20,7 @@ export const frameRate: Analyzer = {
     const byId = new Map(media.map((m) => [m.id, m]));
     const groups = new Map<string, { id: string | null; item: MediaItem; speed: number; rate: number; flow: boolean; clips: Layer[] }>();
     for (const { id, c } of places(p)) {
+      const { fps } = outputOf(p, id);
       for (const l of showing(c)) {
         if (l.kind !== 'video' || !l.media || isRemapped(l) || !(l.end > l.start)) continue;
         const item = byId.get(l.media);
@@ -27,7 +29,7 @@ export const frameRate: Analyzer = {
         const flow = l.params.flow === true && !!item.flow && flowCovers(item.flow, l, item);
         // source frames available per timeline second
         const rate = item.fps * (flow ? item.flow!.factor : 1) * speed;
-        const r = p.fps / rate;
+        const r = fps / rate;
         if (whole(r) || whole(1 / r)) continue;
         const key = `${id}|${item.id}|${speed}|${flow}`;
         const g = groups.get(key) ?? { id, item, speed, rate, flow, clips: [] };
@@ -37,14 +39,15 @@ export const frameRate: Analyzer = {
     }
     const out: Issue[] = [];
     for (const [key, g] of groups) {
+      const { fps } = outputOf(p, g.id);
       const first = g.clips.slice().sort((a, b) => a.start - b.start)[0];
-      const off = Math.abs(p.fps - g.rate);
+      const off = Math.abs(fps - g.rate);
       const n = g.clips.length;
       out.push({
         analyzer: 'frame-rate', severity: 'warn', comp: g.id, layer: first.id, name: n === 1 ? first.name : g.item.id, key: `frame-rate|${key}`,
         t0: first.start, t1: first.end,
-        title: `${fmt(g.rate)} fps${g.flow ? ' (with optical flow)' : ''} footage on a ${fmt(p.fps)} fps timeline${n > 1 ? ` · ${n} clips` : ''}`,
-        detail: `about ${+off.toFixed(1)} frame${off === 1 ? '' : 's'} a second ${g.rate < p.fps ? 'show twice' : 'are skipped'}, unevenly: pans and walks stutter`
+        title: `${fmt(g.rate)} fps${g.flow ? ' (with optical flow)' : ''} footage on a ${fmt(fps)} fps timeline${n > 1 ? ` · ${n} clips` : ''}`,
+        detail: `about ${+off.toFixed(1)} frame${off === 1 ? '' : 's'} a second ${g.rate < fps ? 'show twice' : 'are skipped'}, unevenly: pans and walks stutter`
           + (g.speed !== 1 ? ` (footage ${fmt(g.item.fps)} fps at speed ${fmt(g.speed)})` : '')
           + (g.flow ? '' : '. Turn on Optical flow, or convert the footage to the project frame rate'),
       });

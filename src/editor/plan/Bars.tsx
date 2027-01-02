@@ -63,8 +63,10 @@ export const CleanupMenu: React.FC<{
   filtering: boolean;
   close: () => void;
   arrange: (groups: BoardItem[][], label: string, inPlace: boolean) => void;
+  /** frames with a width of their own, and the edit that takes it away */
+  widths: { n: number; clear: () => void };
   remove: (ids: Set<string>, label: string) => void;
-}> = ({ board, scoped, matches, filtering, close, arrange, remove }) => {
+}> = ({ board, scoped, matches, filtering, close, arrange, widths, remove }) => {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const h = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close();
@@ -102,6 +104,7 @@ export const CleanupMenu: React.FC<{
       {item('Group by first tag', board.length, () => arrange(tagGroups(), 'Grouped by tag', scoped), 'one column group per first tag (#tags in the text count)')}
       {item('In timeline order', startOf.size, () => arrange(timeGroups(), 'Arranged in timeline order', scoped), 'the timeline\'s sections first, in song order; the rest after')}
       {item('Tidy in place (grid)', board.length, () => arrange([[...board].sort(reading)], 'Tidied', scoped), 'keeps reading order, removes overlaps')}
+      {item('Frames as wide as what they hold', widths.n, widths.clear, 'frames that were given a width lose it: rows of shots get the room they need')}
       <div className="cat">Remove from {scoped ? 'selection' : 'board'}</div>
       {item('Duplicates', dups.size, () => remove(dups, 'duplicate(s)'), 'same text, image or footage - keeps the first')}
       {item('Empty notes', empty.size, () => remove(empty, 'empty card(s)'))}

@@ -4,10 +4,10 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { cardLabel, outgoing } from '../../core/lyricBoard';
-import { BOARD_LAYOUTS, cardImages, isVideoSrc, picAlts, withAlt, MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, fmt, imageUrl, inlineTags, sectionOfRef, TIMELINE, isBlock, blockName } from '../../core/plan';
+import { BOARD_LAYOUTS, cardImages, isVideoSrc, picAlts, withAlt, withFootage, MAIN, refTarget, boardCards, boardExists, frameMap, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, isBox, pictureOnly, GROUP_LAYOUTS, GROUP_W, cardTags, composePrompt, fmt, imageUrl, inlineTags, sectionOfRef, TIMELINE, isBlock, blockName } from '../../core/plan';
 import type { BoardItem } from '../../core/types';
 import { setSetting, useSetting } from '../settingsStore';
-import { useStore } from '../store';
+import { store, useStore } from '../store';
 import { Img, NameScope, TextEditor } from './Card';
 import { editBoard, generateImage, genInfo, GLOBAL_HINT, LOCAL_HINT, makePages, setReach, unmakePage, type GenInfo } from './actions';
 import { pl, usePlan } from './state';
@@ -50,7 +50,7 @@ const Overview: React.FC<{ cards: BoardItem[]; picked: BoardItem[]; boardId: str
           <p><b>Plan along the song:</b> block the song out into sections on the timeline below (double-click splits, drag a boundary to move it, Enter names a section), then drag sections onto a board: each comes as a reference showing its time in, out and length.</p>
           <p><b>Copy / paste:</b> pasting cards asks: a copy, a reference (a numbered dot; right-click → show as card to edit the original from there) or a link (to the selected cards).</p>
           <p><b>Tidy up:</b> right-click cards to group, combine, link, tag or send them to another board.</p>
-          <p><b>Frames:</b> draw one with the frame button above the canvas, or press Ctrl/⌘+F (also in the right-click menu: Frame selection). Click its edge to select it, then drag it to move it with what is in it. Enter labels it. <code>@name</code> looks in the card's own frame first, then outwards, then up the pages, then on boards with global references.</p>
+          <p><b>Frames:</b> draw one with the frame button above the canvas, or press Ctrl/⌘+F (also in the right-click menu: Frame selection). Click it to select it; drag its label to move it with what is in it (a drag inside it selects cards). Enter labels it. <code>@name</code> looks in the card's own frame first, then outwards, then up the pages, then on boards with global references.</p>
           <p><b>Pages:</b> right-click a card → Make it a page. Its cards then live on that page (the counter on the card opens it); pages are listed under their board on the left.</p>
         </div>
       </div>
@@ -106,15 +106,15 @@ const FramePanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }
       <div className="pi-body" key={b.id}>
         <input className="pi-title" placeholder="label (optional)" key={b.title ?? ''} defaultValue={b.title ?? ''} onBlur={(e) => { const v = e.target.value.trim(); if (v !== (b.title ?? '')) edit((x) => { x.title = v || undefined; }); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
         <div className="pi-row"><label>layout</label>
-          <select value={b.layout ?? ''} onChange={(e) => edit((x) => { const v = e.target.value as BoardItem['layout'] | ''; if (v) x.layout = v; else delete x.layout; if (v === 'wrap' && !x.w) x.w = FRAME_W; })} onKeyDown={(e) => e.stopPropagation()}>
+          <select value={b.layout ?? ''} onChange={(e) => edit((x) => { const v = e.target.value as BoardItem['layout'] | ''; if (v) x.layout = v; else delete x.layout; })} onKeyDown={(e) => e.stopPropagation()}>
             <option value="">auto (across what it is in)</option>
             {BOARD_LAYOUTS.map((l) => <option key={l.id} value={l.id}>{l.label.toLowerCase()} — {l.hint}</option>)}
           </select>
         </div>
         {b.layout === 'free'
           ? <div className="pi-row"><label>size</label>{size('w', FRAME_W, FRAME_MIN_W)}<span className="dim">×</span>{size('h', FRAME_H, FRAME_MIN_H)}</div>
-          : <div className="pi-row"><label>width</label>{b.w === undefined && b.layout !== 'wrap' ? <button onClick={() => edit((x) => { x.w = FRAME_W; })} title="a fixed width: a column's cards get as wide as it is">as wide as what it holds</button> : <>{size('w', FRAME_W, FRAME_MIN_W)}{b.layout !== 'wrap' ? <button onClick={() => edit((x) => { delete x.w; })} title="as wide as what it holds">auto</button> : null}</>}</div>}
-        <div className="dim">{n} thing{n === 1 ? '' : 's'} directly in it. {b.layout === 'free' ? 'Drag cards in or out; they stay where they are put. While it is selected, drag it (its label or the empty space inside) to move it with its contents, or an edge to resize its bounds.' : 'It lays them out itself, in order: drag a card to where it should go (the line shows where), Ctrl/⌘ while letting go places it absolutely. It is as tall as what it holds.'} Not selected, a drag inside it box-selects.</div>
+          : <div className="pi-row"><label>width</label>{b.w === undefined ? <button onClick={() => edit((x) => { x.w = FRAME_W; })} title="a fixed width: a column's cards get as wide as it is, rows wrap in it">as wide as what it holds</button> : <>{size('w', FRAME_W, FRAME_MIN_W)}<button onClick={() => edit((x) => { delete x.w; })} title="as wide as what it holds">auto</button></>}</div>}
+        <div className="dim">{n} thing{n === 1 ? '' : 's'} directly in it. {b.layout === 'free' ? 'Drag cards in or out; they stay where they are put. While it is selected, drag its label (or the grip above it) to move it with its contents, or an edge to resize its bounds.' : 'It lays them out itself, in order: drag a card to where it should go (the line shows where), Ctrl/⌘ while letting go places it absolutely. It is as tall as what it holds.'} A drag inside it box-selects.</div>
       </div>
     </div>
   );
@@ -242,7 +242,8 @@ const CardPanel: React.FC<{ b: BoardItem; cards: BoardItem[]; boardId: string }>
   const hasPage = pageSize >= 0;
   const links = outgoing(b, cards).map((id) => cards.find((c) => c.id === id)!).filter(Boolean);
   const usedBy = cards.filter((c) => c.id !== b.id && outgoing(c, cards).includes(b.id));
-  const comp = useMemo(() => composePrompt(b, cards), [b, cards]);
+  const media = useStore((s) => s.media);
+  const comp = useMemo(() => { const all = boardCards(withFootage(store.state.project, media), boardId); return composePrompt(all.find((c) => c.id === b.id) ?? b, all); }, [b, cards, media]);
   const allTags = useMemo(() => [...new Set(cards.flatMap(cardTags))], [cards]);
   const explicit = b.links ?? [];
   const prompt = b.prompt ?? comp.prompt;

@@ -20,7 +20,7 @@ are in [design/](../design/).
 
 ## Stages
 
-- [Plan](plan.md): boards of cards, frames, pages, a timeline of sections, an AI that can act on the plan
+- [Plan](plan.md): boards of cards, frames, pages, folding, what is new, an outline, a timeline of sections, an AI that can act on the plan
   - [Generation](generate.md): text, picture and video generation from cards
   - [Skills](skills.md): reusable prompt-writing instructions
 - [Lyrics](lyrics.md): sheet, bar timeline, analysis, word timing, AI chat, export
@@ -30,16 +30,17 @@ are in [design/](../design/).
 - [3D](3d.md): a Blender scene seen through its cameras, with a timeline to scrub through it
 - [POC](poc.md): a 3D scene worked out from reference pictures, blocked with shapes and seen from new cameras (experimental)
 - [Media](media.md): library, tile splitting
-- [Edit](edit.md): player, timeline, tracks, clips, inspector, tempo map, masks, analyzers
+- [Edit](edit.md): player, comparing and matching shots, scopes, timeline, tracks, clips, inspector, clip templates, tempo map, masks, analyzers
   - [Animation](animation.md): keyframes, dopesheet, graph, easings, audio modulation
   - [Transitions](transitions.md): cross fades, smooth cut, shader transitions, timing
-  - [Effects](effects.md): colour, match shot, edge blur, sharpen, motion blur, handheld camera, motion track, shader effects
+  - [Effects](effects.md): colour correction, match shot, replace colour, edge blur, sharpen, motion blur, handheld camera, motion track,
+    screen pin, shader effects
   - [Green screen](green-screen.md)
   - [Generators](generators.md): visualizers, particles, text, lyrics, trails, fills
   - [HTML animations](html.md): web pages as clips, with a player, exact framing and pixel density
   - [Morphing](morphing.md): point meshes, layers, mattes, flow
   - [Time remapping](time-remap.md): speed, holds, reverse, optical flow
-  - [Compositions](compositions.md): nesting, FCPXML import / export
+  - [Compositions](compositions.md): nesting, a size and frame rate of their own (shorts), FCPXML import / export
   - [Camera, 3D and character layers](camera-and-3d.md): camera, transform handles, 3D cards, rigs, mesh deform
 - [Render](render.md): quality presets, ranges, output, export to DaVinci Resolve
 - [History](history.md): actions and snapshots
@@ -53,7 +54,9 @@ are in [design/](../design/).
 
 ## Screenshots
 
-Most screenshots show *Terrible Liar*, the project behind [the music video of the same name](https://www.youtube.com/watch?v=cJEneNS0T2Y):
+The screenshots of the editor, the Plan boards, Media, colour and compositions show *I Missed My Train on Purpose*, a music video in
+five cities made with phantasma: a 3:32 song, a plan board for each city, a cut of about a hundred generated clips and five vertical shorts. The
+people in it are generated. The Lyrics, DAW and Render screenshots, and some of the others, show *Terrible Liar*, the project behind [the music video of the same name](https://www.youtube.com/watch?v=cJEneNS0T2Y):
 a 3:52 song with twelve audio tracks, a lyric sheet, plan boards and a composition of 23 generated clips. The pictures and clips
 were generated for that video. The older Edit, Effects, Morph and Generation screenshots show a demo project, Paper Lanterns, a
-2:20 song with synthesised audio and pictures generated locally for these pages. Neither project is part of the repository.
+2:20 song with synthesised audio and pictures generated locally for these pages. None of these projects is part of the repository.
