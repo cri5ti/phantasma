@@ -10,7 +10,10 @@ import {
   canNest, compactTracks, compOffset, compPath, compTree, compUses, containerOf, insertIndex, isAudioClip, isAudioTrack, newComp, newTrack, rippleDeleteShift, rippleSet, trackFree, type Container,
 } from '../core/timeline';
 import type { Comp, Layer, MediaItem, ParamMap, Project, Track } from '../core/types';
-import { store } from './store';
+import { addAudioClips } from './clipSoundActions';
+import { store, outNow } from './store';
+import { getSetting } from './settingsStore';
+import { compOutput, outputOf } from '../core/output';
 
 // ---- the open composition ------------------------------------------------------------------------------------
 
@@ -178,20 +181,21 @@ export const setDragSrc = (s: Src | null) => { dragSrc = s; };
 
 export const srcKey = (s: Src) => (s.kind === 'comp' ? `comp:${s.id}` : s.id);
 
-/** natural length of a source when dropped at t: a video / comp at its own length, an image to the section end (else 8 s) */
+/** natural length of a source when dropped at t: a video / comp at its own length, an image to the section end (or a set length) */
 export function srcSpan(src: Src, t: number, comp: string | null = store.state.comp): [number, number] {
   const s = store.state, p = s.project;
-  const dur = containerOf(p, comp).duration;
+  const dur = containerOf(p, comp).duration, { fps } = outputOf(p, comp);
   if (src.kind === 'comp') {
     const c = p.comps?.find((x) => x.id === src.id);
     return [t, t + Math.max(0.1, c?.duration ?? 4)];
   }
   const m = s.media.find((x) => x.id === src.id);
+  if (m?.kind === 'audio' && m.duration > 0) return [t, t + m.duration]; // a sound: all of it
   // footage: the whole frames it has
-  if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * p.fps + 0.01)) / p.fps];
-  // images: to the end of the song section under t (main timeline), else 8 s
-  const sec = !comp ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
-  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + 8), p.fps)];
+  if (m?.kind === 'video' && m.duration > 0) return [t, t + Math.max(1, Math.floor(m.duration * fps + 0.01)) / fps];
+  // images: to the end of the song section under t (main timeline), else a fixed length (Settings → Stages → Edit)
+  const sec = !comp && getSetting('edit.stillToSection') ? p.tempo.find((x) => t >= x.start && t < x.end) : undefined;
+  return [t, onFrame(Math.min(Math.max(dur, t + 0.5), sec && sec.end - t >= 0.5 ? sec.end : t + getSetting('edit.stillSecs')), fps)];
 }
 
 export function srcName(src: Src): string {
@@ -202,6 +206,17 @@ export function srcName(src: Src): string {
 /** can this source go into the open composition? (a comp can't contain itself) */
 export const canPlace = (src: Src) => src.kind !== 'comp' || canNest(store.state.project, store.state.comp, src.id);
 
+/** a sound file of the media folders: it becomes an audio clip on an audio track, not a picture clip */
+export const isSound = (src: Src) => src.kind === 'media' && store.state.media.find((x) => x.id === src.id)?.kind === 'audio';
+
+/** put a sound file of the media list on the open timeline as an audio clip at `at` (on `track` when it is an audio track with room) */
+export function placeSound(src: Src, at: number, track?: string) {
+  const m = src.kind === 'media' ? store.state.media.find((x) => x.id === src.id) : undefined;
+  if (m?.kind !== 'audio') return;
+  const c = containerOf(store.state.project, store.state.comp);
+  void addAudioClips([m.src], { at, track: c.tracks.find((x) => x.id === track && x.kind === 'audio') ? track : undefined });
+}
+
 export function clipFromSrc(src: Src, start: number, end?: number): Layer | null {
   const p = store.state.project;
   if (src.kind === 'comp') {
@@ -210,12 +225,13 @@ export function clipFromSrc(src: Src, start: number, end?: number): Layer | null
     return newCompLayer(c, start, end ?? start + c.duration);
   }
   const m = store.state.media.find((x) => x.id === src.id);
-  if (!m) return null;
+  if (!m || m.kind === 'audio') return null;
   return newMediaLayer(m, start, end ?? srcSpan(src, start)[1]);
 }
 
 /** media panel click / Enter: at the playhead, on the selected clip's track when free */
 export function insertSrc(src: Src) {
+  if (isSound(src)) { placeSound(src, store.time, findClip(store.state.sel.layerId)?.track); return; }
   const [a, b] = srcSpan(src, store.time);
   const l = clipFromSrc(src, a, b);
   if (l) placeClip(l);
@@ -226,7 +242,7 @@ export function replaceSource(layerId: string, src: Src) {
   const l = findClip(layerId);
   if (!l || l.kind === 'gen' || !canPlace(src)) return false;
   const m = src.kind === 'media' ? store.state.media.find((x) => x.id === src.id) : undefined;
-  if (src.kind === 'media' && !m) return false;
+  if (src.kind === 'media' && (!m || m.kind === 'audio')) return false;
   editCur((c) => {
     const x = c.layers.find((y) => y.id === layerId);
     if (!x) return;
@@ -249,17 +265,17 @@ export function isolateClip(id: string, at?: number) {
   const l = findClip(id);
   if (!l) return;
   store.set({ isolate: id, sel: { layerId: id }, keySel: [] });
-  if (!during(store.time, l.start, l.end)) store.seek(Math.max(l.start, Math.min(l.end - 1 / store.state.project.fps, at ?? l.start)));
+  if (!during(store.time, l.start, l.end)) store.seek(Math.max(l.start, Math.min(l.end - 1 / outNow().fps, at ?? l.start)));
 }
 
 export const exitIsolation = () => store.set({ isolate: null });
 
 // ---- compositions -----------------------------------------------------------------------------------------------
 
-/** a new empty composition (length: the A/B range, else 8 s); returns its id */
+/** a new empty composition (length: the A/B range, else Settings → Stages → Edit); returns its id */
 export function createComp(name?: string, duration?: number): string {
   const s = store.state;
-  const d = duration ?? (s.inPoint !== null && s.outPoint !== null && s.outPoint > s.inPoint ? s.outPoint - s.inPoint : 8);
+  const d = duration ?? (s.inPoint !== null && s.outPoint !== null && s.outPoint > s.inPoint ? s.outPoint - s.inPoint : getSetting('edit.compSecs'));
   const c = newComp(s.project, name, +d.toFixed(3));
   store.edit((p) => { (p.comps ??= []).push(c as Draft<Comp>); });
   store.set({ mediaSel: `comp:${c.id}` });
@@ -295,7 +311,11 @@ export function duplicateComp(id: string | null): string | null {
     name: '',
     duration: id ? (from as Comp).duration : p.duration,
   };
-  if (id) copy.color = (from as Comp).color;
+  if (id) {
+    const f = from as Comp;
+    copy.color = f.color;
+    for (const k of ['width', 'height', 'fps'] as const) if (f[k]) copy[k] = f[k];
+  }
   // a storyboard follows its script: its copy is an ordinary timeline (kind and links to the script dropped)
   const names = new Set(p.comps?.map((x) => x.name));
   const base = id ? (from as Comp).name : 'Main';
@@ -354,7 +374,7 @@ export function openComp(id: string, from?: Layer) {
   if (!c || s.comp === id) return;
   const local = !from ? 0 : isRemapped(from) ? sourceTime(from, store.time, c.duration) : Math.max(0, Math.min(c.duration, store.time - from.start + compOffset(from)));
   const trail = [...s.compTrail, { comp: s.comp, t: store.time, zoom: s.zoom, scroll: s.scroll }];
-  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, mediaSel: `comp:${id}` });
+  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], viewGraph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, mediaSel: `comp:${id}` });
   store.setTime(local);
   // the player picks up the new length on its next render
   setTimeout(() => store.seek(local), 0);
@@ -367,7 +387,7 @@ export function exitComp(i = store.state.compTrail.length - 1) {
   // a timeline of its own has no way back: "to the start" then means the main timeline
   if (!back) { if (i === 0 && s.comp) showComp(null); return; }
   compNav.restoring = true;
-  store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
+  store.set({ comp: back.comp, compTrail: s.compTrail.slice(0, i), sel: {}, keySel: [], dope: [], graph: [], viewGraph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, zoom: back.zoom, scroll: back.scroll });
   store.setTime(back.t);
   setTimeout(() => store.seek(back.t), 0);
 }
@@ -390,7 +410,7 @@ export function showComp(id: string | null) {
   if (here) { openComp(id!, here); return; }
   const path = compPath(compTree(p), id) ?? [id];
   const trail = path.slice(0, -1).map((c) => s.compTrail.find((x) => x.comp === c) ?? (c === s.comp ? { comp: c, t: store.time, zoom: s.zoom, scroll: s.scroll } : { comp: c, t: 0, zoom: s.zoom, scroll: 0 }));
-  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, isolate: null, ...(id ? { mediaSel: `comp:${id}` } : {}) });
+  store.set({ comp: id, compTrail: trail, sel: {}, keySel: [], dope: [], graph: [], viewGraph: [], focusGroup: null, inPoint: null, outPoint: null, trackSel: null, isolate: null, ...(id ? { mediaSel: `comp:${id}` } : {}) });
   store.setTime(0);
   setTimeout(() => store.seek(0), 0);
 }
@@ -423,6 +443,9 @@ export function nestSelection(ids: string[], name?: string): string | null {
   const a = Math.min(...clips.map((l) => l.start));
   const b = Math.max(...clips.map((l) => l.end));
   const comp = newComp(p, name, +(b - a).toFixed(4));
+  // a part of a composition with a size or rate of its own has the same
+  const open = store.state.comp ? p.comps?.find((x) => x.id === store.state.comp) : undefined;
+  for (const k of ['width', 'height', 'fps'] as const) if (open?.[k]) comp[k] = open[k];
   const used = c.tracks.filter((t) => clips.some((l) => l.track === t.id));
   const tmap = new Map(used.map((t) => [t.id, { ...t, id: uid('t') }]));
   comp.tracks = used.map((t) => tmap.get(t.id)!);
@@ -456,6 +479,9 @@ export function unnest(layerId: string) {
   const l = findClip(layerId);
   const c = l?.kind === 'comp' ? p.comps?.find((x) => x.id === l.comp) : undefined;
   if (!l || !c || isRemapped(l)) return; // a remapped comp's timing can't be written into its clips
+  // (positions are in the frame's own pixels)
+  const size = compOutput(p, c), here = outNow();
+  if (size.width !== here.width || size.height !== here.height) { store.set({ busy: `${c.name} has another size than this timeline: its clips can't be put into it` }); return; }
   const off = compOffset(l);
   const dt = l.start - off;
   // only what shows inside the clip's window comes out (trimmed to it)

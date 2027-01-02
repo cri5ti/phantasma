@@ -5,12 +5,31 @@
 // All of them act on the composition open in the editor (the main timeline, or a composition: edit_composition changes
 // it). Times are seconds (or "m:ss.s") on that composition's clock: the song's for the main timeline, a composition's
 // own 0…duration for a composition. Edges and keys land on whole frames.
+import { FX_DEFS } from './daw';
 import type { ToolSpec } from './planTools';
 
 const TIME = { type: ['number', 'string'], description: 'seconds, or "m:ss.s"' };
 const IDS = { type: 'array', items: { type: 'string' } };
 const CLIP_IDS = { ...IDS, description: 'clip ids (edit_get_timeline lists them)' };
 const TRACK = { type: 'string', description: 'a track id or name; "top" / "bottom"' };
+
+/** a list of sound effects, on a clip or on an audio track */
+const soundFx = (what: string) => ({
+  type: 'array',
+  description: `${what}. Types and parameters (name min…max, defaults apply to what you leave out; a preset is a starting point params then change): ${Object.entries(FX_DEFS).map(([type, d]) => `${type} (${d.hint}): ${d.params.map((p) => `${p.key} ${p.choices ? p.choices.map((c) => `${c.v}=${c.label}`).join('/') : `${p.min}…${p.max}`}${p.fixed || p.choices ? ' (one value)' : ''}`).join(', ')}${d.presets ? `; presets: ${d.presets.map((p) => p.name).join(', ')}` : ''}`).join(' · ')}`,
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: Object.keys(FX_DEFS) },
+      on: { type: 'boolean' },
+      preset: { type: 'string', description: 'reverb, phone' },
+      params: { type: 'object', description: 'parameters by key: a number, or keyframes { "keys": [{ "t": seconds on the composition\'s clock, "v": number, "ease": as in edit_set_params }] }, e.g. reverb { "mix": 0.3 } or filter { "freq": { "keys": [{ "t": 10, "v": 300 }, { "t": 14, "v": 8000 }] } }. The ones marked "one value" cannot be keyframed', additionalProperties: { type: ['number', 'object'] } },
+    },
+    required: ['type'],
+  },
+});
+
+const THROUGH = { type: 'boolean', description: 'for a clip that uses a template (edit_templates): true changes the template, and so every clip that uses it. Without it, what the template sets is left as it is' };
 
 /** the clip properties that edit_add_clips and edit_set_clips share */
 const CLIP_PROPS = {
@@ -113,7 +132,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'edit_list_sounds',
-    description: 'The sound files of the project an audio track can play: audio/ (sounds added for the timeline), the project folder, the stems, and the sound of videos already extracted. Their paths are what edit_add_audio takes as file. A video\'s own sound does not need a file: edit_split_audio puts it on an audio track.',
+    description: 'The sound files of the project an audio track can play: the sounds in the media folders (any sub-folder), the project folder, the stems, and the sound of videos already extracted. Their paths are what edit_add_audio takes as file. A video\'s own sound does not need a file: edit_split_audio puts it on an audio track.',
     params: { search: { type: 'string', description: 'part of the path' } },
     readOnly: true,
   },
@@ -206,7 +225,7 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
   // ---- properties and parameters ----------------------------------------------------------------------------------
   {
     name: 'edit_set_clips',
-    description: 'Set properties of clips: name, on / off, solo, lock, blend mode, fade in / out, "clip to below", tag, tint, and sound: a video clip\'s own sound (sound: true plays the video\'s audio with the song, extracted to a WAV the first time; soundGain in dB; or split it onto its own audio track: edit_split_audio) and an audio clip\'s level, speed, in-point and loop (enabled: false mutes it; wave_open with what: "clip" edits either down to the sample). Only what you give changes. For what the clip shows (opacity, scale, position, rotation, footage speed and in-point, generator settings…) use edit_set_params; to place or trim it, edit_move_clips / edit_trim_clip.',
+    description: 'Set properties of clips: name, on / off, solo, lock, blend mode, fade in / out, "clip to below", tag, tint, and sound: a video clip\'s own sound (sound: true plays the video\'s audio with the song, extracted to a WAV the first time; soundGain in dB; or split it onto its own audio track: edit_split_audio) and an audio clip\'s level, speed, in-point and loop (enabled: false mutes it; soundEffects: effects on that sound; wave_open with what: "clip" edits either down to the sample). Only what you give changes. For what the clip shows (opacity, scale, position, rotation, footage speed and in-point, generator settings…) use edit_set_params; to place or trim it, edit_move_clips / edit_trim_clip.',
     params: {
       ids: CLIP_IDS, ...CLIP_PROPS,
       sound: { type: 'boolean', description: 'video clips: play the video\'s own sound (mixed with the song)' },
@@ -214,6 +233,8 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       speed: { type: 'number', description: 'audio clips: playback speed 0.1–4 (the pitch follows)' },
       in: { type: 'number', description: 'audio clips: in-point, the second of the sound the clip starts at' },
       loop: { type: 'boolean', description: 'audio clips: start the sound over when the clip is longer than it' },
+      soundEffects: soundFx('audio clips, and video clips playing their sound: the clip\'s own effects, replacing the ones there are (in order, before the track\'s); [] removes them'),
+      template: THROUGH,
     },
     required: ['ids'],
   },
@@ -226,19 +247,35 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       effect: { type: 'string', description: 'an effect id (edit_get_clip lists them) or an effect type that the clip has once: the params are that effect\'s' },
       at: { ...TIME, description: 'make plain values keyframes at this time (a key on a parameter that has none starts it at its current value)' },
       relative: { type: 'boolean', description: 'times in keys (and at) count from each clip\'s start' },
+      template: THROUGH,
     },
     required: ['ids', 'params'],
+  },
+
+  {
+    name: 'edit_templates',
+    description: 'Clip templates: named settings that several clips share. A template has the look and sound of the clip it was made from: transform and look parameters, blend, fades, masks, effects, level and sound effects, with their keyframes (counted from the clip\'s start) and modulation. It does not have the start, end, in-point, speed, loop or time remap, nor the source. A clip that uses one can\'t be changed in what the template sets; changing the template (edit_set_params, edit_set_clips, edit_add_effect or edit_set_effect with template: true on one of its clips) changes all of them, in every composition. action: list; create (from clip id, with a name; that clip then uses it); use (template on ids: replaces their settings; picture clips take templates made from picture clips, audio clips those from audio clips); detach (ids: they keep the settings they have as their own); rename (template, name); delete (template: its clips keep their settings).',
+    params: {
+      action: { type: 'string', enum: ['list', 'create', 'use', 'detach', 'rename', 'delete'] },
+      template: { type: 'string', description: 'use, rename, delete: the template\'s id or name' },
+      id: { type: 'string', description: 'create: the clip to make it from' },
+      ids: { ...CLIP_IDS, description: 'use, detach: the clips' },
+      name: { type: 'string', description: 'create, rename' },
+    },
+    required: ['action'],
+    destructive: true,
   },
 
   // ---- effects and transitions ------------------------------------------------------------------------------------
   {
     name: 'edit_add_effect',
-    description: 'Add an effect to clips (at the end of their effect stack, or at position). type from edit_list_edit_options what=effects (colour, tones, channels, key, edgeblur, motionblur, sharpen, a shader:<file>). params sets its parameters at once. A composition clip takes colour effects only until it is precomposed. Returns the new effect ids.',
+    description: 'Add an effect to clips (at the end of their effect stack, or at position). type from edit_list_edit_options what=effects (color (color correction: exposure, balance, contrast, saturation, tones, lift / gamma / gain / offset and log wheels as R G B numbers), recolor (replace one colour by another), key, edgeblur, motionblur, sharpen, compression (JPEG / video artifacts, quality 1-100), bands (cinematic letterbox bars), a shader:<file>). params sets its parameters at once. A composition clip takes colour effects only until it is precomposed. Returns the new effect ids.',
     params: {
       ids: CLIP_IDS,
       type: { type: 'string' },
       params: { type: 'object', description: 'the effect\'s parameters by key (plain values)', additionalProperties: { type: ['number', 'string', 'boolean'] } },
       position: { type: 'integer', description: 'index in the stack (0 = applied first); default: last' },
+      template: THROUGH,
     },
     required: ['ids', 'type'],
   },
@@ -251,8 +288,24 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       enabled: { type: 'boolean' },
       position: { type: 'integer', description: 'move to this index (0 = applied first)' },
       remove: { type: 'boolean' },
+      template: THROUGH,
     },
     required: ['id', 'effect'],
+  },
+  {
+    name: 'edit_pin_screen',
+    description: 'Pin a clip onto a flat screen (a monitor, laptop, phone, TV) that other footage shows while its camera moves: the clip is laid onto the screen\'s four corners with the footage\'s perspective and follows it through every camera move, also when the screen\'s edges leave the frame or are hidden. It adds a Screen pin effect to the clip (or uses the one it has), points it at the footage clip and follows the screen: a background job of a few seconds per second of footage, after which the pin works (edit_get_clip shows the state). A screen of one flat colour (green, blue, white) is followed by its edges, very exactly. Corners you give replace every placing the person made: ask first when there is one. corners: the screen\'s lit area, TL TR BR BL as x, y in the footage\'s own pixels (edit_list_media gives its size), on a frame where the whole screen shows (at). Edges you cannot judge are better placed by the person: Place corners in the clip\'s Screen pin settings, then call this with track: true and no corners. The pinned clip is drawn as it always is (its own scale, fit, effects), and the whole stage rectangle is laid onto the screen: a 16:9 clip fills a 16:9 screen.',
+    params: {
+      id: { type: 'string', description: 'the clip to pin onto the screen' },
+      footage: { type: 'string', description: 'the footage clip (same composition) that shows the screen' },
+      corners: { type: 'array', items: { type: 'number' }, description: 'eight numbers: x, y of the top left, top right, bottom right, bottom left corner of the screen on the footage picture (px)' },
+      at: { ...TIME, description: 'the moment (the composition\'s clock, on the footage clip) of the frame the corners are given on; default the playhead' },
+      margin: { type: 'number', description: 'how much frame / bezel around the screen is followed with it, as a fraction of the screen\'s height (default 0.06)' },
+      below: { type: 'number', description: 'more of the same flat surface under the screen to follow, as a fraction of its height: a monitor\'s chin keeps the track alive when the screen\'s edges are out of frame (default 0)' },
+      grow: { type: 'number', description: 'grow (+) or shrink (−) the pinned picture about the middle of the screen, e.g. 0.01 (default 0)' },
+      track: { type: 'boolean', description: 'false: only set the pin up (default true: follow the screen too)' },
+    },
+    required: ['id', 'footage'],
   },
   {
     name: 'edit_set_transition',
@@ -284,26 +337,30 @@ export const EDIT_TOOL_SPECS: ToolSpec[] = [
       kind: { type: 'string', enum: ['video', 'audio'], description: 'add: the kind of track (default video)' },
       volume: { type: 'number', description: 'audio track: the fader, dB (−60…12)' },
       pan: { type: 'number', description: 'audio track: −1 (left) … 1 (right)' },
-      effects: { type: 'array', description: 'audio track: the effect list, replacing the one there is (in order). types: eq, comp, filter, drive, delay, reverb', items: { type: 'object', properties: { type: { type: 'string', enum: ['eq', 'comp', 'filter', 'drive', 'delay', 'reverb'] }, on: { type: 'boolean' }, params: { type: 'object', description: 'parameters by key (numbers), e.g. reverb { "mix": 0.3 }; the defaults otherwise', additionalProperties: { type: 'number' } } }, required: ['type'] } },
+      effects: soundFx('audio track: the effect list, replacing the one there is (in order)'),
     },
     required: ['action'],
     destructive: true,
   },
   {
     name: 'edit_composition',
-    description: 'Compositions: timelines besides the main one. Placed as clips they nest (sub-compositions); one placed nowhere is a timeline of its own (an alternate cut, a teaser) that can be rendered on its own. action: open (make this the one the tools act on and the editor shows: id / name, or "main"), create (name, duration — default 8 s, give the song length for a full alternate timeline; opens nothing), duplicate (a copy of the one named, or of the open one, as a new composition: comp "main" copies the main timeline; name optional; opens nothing), set (rename, duration, background of the one named, or the open one).',
+    description: 'Compositions: timelines besides the main one. Placed as clips they nest (sub-compositions); one placed nowhere is a timeline of its own (an alternate cut, a teaser) that can be rendered on its own. action: open (make this the one the tools act on and the editor shows: id / name, or "main"), create (name, duration — default 8 s, give the song length for a full alternate timeline; opens nothing), duplicate (a copy of the one named, or of the open one, as a new composition: comp "main" copies the main timeline; name optional; opens nothing), set (rename, duration, background, size and frame rate of the one named, or the open one). width, height and fps give a composition its own output (1080 × 1920 for a vertical short); without them it has the project\'s (edit_set_project). A composition placed in a frame of another shape is fitted by its clip\'s fit, focusX and focusY (edit_set_params): keyframe focusX to keep the subject in a narrower frame.',
     params: {
       action: { type: 'string', enum: ['open', 'create', 'duplicate', 'set'] },
       comp: { type: 'string', description: 'id or name; "main" for the main timeline' },
       name: { type: 'string' },
       duration: { type: 'number', description: 'seconds' },
       background: { type: 'string', description: 'a colour, or "" for none' },
+      width: { type: ['integer', 'string'], description: 'its own width in pixels; "project" = the project\'s again' },
+      height: { type: ['integer', 'string'], description: 'its own height; "project" = the project\'s again' },
+      fps: { type: ['number', 'string'], description: 'its own frame rate; "project" = the project\'s again' },
+      audition: { type: ['number', 'string'], description: 'the song second its 0 plays when it is open or rendered on its own (a short cut from the middle of the song), or "m:ss.s"; "auto" = where it is first placed, else the start of the song' },
     },
     required: ['action'],
   },
   {
     name: 'edit_set_project',
-    description: 'The project\'s output: width, height, fps, duration (s), background colour, scaling (bilinear | bicubic | lanczos), and the project camera (camera: { camX, camY, focus, camZoom, camRot } plain values). Only what you give changes. Changing fps or size re-times nothing: edges and keys snap to the new frame grid.',
+    description: 'The project\'s output, which compositions have too unless they set their own (edit_composition): width, height, fps, duration (s), background colour, scaling (bilinear | bicubic | lanczos), and the project camera (camera: { camX, camY, focus, camZoom, camRot } plain values). Only what you give changes. Changing fps or size re-times nothing: edges and keys snap to the new frame grid.',
     params: {
       width: { type: 'integer' }, height: { type: 'integer' }, fps: { type: 'number' }, duration: { type: 'number' },
       background: { type: 'string' },

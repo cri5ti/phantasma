@@ -6,7 +6,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import { EditorSelection, type EditorState, type Extension, type Range, StateField } from '@codemirror/state';
+import { EditorSelection, Facet, type EditorState, type Extension, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, drawSelection, EditorView, keymap, placeholder, WidgetType } from '@codemirror/view';
 import { task } from '../mediaActions';
 import { asStorable, clipboardMedia } from '../pasteMedia';
@@ -147,6 +147,13 @@ function openUrl(url: string) {
 
 // ---- pictures ---------------------------------------------------------------------------------------------------------
 
+/** the page being edited: its pictures are files in a folder of their own beside it (script/characters/john/), written in the text by their
+ *  name alone — so a rename of the page, which moves the folder, never breaks them. A function: the page's file name can change while it is open */
+export interface PageSpot { dir: string; stem: string }
+export const pageSpot = Facet.define<() => PageSpot | null, () => PageSpot | null>({ combine: (v) => v[0] ?? (() => null) });
+/** a picture's address in the text, as the page's folder files it (`img/x.png` of an older page, and web addresses, as they are) */
+const filed = (u: string, spot: PageSpot | null) => (spot && !/^([a-z][a-z0-9+.-]*:|\/|\.?\/?img\/)/i.test(u) ? `pic/${spot.dir}/${spot.stem}/${u.replace(/^\.?\//, '')}` : u);
+
 const IMG_RE = /^!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)$/;
 /** where a page's picture is: `img/x.png` is a file of the project's script folder; other addresses are used as they are */
 const imgSrc = (u: string) => (/^([a-z][a-z0-9+.-]*:|\/)/i.test(u) ? u : `api/script/${u.replace(/^\.?\//, '').split('/').map((x) => encodeURIComponent(decodeURIComponent(x))).join('/')}`);
@@ -178,6 +185,7 @@ function build(state: EditorState, ranges: readonly { from: number; to: number }
   const out: Range<Decoration>[] = [];
   const sel = state.selection.ranges;
   const touches = (from: number, to: number) => sel.some((r) => r.from <= to && r.to >= from);
+  const spot = state.facet(pageSpot);
   const lineTouched = (pos: number) => { const l = state.doc.lineAt(pos); return touches(l.from, l.to); };
   const doneLines = new Set<number>();
   const line = (pos: number, deco: Decoration) => {
@@ -277,8 +285,8 @@ function build(state: EditorState, ranges: readonly { from: number; to: number }
           const alone = l.text.trim() === src;
           if (touches(alone ? l.from : n.from, alone ? l.to : n.to)) {
             out.push(dim.range(n.from, n.to));
-            if (alone) out.push(Decoration.widget({ widget: new ImgW(im[2], im[1], 'preview'), block: true, side: 1 }).range(l.to));
-          } else out.push(Decoration.replace({ widget: new ImgW(im[2], im[1], alone ? 'block' : 'inline') }).range(n.from, n.to));
+            if (alone) out.push(Decoration.widget({ widget: new ImgW(filed(im[2], spot()), im[1], 'preview'), block: true, side: 1 }).range(l.to));
+          } else out.push(Decoration.replace({ widget: new ImgW(filed(im[2], spot()), im[1], alone ? 'block' : 'inline') }).range(n.from, n.to));
           return false;
         } else if (name === 'TableDelimiter') {
           out.push(dim.range(n.from, n.to));
@@ -405,10 +413,10 @@ function tableTab(view: EditorView, dir: 1 | -1): boolean {
 
 // ---- pictures: pasted, dropped, picked --------------------------------------------------------------------------------
 
-/** the picture is written into the project (script/img/) and its path comes back */
-async function uploadPicture(f: File, i: number): Promise<string> {
+/** the picture is written into the page's folder (script/characters/john/; script/img/ for a text with no page) and the name to write in the text comes back */
+async function uploadPicture(f: File, i: number, spot: PageSpot | null): Promise<string> {
   const { blob, name } = await asStorable(f, i);
-  const r = await fetch(`api/script/img?${new URLSearchParams({ name })}`, { method: 'PUT', body: blob });
+  const r = await fetch(`api/script/img?${new URLSearchParams({ name, ...(spot ? { dir: spot.dir, stem: spot.stem } : {}) })}`, { method: 'PUT', body: blob });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? `writing ${name} failed`);
   return j.path as string;
@@ -416,7 +424,8 @@ async function uploadPicture(f: File, i: number): Promise<string> {
 
 /** upload the pictures and put them in the text on lines of their own, after the line at `at` (the caret when not given) */
 export async function insertPictures(view: EditorView, files: File[], at?: number): Promise<void> {
-  const paths = await task(`Adding ${files.length === 1 ? 'a picture' : `${files.length} pictures`} to the page…`, () => Promise.all(files.map((f, i) => uploadPicture(f, i))));
+  const spot = view.state.facet(pageSpot)();
+  const paths = await task(`Adding ${files.length === 1 ? 'a picture' : `${files.length} pictures`} to the page…`, () => Promise.all(files.map((f, i) => uploadPicture(f, i, spot))));
   if (!paths?.length) return;
   const { state } = view;
   const b = blockSpot(state, at ?? state.selection.main.head);
@@ -496,8 +505,9 @@ const openLinks = EditorView.domEventHandlers({
   },
 });
 
-export function mdExtensions(o: { placeholder?: string; onChange: (text: string) => void }): Extension[] {
+export function mdExtensions(o: { placeholder?: string; onChange: (text: string) => void; spot?: () => PageSpot | null }): Extension[] {
   return [
+    ...(o.spot ? [pageSpot.of(o.spot)] : []),
     history(),
     drawSelection(),
     markdown({ base: markdownLanguage }),

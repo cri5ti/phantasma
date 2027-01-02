@@ -13,6 +13,7 @@ import { baseAt, isAnimated, sortedKeys } from './params';
 import { remapAt } from './remap';
 import { pivotOffset } from './xform';
 import type { Comp, Easing, Layer, MediaItem, ParamValue, Project } from './types';
+import { outputOf } from './output';
 
 export interface FcpExport {
   xml: string;
@@ -55,17 +56,23 @@ const SAMPLED = new Set<Easing | undefined>(['bezier', 'expoIn', 'expoOut', 'bac
 interface Key { t: number; v: number[]; e: 'linear' | 'easeIn' | 'easeOut' | 'ease' }
 type Series = { fixed: number[] } | { keys: Key[] };
 
-export function exportFcpxml(p: Project, compId: string | null, media: MediaItem[], root: string): FcpExport {
+/** `o`: the FCPXML version to write and the song's sample rate (the caller's settings: Playback & render → Render, Project → Audio) */
+export function exportFcpxml(p: Project, compId: string | null, media: MediaItem[], root: string, o: { version: string; audioRate: number }): FcpExport {
   const top: Project | Comp = compId ? p.comps?.find((c) => c.id === compId) ?? p : p;
   const isMainTl = top === p;
-  const fps = p.fps > 0 ? p.fps : 30;
+  const size = outputOf(p, compId);
+  const fps = size.fps > 0 ? size.fps : 30;
   const fd = frameDuration(fps);
-  const W = p.width, H = p.height;
+  const W = size.width, H = size.height;
   const unit = H / 100; // FCPXML position: % of the frame height, y up
   const byId = new Map(media.map((m) => [m.id, m]));
   const notes = new Map<string, number>();
   const note = (what: string) => notes.set(what, (notes.get(what) ?? 0) + 1);
   let clips = 0;
+  /** an asset and where its file is: FCPXML 1.9 on says it in a <media-rep>, 1.8 in the asset's src */
+  const asset = (attrs: string, file: string) => (o.version === '1.8'
+    ? `<asset ${attrs} src="${esc(fileUrl(file))}"/>`
+    : `<asset ${attrs}><media-rep kind="original-media" src="${esc(fileUrl(file))}"/></asset>`);
 
   // ---- time ----
   const frames = (t: number) => Math.round(t * fps);
@@ -104,7 +111,7 @@ export function exportFcpxml(p: Project, compId: string | null, media: MediaItem
       a = { id: `r${resources.length + 1}`, item, fmt: fmtId };
       assets.set(item.id, a);
       const dur = still ? '0s' : sec(item.duration);
-      resources.push(`<asset id="${a.id}" name="${esc(baseName(item.src))}" start="0s" duration="${dur}" hasVideo="1" format="${fmtId}"><media-rep kind="original-media" src="${esc(fileUrl(item.src))}"/></asset>`);
+      resources.push(asset(`id="${a.id}" name="${esc(baseName(item.src))}" start="0s" duration="${dur}" hasVideo="1" format="${fmtId}"`, item.src));
     }
     return a;
   };
@@ -350,7 +357,7 @@ export function exportFcpxml(p: Project, compId: string | null, media: MediaItem
     const len = Math.min(duration, p.duration - at);
     if (len > 0.05) {
       const id = `r${resources.length + 1}`;
-      resources.push(`<asset id="${id}" name="${esc(baseName(p.audio))}" start="0s" duration="${sec(p.duration)}" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"><media-rep kind="original-media" src="${esc(fileUrl(p.audio))}"/></asset>`);
+      resources.push(asset(`id="${id}" name="${esc(baseName(p.audio))}" start="0s" duration="${sec(p.duration)}" hasAudio="1" audioSources="1" audioChannels="2" audioRate="${o.audioRate}"`, p.audio));
       audio.push(`<asset-clip lane="-1" ref="${id}" name="${esc(baseName(p.audio))}" offset="0s" start="${sec(at)}" duration="${T(frames(len))}" audioRole="music"/>`);
     }
   }
@@ -359,7 +366,7 @@ export function exportFcpxml(p: Project, compId: string | null, media: MediaItem
   const gap = gapOf(top, duration, audio);
   const tlName = isMainTl ? p.name : (top as Comp).name;
   const seq = `<sequence format="${seqFormat}" duration="${T(Math.max(1, frames(duration)))}" tcStart="0s" tcFormat="NDF"><spine>${gap}</spine></sequence>`;
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.10">\n<resources>\n${[...resources, ...compMedia].join('\n')}\n</resources>\n<library>\n<event name="${esc(p.name)}">\n<project name="${esc(tlName)}">\n${seq}\n</project>\n</event>\n</library>\n</fcpxml>\n`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="${esc(o.version)}">\n<resources>\n${[...resources, ...compMedia].join('\n')}\n</resources>\n<library>\n<event name="${esc(p.name)}">\n<project name="${esc(tlName)}">\n${seq}\n</project>\n</event>\n</library>\n</fcpxml>\n`;
   const list = [...notes].map(([what, n]) => `${what}${n > 1 ? ` ×${n}` : ''}`);
   return { xml, name: tlName, clips, notes: list };
 }

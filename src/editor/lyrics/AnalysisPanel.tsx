@@ -208,7 +208,7 @@ const ProfileTab: React.FC = () => {
   const s = useSheet();
   const m = useSem();
   const busy = useMeaningBusy();
-  const [llm] = useLLM();
+  const [llm] = useLLM('analysis'); // the meaning analysis' model (Settings → AI → Models)
   const stale = staleMeaning(s, m);
   const g = a.song;
   if (!a.blocks.some((b) => b.sung.length)) return <div className="hint pad">Write some lyrics first — the profile describes what the song is: structure, rhythm against the tempo, rhyme, repetition, sound and (with the AI) meaning.</div>;
@@ -226,10 +226,10 @@ const ProfileTab: React.FC = () => {
         <Radar dims={g.dims} size={170} />
       </div>
       <div className="row pad meaning">
-        <button className="accent" disabled={busy} onClick={() => runMeaning(llm.provider)} title="one AI call for the changed blocks: emotion, imagery, narrative, clichés — cached by block text">
+        <button className="accent" disabled={busy} onClick={() => runMeaning(llm)} title="one AI call for the changed blocks: emotion, imagery, narrative, clichés — cached by block text">
           {busy ? 'analysing…' : stale ? `Analyse meaning (${stale} block${stale > 1 ? 's' : ''})` : 'Meaning analysed'}
         </button>
-        {!stale && !busy ? <button onClick={() => runMeaning(llm.provider, true)} title="ask again, ignoring the cache">Re-analyse</button> : null}
+        {!stale && !busy ? <button onClick={() => runMeaning(llm, true)} title="ask again, ignoring the cache">Re-analyse</button> : null}
         <span className="dim">imagery and narrative need it; the emotion lane shows it against the energy curve</span>
       </div>
       {a.hooks.length > 1 ? <div className="pad"><div className="rh">recurring phrases</div>{a.hooks.map((h) => <div key={h.text} className="hk">“{h.text}” <span className="dim">×{h.count} · {fmt(h.firstSec)}</span></div>)}</div> : null}

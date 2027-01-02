@@ -9,15 +9,17 @@ import { loadRig, RIG_PREFIX } from '../gen/rig';
 import { anchorOf, PickMenu, Popover, type PickGroup, type PickItem } from './PickMenu';
 import { useShaderGroups } from './shaderFiles';
 import { useScriptGroups } from './scriptFiles';
+import { useHtmlGroups } from './htmlFiles';
 import { fmtTime, store, tempoNow } from './store';
+import { getSetting } from './settingsStore';
 import { placeClip } from './tracks';
 
-/** Default span for a new generator: the tempo section under the playhead (MV-friendly), else 8 s. */
+/** Default span for a new generator: the tempo section under the playhead (MV-friendly), else a set length (Settings → Stages → Edit). */
 function defaultSpan(): [number, number] {
   const t = store.time;
   const dur = store.duration;
-  const s = tempoNow().sections.find((x) => t >= x.start && t < x.end);
-  return s ? [Math.max(0, s.start), Math.min(dur, s.end)] : [t, Math.min(dur, t + 8)];
+  const s = getSetting('edit.stillToSection') ? tempoNow().sections.find((x) => t >= x.start && t < x.end) : undefined;
+  return s ? [Math.max(0, s.start), Math.min(dur, s.end)] : [t, Math.min(dur, t + getSetting('edit.stillSecs'))];
 }
 
 /** on the targeted / selected clip's track when it has room there, else on a new track above it */
@@ -66,6 +68,7 @@ const GeneratorMenu: React.FC<{ span: [number, number]; done: () => void }> = ({
   const [library, own] = useShaderGroups('generator', 'Shaders', (id) => add(id));
   const rigs = useRigs((id) => add(id));
   const [scripts, ownScripts] = useScriptGroups((id) => add(id));
+  const [pages, ownPages] = useHtmlGroups((id) => add(id));
   return (
     <PickMenu search={`Add a generator at ${fmtTime(a)}–${fmtTime(b)}…`} columns={[
       [cat('Visualizers', 'visualizer')],
@@ -74,6 +77,7 @@ const GeneratorMenu: React.FC<{ span: [number, number]; done: () => void }> = ({
       [library, own],
       [cat('Deform', 'deform'), rigs],
       [scripts, ownScripts],
+      [pages, ownPages],
     ]} />
   );
 };

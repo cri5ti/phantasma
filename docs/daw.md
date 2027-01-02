@@ -11,9 +11,34 @@ song generators can be used as is). On the first visit:
 
 Stems and zips of stems can also be dropped anywhere in the editor or added with the **+** button ([Import](interface.md#import)).
 
-The session is saved in `mv.project.json` and is undoable. Audio is processed locally with Web Audio.
+The session is saved in `phantasma.json` and is undoable. Audio is processed locally with Web Audio.
 
 ![DAW with twelve stem tracks, the drum track selected and its volume, pan, effects and block detection in the inspector](screenshots/daw.webp)
+
+## Stem audios
+
+A stem audio is a set of stems that is one sound everywhere except in the DAW: one item in the [Media](media.md) and one clip on
+the timeline. Use it for music under a scene, a second song or a layered sound effect. It is separate from the song's own session.
+
+Ways to make one:
+
+- drop a folder of sound files. It goes into a sub-folder of the Media folder that is open (else `media/audio/`), and onto
+  the timeline too if that is where you dropped it;
+- import a zip of stems, or several audio files, and choose **One audio clip**. A zip dropped on the timeline lands where it
+  was dropped, anything else at the playhead;
+- right-click a folder of sound files in the Media's folder tree → **Make it one stem audio**.
+
+**Double-click its clip** on the timeline, or its item in the Media, to open its tracks here (also in the clip's right-click menu and inspector, and in the
+item's right-click menu in the Media). **← Timeline** goes back, and the list beside it switches between the song and the stem
+audios. The **DAW** tab always opens the song.
+
+Its mix is made again about a second after you leave the DAW, and every clip that uses it plays the new one. Renders wait for it.
+Edits undo with **⌘Z** like the rest. A stem audio has its own tempo and grid, and neither lyrics nor *mix → video*. **+ Track** adds
+files to it, copied into its folder when they come from the computer.
+
+On disk it is a folder, by default `media/audio/<name>/`, with the stems, `stems.json` (the session; this file is what makes the
+folder a stem audio) and `mix.wav` (what the clips play). Move or rename it in the Media: its clips follow. Double-clicking its
+clip opens the DAW; **Edit in Wave** in the right-click menu edits the mix of that clip alone.
 
 ## Header
 
@@ -28,7 +53,7 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 
 - Clicking a lane moves the playhead. Dragging across lanes selects a range (snapped to the grid). Click and Shift-click
   select blocks.
-- Dragging a block moves it, also onto another track; hold Shift while dragging to keep its timing and only change track. Right-click a block (or a selection of blocks on one track) and choose Join to merge them back into a single block, the opposite of a split. The pauses between them stay. If the blocks still sit where they were in the source, the result is one longer block of the same file. If they were moved apart or differ in gain or mute, Join bakes them into a new WAV in `_phantasma/daw/baked/`, with the pauses as silence, fades and gain included, and the block then points at that file. A drop overwrites what it covers. Dragging the edges trims. Dragging
+- Dragging a block moves it, also onto another track; hold Shift while dragging to keep its timing and only change track. Right-click a block (or a selection of blocks on one track) and choose Join to merge them back into a single block, the opposite of a split. The pauses between them stay. If the blocks still sit where they were in the source, the result is one longer block of the same file. If they were moved apart or differ in gain or mute, Join bakes them into a new WAV in `media/audio/baked/`, with the pauses as silence, fades and gain included, and the block then points at that file. A drop overwrites what it covers. Dragging the edges trims. Dragging
   the top corners sets fades. Double-clicking opens the block in the [Wave](wave.md) editor (cuts, copy and paste, levels on a
   curve, down to the sample); a block playing an edit shows **✎** before its name. **S** splits the selection at the playhead (so
   do the split tool and right-click → Split here).
@@ -50,16 +75,28 @@ The session is saved in `mv.project.json` and is undoable. Audio is processed lo
 - An empty track has no audio of its own. Move or paste blocks onto it from other tracks, or add one below a track from its right-click menu.
 - Right-click a track head: rename, recolour, add an empty track below, move up / down, delete, re-detect blocks. The inspector has **threshold** (dB) and
   **min gap** (s) for block detection, with **Re-detect** and **All tracks**.
-- Effects per track, applied in list order, each with a bypass:
+- Effects per track, applied in list order. They are the same cards as the [video effects](effects.md): sliders, on / off, fold, reorder,
+  reset, and **⌘C** / **⌘V** / **Delete** on the selected ones. Most settings take keyframes (see below).
   - parametric **EQ**: six bands (HP, Low, Bell, Bell, High, LP), draggable points, wheel sets Q, the track's live spectrum
     is drawn behind the curve;
   - **Compressor** with gain-reduction meter;
   - **Filter**, **Saturation**;
   - tempo-synchronised **Delay**;
-  - **Reverb**.
+  - **Reverb**: a room you shape — room size (m), decay, pre-delay, early reflections, diffusion (low = separate echoes),
+    damping (how fast the highs die), stereo width, low and high cut, mix. Presets from a car interior to a cathedral;
+  - **Voice call**: the sound of a phone or video call — band limits, overdrive, codec grit, dropouts, warble and line
+    noise (heard only while there is sound). Presets from a good video call to a line that is breaking up.
+
+  The same effects work on the timeline's [audio tracks and clips](edit.md#audio-tracks), and can be copied from here to there and back.
+- **Keyframes**: the diamond next to a setting keys it at the playhead, as on a video clip. Keys are on the session's clock, and are heard the
+  same in the preview and in the mixdown. Settings without a diamond have one value for the whole track, because the effect has to be rebuilt to
+  change them: the reverb's room, decay, early reflections, diffusion, damping and width, the voice call's codec and dropouts, the filter's mode, the
+  delay's sync, and the type of an EQ band.
 
 ## Mix to video
 
+- A video that is not a music video has no main song: untick **This video has a main song** in Settings → Main audio
+  (the song and *mix → video* are turned off, and the DAW grid's tempo map goes with them).
 - **mix → video** makes the Edit stage, audio-reactive layers, the frame cache and the render use the DAW mix instead of
   the song file. It is on by default when a project has no song file.
 - About a second after leaving the stage, the editor renders the mix offline to `_phantasma/daw/mix.wav` and analyses it.

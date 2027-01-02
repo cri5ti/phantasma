@@ -78,6 +78,7 @@ import { dropMask, dropMatte, hasMatte, matteCanvas, maskVersion, setMatte, laye
 import { autoMesh, buildFaceLayers, matteLead, fillFromOther, findHidden, inpaintHidden, maskDab, maskOverlay, orderByDepth, propagateMatte, refineCut, startAlpha, type MaskPaint } from '../gen/morphOps';
 import { drawFaceGuides, faceBox, faceRegions, facesOf, snapToLandmarks, suggestLandmarks, texFromVisibility } from '../gen/morphFaces';
 import { drawLegend, drawMotion, MOTIONS, motionField, type MotionKind, type MotionShow } from './morphMotion';
+import { setSetting, useSetting } from './settingsStore';
 import { Z_LEVELS, zColor, zName, zTint, zWash } from './zRamp';
 import { EasePicker } from './Easing';
 import { frame, isTyping, useAlt, lsGet, lsSet, panOp, useModalKeys, useSize, useSpace, useSplit, useViews, useWheelScrub, wheelOp, type View, type ViewFn } from './feViews';
@@ -881,8 +882,8 @@ export const MorphEditor: React.FC<{
   const running = !!analysisJob()?.running;
   // the pair's flow is guided by the bottom layer's points placed in both pictures; stale once they change
   // which engine computes flows: UFM (dense matching of two photos) when set up, else RAFT; a flow made by the other is stale
-  const [enginePref, setEnginePrefS] = useState<FlowEngine>(() => (lsGet('mv.me.flowEngine') === 'raft' ? 'raft' : 'ufm'));
-  const setEnginePref = (v: FlowEngine) => { lsSet('mv.me.flowEngine', v); setEnginePrefS(v); };
+  const enginePref: FlowEngine = useSetting('morph.engine'); // Settings → Stages → Tracking → Morph
+  const setEnginePref = (v: FlowEngine) => setSetting('morph.engine', v);
   const engine: FlowEngine = enginePref === 'ufm' && ready?.ufm ? 'ufm' : 'raft';
   // pre-warping by the placed points helps RAFT with big motions; UFM handles those itself and does slightly worse
   // pre-warped (measured on 4 pairs), so it runs unguided — the points still pin the result where the morph is drawn
@@ -1401,7 +1402,7 @@ const FaceBar: React.FC<{
       <span className={st[0] === 'ok' ? '' : 'dim'}>A: {label(0)}</span>
       <span className={st[1] === 'ok' ? '' : 'dim'}>B: {label(1)}</span>
       <button className={needs ? 'primary' : ''} onClick={(e) => void analyse(e.shiftKey || !needs)} disabled={running || !ready?.face}
-        title={!ready?.faceVenv ? 'needs .venv-face (setup at the top of analyze/faces.py)' : !ready?.face ? 'needs the face model ~/.cache/mvgen/face_landmarker.task (download command at the top of analyze/faces.py)'
+        title={!ready?.faceVenv ? 'needs .venv-face (setup at the top of analyze/faces.py)' : !ready?.face ? 'needs the face model face_landmarker.task (its download command: Settings → Machine → Python & models)'
           : needs ? 'track the faces of the pictures not analysed yet (cached per picture: a picture used in other morphs is done once)' : 'track both faces again (Shift+click: same)'}>
         <L.ScanFace /> {needs ? 'analyse' : 're-analyse'}
       </button>

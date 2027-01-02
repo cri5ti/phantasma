@@ -9,6 +9,7 @@ import { kickJobs } from './jobs';
 import { sheetToText } from '../core/sheet';
 import { task } from './mediaActions';
 import { store } from './store';
+import { getSetting, setSetting } from './settingsStore';
 import { toast } from './toast';
 
 export interface LyricsTools {
@@ -210,7 +211,7 @@ export function downloadTimed(format: 'srt' | 'lrc') {
 
 // ---- transcription language ----------------------------------------------------------------------
 
-/** ISO code that helps Whisper ('' = let it detect); a per-browser choice */
-export const lyricsLang = () => { try { return localStorage.getItem('mv.lyrics.lang') ?? ''; } catch { return ''; } };
-export const setLyricsLang = (v: string) => { try { localStorage.setItem('mv.lyrics.lang', v.trim()); } catch { /* ignore */ } };
+/** ISO code that helps Whisper ('' = let it detect): the project's (Settings → Project → Lyrics) */
+export const lyricsLang = () => getSetting('lyrics.language').trim();
+export const setLyricsLang = (v: string) => setSetting('lyrics.language', v.trim());
 

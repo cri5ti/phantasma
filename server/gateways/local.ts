@@ -1,4 +1,6 @@
 // The picture model on this machine (DreamLite Mobile, server/imageApi.ts) as a gateway: same queue, same files.
+import fs from 'node:fs';
+import path from 'node:path';
 import type { GenSpec, GenWhat, ModelInfo } from '../../src/core/gen';
 import { IMAGE_SIZES, type ImageApi } from '../imageApi';
 import { checkParams, placeRefs, sleep, typedParams, type Built, type Gateway, type ModelList, type RunCtx, type RunResult } from './types';
@@ -46,7 +48,11 @@ export function localGateway(project: string, image: ImageApi): Gateway {
         ctx.progress(s.stage === 'queued' ? (s.ahead ? `queued · ${s.ahead} ahead` : 'queued') : s.stage ?? 'generating', s.total ? (s.done ?? 0) / s.total : undefined);
       }
     } finally { ctx.signal.removeEventListener('abort', stop); }
-    return { outputs: [{ kind: 'image', path: out }], cost: { note: 'free' } };
+    // a name was asked for: the picture goes under it (one made before stays where it is as well: a card may show it)
+    const file = path.join(project, out);
+    const named = spec.name ? ctx.save(fs.readFileSync(file), 'png') : out;
+    if (named !== out && !cached) fs.rmSync(file, { force: true });
+    return { outputs: [{ kind: 'image', path: named }], cost: { note: 'free' } };
   }
 
   return {

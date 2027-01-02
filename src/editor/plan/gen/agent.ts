@@ -3,10 +3,12 @@
 // the board as a proposal card (proposal.ts), with its review open; only the person sends it (on the card or in the
 // review), or discards it. Closing the review keeps the card, to decide later. Every generation sent is back in
 // `plan_list_generations`. The specs are in core/planTools.ts; the tools in plan/tools.ts call these.
-import { composeRequest, cleanParams, costShown, fmtCost, genRow, mediaOf, refName, refNumbersOf, sizeText, timesCost, type GatewayInfo, type GenRow, type GenSpec, type GenWhat, type ModelInfo, type ParamSpec, type RefRole, ROLE_LABEL } from '../../../core/gen';
+import { badRoles, composeRequest, cleanParams, mediaName, voiceCards, voicesIn, costShown, fmtCost, genRow, mediaOf, refName, refNumbersOf, rejectedIn, sizeText, timesCost, type GatewayInfo, type GenRow, type GenSpec, type GenWhat, type ModelInfo, type ParamSpec, type RefRole, ROLE_LABEL } from '../../../core/gen';
 import { priceAt, priceWant, withKnownChoices, type PriceInfo } from '../../../core/genPrice';
-import { boardCards } from '../../../core/plan';
+import { boardCards, withFootage } from '../../../core/plan';
 import { str, type AgentResult, type ToolCtx } from '../../agentTools';
+import { chimeRequest } from '../../chime';
+import { getSetting } from '../../settingsStore';
 import { store } from '../../store';
 import { pl } from '../state';
 import { fetchGateways, fetchHistory, fetchJob, fetchModels, fetchPreview, fetchPrices } from './api';
@@ -15,12 +17,12 @@ import { batch } from './batch';
 import { newTicket, ticketOf } from './outcome';
 import { propose } from './proposal';
 import { span, waitForOutcome, waitOf } from './wait';
-import { gen } from './state';
+import { gen, pickGateway, withShape } from './state';
 import { confirmUnapproved, unapprovedAmong } from './verdict';
 import { readWish, wishText } from './wish';
 import { cardsOfJob } from './watch';
 
-const WHATS: GenWhat[] = ['image', 'video'];
+const WHATS: GenWhat[] = ['image', 'video', 'audio'];
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const one = (s: string) => s.replace(/\s+/g, ' ').trim();
 const when = (t: number) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -50,7 +52,7 @@ function priceText(m: ModelInfo, p: PriceInfo | null | undefined): string {
 
 export async function modelsTool(x: Record<string, unknown>): Promise<AgentResult> {
   const only = x.what ? asWhat(x.what) : undefined;
-  if (x.what && !only) throw new Error('what is "image" or "video"');
+  if (x.what && !only) throw new Error('what is "image", "video" or "audio"');
   const gateways = await fetchGateways();
   const wantGw = str(x.gateway).trim();
   const wantModel = str(x.model).trim().toLowerCase();
@@ -67,7 +69,7 @@ export async function modelsTool(x: Record<string, unknown>): Promise<AgentResul
       for (const m of models) {
         const price = priceText(m, prices?.prices[m.id]);
         if (wantModel) {
-          out.push(`### ${m.id} — ${m.label}${m.owner ? ` (${m.owner})` : ''}\n${[m.tags?.join(', '), m.note, price && `list price ${price}`].filter(Boolean).join(' · ')}\nreferences: ${slotsOf(m).length ? slotsOf(m).map((s) => `${s.role} ${s.media} ×${s.max}`).join('; ') : 'none'}${m.tagStyle === 'angle' ? '\nprompt tags: <<<image_1>>> (not @Image1)' : ''}\nparameters:\n${m.params.map(paramLine).join('\n')}`);
+          out.push(`### ${m.id} — ${m.label}${m.owner ? ` (${m.owner})` : ''}\n${[m.tags?.join(', '), m.note, m.manual, m.docs && `reference: ${m.docs}`, price && `list price ${price}`].filter(Boolean).join(' · ')}\nreferences: ${slotsOf(m).length ? slotsOf(m).map((s) => `${s.role} ${s.media} ×${s.max}`).join('; ') : 'none'}${m.tagStyle === 'angle' ? '\nprompt tags: <<<image_1>>> (not @Image1)' : ''}\nparameters:\n${m.params.map(paramLine).join('\n')}`);
         } else {
           out.push(`- ${m.id} — ${m.label}${m.tags?.length ? ` [${m.tags.join(', ')}]` : ''}${price ? ` · ${price}` : ''} · takes ${slotsText(m)}${m.note ? ` · ${clip(one(m.note), 90)}` : ''}`);
         }
@@ -155,10 +157,8 @@ async function buildRequest(x: Record<string, unknown>, boardId: string, what: G
   const gateways = await fetchGateways();
   const offered = gateways.filter((g) => g.whats.includes(what));
   const wantGw = str(x.gateway).trim();
-  // nothing named: what the bar would use (nothing chosen yet: the free mock, so nothing is bought by accident)
-  const gw: GatewayInfo | undefined = wantGw
-    ? offered.find((g) => g.id === wantGw)
-    : offered.find((g) => g.id === s.gateway[what] && g.available) ?? offered.find((g) => g.id === 'fake') ?? offered.find((g) => g.available);
+  // nothing named: what the bar would use (Settings → AI → Generation, else the free mock)
+  const gw: GatewayInfo | undefined = wantGw ? offered.find((g) => g.id === wantGw) : pickGateway(offered, what);
   if (!gw) throw new Error(`no gateway${wantGw ? ` "${wantGw}"` : ''} makes ${what}s (${offered.map((g) => g.id).join(', ') || 'none'})`);
   if (!gw.available) throw new Error(`${gw.label} is not set up: ${gw.why ?? 'unavailable'}`);
 
@@ -174,19 +174,21 @@ async function buildRequest(x: Record<string, unknown>, boardId: string, what: G
   const given = x.params && typeof x.params === 'object' && !Array.isArray(x.params) ? (x.params as Record<string, unknown>) : {};
   checkParams(model, given);
   const pkey = `${listKey}:${model.id}`;
-  const values: Record<string, unknown> = { ...s.params[pkey], ...given };
+  // the default shape (Settings → Project → Generation) where neither the agent nor the person chose one
+  const values: Record<string, unknown> = withShape(model.params, { ...s.params[pkey], ...given });
 
   const roles: Record<string, RefRole> = { ...gen.get().d.roles };
-  for (const [src, role] of Object.entries(x.roles && typeof x.roles === 'object' ? (x.roles as Record<string, unknown>) : {})) {
+  const asked = Object.entries(x.roles && typeof x.roles === 'object' ? (x.roles as Record<string, unknown>) : {}).map(([src, role]) => [src.trim().replace(/^\/+/, ''), role] as const);
+  for (const [src, role] of asked) {
     if (!ROLES.includes(role as RefRole)) throw new Error(`role of ${src} is one of ${ROLES.join(' | ')}`);
     roles[src] = role as RefRole;
   }
 
-  const project = store.state.project;
+  const project = withFootage(store.state.project, store.state.media);
   const here = boardCards(project, boardId) ?? [];
   const sel = Array.isArray(x.select) ? (x.select as unknown[]).map(str) : pl.get().sel;
   for (const id of sel) if (!here.some((c) => c.id === id)) throw new Error(`no card [${id}] on this board`);
-  const n = Math.max(1, Math.min(8, Math.floor(Number(x.count)) || 1));
+  const n = Math.max(1, Math.min(getSetting('gen.maxPerClick'), Math.floor(Number(x.count)) || 1)); // Settings → AI → Generation
   const wish = readWish(x, boardId);
 
   // a video made inside a block is as long as the block, unless the agent names a length (the bar does the same:
@@ -202,15 +204,20 @@ async function buildRequest(x: Record<string, unknown>, boardId: string, what: G
   }
   const params = cleanParams(model.params, values);
 
-  const r = composeRequest(prompt, { project: { plan: project.plan }, boardId, selected: sel, reindex: s.reindex, tagStyle: model.tagStyle }, model.slots, roles);
-  // generated cards the person has not approved are only used as references once the person has said so
+  const r = composeRequest(prompt, { project: { plan: project.plan }, boardId, selected: sel, reindex: s.reindex, tagStyle: model.tagStyle, spoken: what === 'audio' }, model.slots, roles);
+  // a use for a picture that is not in the request, or that the model has no place for, would be dropped without a word
+  const wrong = badRoles(asked as (readonly [string, RefRole])[], r.refs, model.slots, model.id);
+  if (wrong) throw new Error(wrong);
+  const name = mediaName(x.name);
+  const spec: GenSpec = { what, gateway: gw.id, model: model.id, prompt: r.text, template: prompt, refs: r.refs, params, from: { board: boardId, cards: sel, named: r.direct, used: r.usedCards }, ...(name ? { name } : {}), invalid: [...new Set(r.invalid.map((i) => i.token))], tagStyle: model.tagStyle, ...(what === 'audio' ? { voices: voicesIn(r.text, voiceCards(project, boardId)) } : {}) };
+  const rejected = rejectedIn(project, spec);
+  // generated cards the person has not approved (and any they rejected) are only used as references once the person has said so
   if (x.use_unapproved !== true) {
-    const bad = unapprovedAmong(r.usedCards.map((u) => ({ board: u.board, id: u.card })), r.refs.map((q) => q.src));
+    const bad = unapprovedAmong([...r.usedCards.map((u) => ({ board: u.board, id: u.card })), ...rejected.map((q) => ({ board: q.board, id: q.card }))], r.refs.map((q) => q.src));
     if (bad.length) throw confirmUnapproved(bad);
   }
-  const spec: GenSpec = { what, gateway: gw.id, model: model.id, prompt: r.text, template: prompt, refs: r.refs, params, from: { board: boardId, cards: sel }, invalid: [...new Set(r.invalid.map((i) => i.token))], tagStyle: model.tagStyle };
   const pv = await fetchPreview(spec);
-  return { what, prompt, gw, model, listKey, pkey, values, roles, sel, n, r, spec, pv, named: !!wantGw, lengthNamed: named, fitted, wish };
+  return { rejected, what, prompt, gw, model, listKey, pkey, values, roles, sel, n, r, spec, pv, named: !!wantGw, lengthNamed: named, fitted, wish };
 }
 type Built = Awaited<ReturnType<typeof buildRequest>>;
 
@@ -222,6 +229,7 @@ function describe(b: Built): string[] {
   const total = timesCost(pv.cost, n);
   return [
     `${gw.id} (${gw.paid ? 'PAID' : 'free'}) · ${model.id} · ${what}${n > 1 ? ` × ${n}` : ''}`,
+    b.spec.name ? `file name: ${b.spec.name} (with a few extra characters if that is taken)` : 'file name: none given, so it is called after the prompt. Next time pass name (short and telling, e.g. scene2-shot3-wide): it keeps the media organised',
     `cost: ${total ? `${money(total)}${total.estimated ? ' (estimate)' : ''}` : (pv.cost?.note ?? 'no price known')}`,
     `expected time once sent: ${pv.expect ? `about ${span(pv.expect.ms)}${n > 1 ? ' (the requests run side by side)' : ''}, from ${pv.expect.n} earlier ${what}${pv.expect.n === 1 ? '' : 's'} like it` : 'unknown (none like it was made yet)'}`,
     `prompt as written: ${prompt}`,
@@ -231,6 +239,7 @@ function describe(b: Built): string[] {
     ...(pv.shape.aspect || pv.shape.resolution || pv.shape.duration || pv.shape.width ? [`shape: ${[pv.shape.width && `${pv.shape.width}×${pv.shape.height}`, pv.shape.aspect, pv.shape.resolution, pv.shape.duration && `${pv.shape.duration} s`].filter(Boolean).join(' · ')}`] : []),
     ...pv.errors.map((e) => `ERROR (it cannot be sent as it is): ${e}`),
     ...r.invalid.map((i) => `UNRESOLVED: ${i.why}`),
+    ...b.rejected.map((q) => `REJECTED REFERENCE (shown to the person in red): ${q.why}`),
     ...pv.warnings.map((w) => `warning: ${w}`),
   ];
 }
@@ -239,7 +248,7 @@ const refPictures = (b: Built) => b.r.refs.filter((q) => q.role !== 'off' && med
 export async function prepareGeneration(x: Record<string, unknown>, boardId: string, ctx?: ToolCtx): Promise<AgentResult> {
   const waitSecs = waitOf(x.wait);
   const what = asWhat(x.what);
-  if (!what) throw new Error('what is "image" or "video"');
+  if (!what) throw new Error('what is "image", "video" or "audio"');
   const b = await buildRequest(x, boardId, what);
   const { gw, pv } = b;
   const [{ ticket, card }] = putProposals([b], boardId, `${actorName()} proposed a ${what} generation`);
@@ -268,6 +277,7 @@ function putProposals(built: Built[], boardId: string, label: string): { ticket:
   const items = built.map((b, i) => ({ card: cards[i], ticket: tickets[i].id, spec: b.spec, preview: b.pv, count: b.n, gateway: b.gw.label, paid: !!b.gw.paid, nowhere: b.r.invalid.map((v) => v.why), status: 'ready' as const }));
   const open = batch.get();
   if (open?.board === boardId) { batch.add(items); } else batch.open({ board: boardId, items });
+  chimeRequest();
   return tickets.map((t, i) => ({ ticket: t.id, card: cards[i] }));
 }
 
@@ -286,9 +296,10 @@ async function afterPrepare(ids: string[], waitSecs: number, ctx: ToolCtx | unde
   return { ...r, images: [...(r.images ?? []), ...images].slice(0, 4), summary: r.summary === 'generation finished' ? 'generation finished' : summary };
 }
 
-const MAX_BATCH = 20;
+/** items in one batch at most (Settings → AI → Agents & MCP) */
+const maxBatch = () => getSetting('mcp.batchMax');
 /** "PICTURE", "VIDEO" or "PICTURE AND VIDEO": what a batch holds */
-const kinds = (bs: Built[]) => [...new Set(bs.map((b) => (b.what === 'video' ? 'VIDEO' : 'PICTURE')))].join(' AND ');
+const kinds = (bs: Built[]) => [...new Set(bs.map((b) => (b.what === 'video' ? 'VIDEO' : b.what === 'audio' ? 'AUDIO' : 'PICTURE')))].join(' AND ');
 
 /** several requests at once (pictures and / or videos): each is built exactly as plan_prepare_generation builds one (the same parameters, the
  *  same references and roles, the same checks), none is sent; the editor shows them as tabs of one dialog, where each
@@ -297,7 +308,7 @@ export async function prepareBatch(x: Record<string, unknown>, boardId: string, 
   const waitSecs = waitOf(x.wait);
   const items = Array.isArray(x.items) ? (x.items as unknown[]) : [];
   if (!items.length) throw new Error('items is empty: give at least one { prompt, … }');
-  if (items.length > MAX_BATCH) throw new Error(`at most ${MAX_BATCH} items at once (${items.length} given)`);
+  if (items.length > maxBatch()) throw new Error(`at most ${maxBatch()} items at once (${items.length} given)`);
   const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
   const base = obj(x.params);
   const built: Built[] = [];
@@ -305,7 +316,7 @@ export async function prepareBatch(x: Record<string, unknown>, boardId: string, 
   for (const [i, it] of items.entries()) {
     const item = obj(it);
     const what = asWhat(item.what);
-    if (!what) throw new Error(`item ${i + 1}: what is required: "image" or "video"`);
+    if (!what) throw new Error(`item ${i + 1}: what is required: "image", "video" or "audio"`);
     const merged = { gateway: x.gateway, model: x.model, use_unapproved: x.use_unapproved, after: x.after ?? x.near, block: x.block, ...item, params: { ...base, ...obj(item.params) } };
     try { built.push(await buildRequest(merged, boardId, what)); } catch (e) { throw new Error(`item ${i + 1}: ${e instanceof Error ? e.message : e}`); }
   }
@@ -315,8 +326,10 @@ export async function prepareBatch(x: Record<string, unknown>, boardId: string, 
 
   const paid = built.some((b) => b.gw.paid);
   const usd = built.reduce((t, b) => t + (timesCost(b.pv.cost, b.n)?.usd ?? 0), 0);
+  const eleven = built.reduce((t, b) => t + (timesCost(b.pv.cost, b.n)?.elevenCredits ?? 0), 0);
+  const all = [usd ? `$${usd.toFixed(2)}` : '', eleven ? `${eleven.toLocaleString('en')} ElevenLabs credits` : ''].filter(Boolean).join(' + ');
   const request = [
-    ...(paid ? [`PAID: ${usd ? `about $${usd.toFixed(2)} for all of them` : 'no total price known'}`] : []),
+    ...(paid ? [`PAID: ${all ? `about ${all} for all of them` : 'no total price known'}`] : []),
     ...built.flatMap((b, i) => [`--- ${i + 1} of ${built.length} (request ${tickets[i].id}, card [${made[i].card}])`, ...describe(b), ...(b.wish ? [`placement: ${wishText(b.wish)}`] : [])]),
   ];
   const images = built.flatMap(refPictures).slice(0, 4);

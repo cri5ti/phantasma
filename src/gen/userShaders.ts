@@ -12,10 +12,12 @@
 //   // @blend screen                              the blend mode of a new generator clip
 //   // @travel                                    adds speed / drive / driveAmount params; uTravel runs on them
 //   // @mipmaps                                   the input pictures get mipmaps (textureLod blurs)
-//   // @param <key> <number|int|color|bool|select> <default> [min max [step]] [options=a,b,c] [group=Look] [label="…"] [hint="…"] [static]
+//   // @param <key> <number|int|color|bool|select> <default> [min max [step]] [options=a,b,c] [group=Look] [label="…"] [hint="…"] [static] [integrate]
+//        integrate: for a rate (a speed). u_<key>Phase is its keys added up over time: use it where `uTime * u_<key>` would jump
 //        → uniform float u_<key>   (color → vec4 u_<key>, bool → 0/1, select → the option's index)
-//   // @tex   <name> <media id or path> [wrap=clamp|repeat|mirror] [label="…"]
+//   // @tex   <name> <media id or path> [wrap=clamp|repeat|mirror] [optional=yes] [label="…"]
 //        → uniform sampler2D t_<name>; uniform vec2 t_<name>_size;   (inspector: media picker, param "tex_<name>")
+//        optional=yes: the shader runs without a picture picked; t_<name>_size is then (0, 0) — test it before sampling
 // Effects read the clip's picture: src(uv) (straight alpha; transparent when used as a generator).
 // Transitions read both clips: from(uv), to(uv) — colours multiplied by alpha, so mix() just works — and uProgress 0…1.
 // uRes is the picture's size and uPx its pixels per stage pixel (write sizes as `12.0 * uPx` so proxies look alike).
@@ -69,6 +71,7 @@ interface TexDecl {
   name: string;
   def: string;
   wrap: Wrap;
+  optional: boolean;
   label?: string;
 }
 
@@ -124,7 +127,8 @@ export function splitOpts(tk: string[]): [string[], Record<string, string>] {
 export function headerParam(pos: string[], opts: Record<string, string>, group: string, line: number): ParamDef | string {
   const [key, type, dflt, min, max, step] = pos;
   if (!key || !type) return `line ${line}: @param needs <key> <type> <default>`;
-  const base = { key, label: opts.label, group: opts.group ?? group, hint: opts.hint, static: pos.includes('static') || 'static' in opts };
+  const base = { key, label: opts.label, group: opts.group ?? group, hint: opts.hint, static: pos.includes('static') || 'static' in opts,
+    ...(pos.includes('integrate') ? { integrate: true, noMod: true } : {}) };
   if (type === 'number' || type === 'float' || type === 'int') {
     return {
       ...base, type: 'number', default: Number(dflt ?? 0),
@@ -188,7 +192,7 @@ function parse(file: string, src: string): Parsed {
     if (tag === 'tex') {
       if (pos.length < 1) return problems.push(`line ${i + 1}: @tex needs a name`);
       const wrap = (opts.wrap ?? 'clamp') as Wrap;
-      textures.push({ name: pos[0], def: pos[1] ?? '', wrap: ['clamp', 'repeat', 'mirror'].includes(wrap) ? wrap : 'clamp', label: opts.label });
+      textures.push({ name: pos[0], def: pos[1] ?? '', wrap: ['clamp', 'repeat', 'mirror'].includes(wrap) ? wrap : 'clamp', optional: /^(yes|true|1)$/i.test(opts.optional ?? ''), label: opts.label });
       return;
     }
     const d = headerParam(pos, opts, 'Shader', i + 1);
@@ -204,6 +208,7 @@ function parse(file: string, src: string): Parsed {
 
   const decls = [
     ...params.map((d) => (d.type === 'color' ? `uniform vec4 u_${d.key};` : `uniform float u_${d.key};`)),
+    ...params.filter((d) => d.integrate).map((d) => `uniform float u_${d.key}Phase;`),
     ...textures.map((t) => `uniform sampler2D t_${t.name}; uniform vec2 t_${t.name}_size;`),
   ].join('\n');
   // a transition writes premultiplied colour like it reads it: the file's main() runs inside one that undoes that
@@ -258,9 +263,10 @@ interface Inputs {
  * which).
  */
 function run(s: Parsed, p: Values, f: FrameCtx, w: number, h: number, io: Inputs, problem?: (msg: string) => void): HTMLCanvasElement | null {
-  const imgs: HTMLImageElement[] = [];
+  const imgs: (HTMLImageElement | null)[] = [];
   for (const t of s.textures) {
     const ref = String(p[`tex_${t.name}`] ?? t.def);
+    if (!ref && t.optional) { imgs.push(null); continue; }
     const img = imageFor(ref);
     if (!img) {
       if (!resolveRef(ref)) problem?.(ref ? `texture "${t.name}": no media "${ref}"` : `pick an image for texture "${t.name}" in the inspector`);
@@ -277,6 +283,7 @@ function run(s: Parsed, p: Values, f: FrameCtx, w: number, h: number, io: Inputs
   return glr.render(s.progId, s.frag, w, h, (u, gl) => {
     setStdUniforms(u, gl, f, w, h, travel);
     setParamUniforms(u, gl, s.uniforms, p);
+    for (const d of s.uniforms) if (d.integrate) gl.uniform1f(u(`u_${d.key}Phase`), Number(p[`${d.key}Phase`] ?? Number(p[d.key]) * f.t) || 0);
     for (const d of s.uniforms) if (d.type === 'select') gl.uniform1f(u(`u_${d.key}`), Math.max(0, d.options!.indexOf(String(p[d.key]))));
     const sec = f.tempo.sectionAt(f.t);
     gl.uniform1f(u('uLayerT'), f.layerT);
@@ -286,9 +293,11 @@ function run(s: Parsed, p: Values, f: FrameCtx, w: number, h: number, io: Inputs
     gl.uniform1f(u('uBarPhase'), Math.min(1, f.beat.sinceBar / (((60 / (sec?.bpm ?? 120)) * (sec?.beatsPerBar ?? 4)) || 1)));
     gl.uniform1f(u('uPx'), io.src ? io.src.px : w / f.W);
     s.textures.forEach((t, i) => {
-      glr.bindTexture(i, imgs[i], t.wrap);
+      const img = imgs[i];
+      if (img) glr.bindTexture(i, img, t.wrap);
+      else glr.bindEmpty(i);
       gl.uniform1i(u(`t_${t.name}`), i);
-      gl.uniform2f(u(`t_${t.name}_size`), imgs[i].naturalWidth, imgs[i].naturalHeight);
+      gl.uniform2f(u(`t_${t.name}_size`), img?.naturalWidth ?? 0, img?.naturalHeight ?? 0);
     });
     const unit = s.textures.length;
     if (io.pair) {

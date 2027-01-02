@@ -1,9 +1,10 @@
 // The storyboard as a composition (spec: design/script.md "Storyboard"). One comp per project, `kind: 'storyboard'`:
 //
 //   Scenes    one `block` clip per scene (`params.kind: 'scene'`), as long as the scene
-//   Action    a `block` clip per action paragraph that was given a time (`params.kind: 'action'`; one that was not has no
-//             clip) and one per label, a centered line `> he stands up <` (`params.kind: 'label'`, drawn mid-picture)
+//   Action    a `block` clip per action paragraph that was given a time (`params.kind: 'action'`; one that was not has no clip)
 //   Dialogue  one `dialogue` clip per spoken line
+//   (a picture track) a `block` clip per label, a centered line `> he stands up <` (`params.kind: 'label'`, drawn in italics along the
+//             top of the picture): on the track it was put on, else the one the other labels are on, else the Text track
 //
 // Every clip remembers the script line it follows (`Layer.script = { node, line }`; the scene itself is line −1) and the
 // text it was last in step with (`params.text`), so a text edit can be answered with a *word delta*: words kept, removed,
@@ -13,18 +14,19 @@
 //
 // All pure: a comp in, a comp out (nothing is mutated). The editor wraps the result in one `store.edit`.
 import {
-  DEFAULT_PACE, extract, insertItem, isOverlay, MIN_ACTION, removeItem, resizeItem, retime, seed, settleActions, wordDelta, wordsOf,
-  type Item, type Layout, type Pace, type Ripple, type Scene, type SceneLayout,
+  DEFAULT_PACE, DEFAULT_TIMING, extract, insertItem, isOverlay, removeItem, resizeItem, retime, seed, settleActions, wordDelta, wordsOf,
+  type Item, type Layout, type Pace, type Ripple, type Scene, type SceneLayout, type Timing,
 } from './storyboard';
 import { adaptWords, formatWords, parseWords, scaleWords, seedWords, tokensOf } from './storyboardWords';
-import { followAnchors, isPicture, packPictures, sortTracks } from './storyboardPics';
+import { followScenes } from './storyboardPics';
+import { isPicTrackId, labelTrackOf, SB_TRACK, sortTracks, TEXT_TRACK } from './storyboardTracks';
 import type { ScriptNode } from './script';
 import type { Comp, Layer, Project, Track } from './types';
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const uid = (p: string) => `${p}${Math.random().toString(36).slice(2, 8)}`;
 
-export const SB_TRACK = { scene: 'sb_scene', action: 'sb_action', dialogue: 'sb_dialogue', pictures: 'sb_pic' } as const;
+export { SB_TRACK };
 const TRACKS: Track[] = [
   { id: SB_TRACK.scene, name: 'Scenes' },
   { id: SB_TRACK.action, name: 'Action' },
@@ -33,22 +35,32 @@ const TRACKS: Track[] = [
 ];
 
 export const isStoryboard = (c: { kind?: string } | null | undefined): boolean => c?.kind === 'storyboard';
-/** the project's storyboard comp (there is one at most) */
-export const storyboardOf = (p: Pick<Project, 'comps'>): Comp | undefined => p.comps?.find((c) => c.kind === 'storyboard');
+/** the project's storyboard master: its settings, and the scene comps in order (core/storyboardScenes.ts; there is one at most) */
+export const storyboardOf = (p: Pick<Project, 'comps'>): Comp | undefined => p.comps?.find((c) => c.kind === 'storyboard' && typeof c.storyboard?.scene !== 'string');
 
 export interface SyncOpts {
   pace?: Pace;
+  /** the pauses and least lengths (the project's: Settings → Project → Lyrics → Script timing); default DEFAULT_TIMING */
+  timing?: Timing;
   /** the speaker's colour (the script's registry) */
   colorOf?: (speaker: string) => string;
   /** the ripple edit mode (default: the comp's, else on) */
   ripple?: boolean;
+  /** the script as it was at the last sync: with it the paragraphs nobody timed are known too, so a timed paragraph that is
+   *  rewritten or deleted is not mistaken for one of them (its time would jump to the first untimed paragraph near it) */
+  prev?: ScriptNode[];
+  /** the scenes (their script nodes) that were made longer or shorter by hand: their pictures are scaled with them (any other scene's
+   *  pictures keep their place from its start) */
+  scale?: Set<string>;
 }
 
 const hue = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; };
 /** the colour a speaker has when the registry has none */
 export const speakerColor = (speaker: string) => `hsl(${hue(speaker.toUpperCase())} 62% 68%)`;
 
-const paceOf = (c: Comp, o: SyncOpts): Pace => o.pace ?? c.storyboard?.pace ?? DEFAULT_PACE;
+const paceOf = (c: Comp, o: SyncOpts): Pace => withTiming(o.pace ?? c.storyboard?.pace ?? DEFAULT_PACE, o);
+/** a pace with the timing to use (the options', else the pace's own, else the defaults) */
+export const withTiming = (p: Pace, o: SyncOpts): Pace => ({ speech: p.speech, reading: p.reading, timing: o.timing ?? p.timing ?? DEFAULT_TIMING });
 const rippleOf = (c: Comp, o: SyncOpts): Ripple => ({ on: o.ripple ?? c.storyboard?.ripple !== false });
 
 // ---- reading the comp back as a layout --------------------------------------------------------------------------------
@@ -103,29 +115,37 @@ export function readLayout(comp: Comp): Layout {
 
 type Op = { op: 'keep'; i: number; k: number; rewrite?: boolean } | { op: 'del'; i: number } | { op: 'ins'; k: number };
 
-/** how alike two items are (0…1): the same kind, and the share of words they have in common */
+/** items less alike than this are not the same item */
+const ALIKE = 0.34;
+
+/** how alike two items are (0…1; 0 when they cannot reach ALIKE): the same kind, and the share of words they have in common */
 function alike(a: Item, b: Item): number {
   if (a.kind !== b.kind) return 0;
   if (a.text === b.text) return 1;
-  const d = wordDelta(a.text, b.text);
-  const n = Math.max(wordsOf(a.text).length, wordsOf(b.text).length);
-  return n ? d.kept / n : 0;
+  const na = wordsOf(a.text).length, nb = wordsOf(b.text).length, n = Math.max(na, nb);
+  // the words in common are at most the shorter one's: too few to match (ALIKE), so the word by word comparison is not needed
+  if (!n || Math.min(na, nb) / n < ALIKE) return 0;
+  return wordDelta(a.text, b.text).kept / n;
 }
 
 /** an order-preserving matching of the old items to the new ones: best total likeness, then lines that were rewritten
  *  (nothing in common) are paired by place when the same number of the same kind sit between two matches */
 export function matchItems(before: Item[], after: Item[]): Op[] {
   const n = before.length, m = after.length;
-  const sim = before.map((a) => after.map((b) => alike(a, b)));
+  // the items at the start that did not change are matched as they are (never worse than any other matching): comparing every
+  // item with every other is slow, and most scenes did not change at all
+  let same = 0;
+  while (same < n && same < m && before[same].kind === after[same].kind && before[same].text === after[same].text) same++;
+  const sim = before.map((a, i) => (i < same ? [] : after.map((b, k) => (k < same ? 0 : alike(a, b)))));
   const best = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let k = m - 1; k >= 0; k--) {
-    const s = sim[i][k] >= 0.34 ? sim[i][k] + best[i + 1][k + 1] : -1;
+  for (let i = n - 1; i >= same; i--) for (let k = m - 1; k >= same; k--) {
+    const s = sim[i][k] >= ALIKE ? sim[i][k] + best[i + 1][k + 1] : -1;
     best[i][k] = Math.max(best[i + 1][k], best[i][k + 1], s);
   }
-  const ops: Op[] = [];
-  let i = 0, k = 0;
+  const ops: Op[] = Array.from({ length: same }, (_, j): Op => ({ op: 'keep', i: j, k: j }));
+  let i = same, k = same;
   while (i < n || k < m) {
-    if (i < n && k < m && sim[i][k] >= 0.34 && best[i][k] === sim[i][k] + best[i + 1][k + 1]) { ops.push({ op: 'keep', i, k }); i++; k++; }
+    if (i < n && k < m && sim[i][k] >= ALIKE && best[i][k] === sim[i][k] + best[i + 1][k + 1]) { ops.push({ op: 'keep', i, k }); i++; k++; }
     else if (i < n && (k >= m || best[i][k] === best[i + 1][k])) { ops.push({ op: 'del', i }); i++; }
     else { ops.push({ op: 'ins', k }); k++; }
   }
@@ -176,8 +196,9 @@ function pack(l: Layout) {
 }
 
 /** the layout the comp holds, answered to the script as it is now (word delta per line, ripple per `ripple`) */
-export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple: Ripple): Layout {
+export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple: Ripple, prev?: ScriptNode[]): Layout {
   const scenes = extract(nodes);
+  const was = prev ? new Map(extract(prev).map((s) => [s.node, s])) : null;
   let L: Layout = { total: old.total, scenes: old.scenes.map((s) => ({ ...s, items: s.items.map((p) => ({ ...p })) })) };
   // every scene the script still has: its items follow the lines
   for (const sc of scenes) {
@@ -186,7 +207,14 @@ export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple:
     const cur = L.scenes[si];
     cur.scene = { ...sc, items: [] };
     // in script order (an action paragraph or a label may sit anywhere in time)
-    const before = cur.items.map((p) => p.item).sort((a, b) => a.index - b.index);
+    const timed = cur.items.map((p) => p.item).sort((a, b) => a.index - b.index);
+    // every paragraph as it was, when the clips agree with the old text (else only the timed ones are known)
+    let before = timed;
+    const oldItems = was?.get(sc.node)?.items;
+    if (oldItems) {
+      const mapped = oldItems.map((pi) => timed.find((t) => t.index === pi.index && t.kind === pi.kind && t.text === pi.text));
+      if (timed.every((t) => mapped.includes(t))) before = oldItems.map((pi, k) => mapped[k] ?? pi);
+    }
     // a scene that ends where its last item does stays that way (a shorter line shortens it); one with dead space at its end keeps it
     const endOf = (s: SceneLayout) => s.items.reduce((m, p) => Math.max(m, p.start + p.dur), s.start);
     const tight = ripple.on && cur.items.length > 0 && Math.abs(endOf(cur) - (cur.start + cur.dur)) < 2e-3;
@@ -199,6 +227,7 @@ export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple:
         if (ii >= 0) L = removeItem(L, si, ii, ripple);
       } else if (o.op === 'keep') {
         const ii = at(o.i);
+        if (ii < 0) continue; // a paragraph nobody timed
         const nu = sc.items[o.k];
         const p = L.scenes[si].items[ii];
         const was = before[o.i];
@@ -220,7 +249,7 @@ export function syncLayout(old: Layout, nodes: ScriptNode[], pace: Pace, ripple:
           const j = L.scenes[si].items.findIndex((p) => p.item === sc.items[k]);
           if (j >= 0) { after = j; break; }
         }
-        L = insertItem(L, si, after, nu, pace, ripple, nu.kind === 'label' ? MIN_ACTION : undefined);
+        L = insertItem(L, si, after, nu, pace, ripple, nu.kind === 'label' ? (pace.timing ?? DEFAULT_TIMING).minAction : undefined);
       }
     }
     if (tight && L.scenes[si].items.length) L.scenes[si].dur = r3(endOf(L.scenes[si]) - L.scenes[si].start);
@@ -279,6 +308,9 @@ export function writeLayout(comp: Comp, L: Layout, o: SyncOpts = {}): Comp {
   // without a registry to ask, a speaker keeps the colour the clip has
   const colorOf = (sp: string, old?: Layer) => (o.colorOf ? o.colorOf(sp) : old && old.params.speaker === sp && typeof old.params.color === 'string' ? old.params.color : speakerColor(sp));
   const byId = new Map(comp.layers.map((l) => [l.id, l]));
+  const trackIds = new Set(comp.tracks.map((t) => t.id));
+  /** where a label with no track of its own goes (asked once) */
+  let labelTo: string | undefined;
   const keep = new Set<string>();
   const layers: Layer[] = [];
   const base = (id: string | undefined, gen: 'block' | 'dialogue', track: string, name: string, start: number, dur: number): Layer => {
@@ -293,7 +325,8 @@ export function writeLayout(comp: Comp, L: Layout, o: SyncOpts = {}): Comp {
   };
   for (const s of L.scenes) {
     const sides = sidesOf(s.scene.items.length ? s.scene.items : s.items.map((p) => p.item));
-    const hasContent = s.scene.kind !== 'chapter' && (s.dur > 0 || s.items.length > 0);
+    // a chapter heading has no clip of its own, unless something is written under it before its first scene (it times that like a scene)
+    const hasContent = s.items.length > 0 || (s.scene.kind !== 'chapter' && s.dur > 0);
     if (hasContent) {
       const l = base(s.layer, 'block', SB_TRACK.scene, s.scene.title || 'Scene', s.start, s.dur);
       l.script = { node: s.scene.node, line: -1 };
@@ -308,7 +341,10 @@ export function writeLayout(comp: Comp, L: Layout, o: SyncOpts = {}): Comp {
       const it = p.item;
       const id = p.layer;
       if (it.kind === 'action' || it.kind === 'label') {
-        const l = base(id, 'block', SB_TRACK.action, clip(it.text, 48), p.start, p.dur);
+        // a label stays on the picture track it is on (a text over the picture, drawn in the tracks' order)
+        const old = id ? byId.get(id) : undefined;
+        const track = it.kind === 'action' ? SB_TRACK.action : old && isPicTrackId(old.track) && trackIds.has(old.track!) ? old.track! : (labelTo ??= labelTrackOf(comp));
+        const l = base(id, 'block', track, clip(it.text, 48), p.start, p.dur);
         l.script = { node: it.node, line: it.index };
         l.params.kind = it.kind;
         if (it.kind === 'label') { l.fadeIn = Math.min(0.2, p.dur / 4); l.fadeOut = Math.min(0.2, p.dur / 4); }
@@ -342,23 +378,27 @@ export function writeLayout(comp: Comp, L: Layout, o: SyncOpts = {}): Comp {
   const kept = comp.layers.filter((l) => !keep.has(l.id) && !(l.script && (l.gen === 'dialogue' || l.gen === 'block')));
   const have = new Set(comp.tracks.map((t) => t.id));
   const tracks = [...comp.tracks];
-  for (const t of TRACKS) if (!have.has(t.id)) tracks.push({ ...t });
-  // pictures anchored to an element that moved move with it (free ones stay)
-  const moved = followAnchors(comp.layers, layers, kept);
-  // the storyboard's own tracks sit at the bottom (pictures, then scenes, action, dialogue); other tracks the person added stay above them
+  // the script's tracks are always there; the first picture track only when there is none (the others are the person's)
+  for (const t of TRACKS) if (!have.has(t.id) && (t.id !== SB_TRACK.pictures || !tracks.some((x) => isPicTrackId(x.id)))) tracks.push({ ...t });
+  // the Text track once a label needs it (on top of the picture tracks)
+  if (labelTo === TEXT_TRACK.id && !tracks.some((t) => t.id === TEXT_TRACK.id)) tracks.push({ ...TEXT_TRACK });
+  // pictures keep their place in their scene (scaled with it when it was made longer or shorter by hand)
+  const scale = o.scale?.size ? new Set(comp.layers.filter((l) => l.script?.line === -1 && o.scale!.has(l.script.node)).map((l) => l.id)) : undefined;
+  const moved = followScenes(comp.layers, layers, kept, scale);
+  // the picture tracks below, in the person's order; the script's (scenes, action, dialogue) on top
   const out: Comp = { ...comp, tracks: sortTracks(tracks), layers: [...layers, ...moved] };
   out.duration = Math.max(1, r3(Math.max(L.total, ...moved.map((l) => l.end))));
-  return moved.some(isPicture) ? packPictures(out) : out;
+  return out;
 }
 
 // ---- entry points ---------------------------------------------------------------------------------------------------
 
 /** a new storyboard comp seeded from the script: the estimate lays the scenes and lines out once */
 export function newStoryboard(nodes: ScriptNode[], o: SyncOpts = {}, name = 'Storyboard'): Comp {
-  const pace = o.pace ?? DEFAULT_PACE;
+  const pace = withTiming(o.pace ?? DEFAULT_PACE, o);
   const empty: Comp = {
     id: uid('c'), name, duration: 1, tracks: TRACKS.map((t) => ({ ...t })), layers: [], kind: 'storyboard',
-    background: '#0d0d12', storyboard: { pace, ripple: true },
+    background: '#0d0d12', storyboard: { pace: { speech: pace.speech, reading: pace.reading }, ripple: true }, // the timing stays the project's
   };
   return writeLayout(empty, settleActions(seed(extract(nodes), pace)), o);
 }
@@ -366,7 +406,7 @@ export function newStoryboard(nodes: ScriptNode[], o: SyncOpts = {}, name = 'Sto
 /** the comp after the script changed: words kept / removed / inserted decide what happens to each line's time.
  *  Returns the same object when nothing changes. */
 export function syncStoryboard(comp: Comp, nodes: ScriptNode[], o: SyncOpts = {}): Comp {
-  const L = syncLayout(readLayout(comp), nodes, paceOf(comp, o), rippleOf(comp, o));
+  const L = syncLayout(readLayout(comp), nodes, paceOf(comp, o), rippleOf(comp, o), o.prev);
   const next = writeLayout(comp, L, o);
   return JSON.stringify(next) === JSON.stringify(comp) ? comp : next;
 }

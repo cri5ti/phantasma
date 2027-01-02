@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "phantasma for ChatGPT",
+  "version": "0.2.0",
+  "description": "Pastes phantasma's picture requests into ChatGPT, one at a time, and brings the pictures back.",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["http://localhost/*", "http://127.0.0.1/*", "https://chatgpt.com/*", "https://*.oaiusercontent.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{ "matches": ["https://chatgpt.com/*"], "js": ["content.js"], "run_at": "document_idle" }],
+  "action": { "default_title": "phantasma", "default_popup": "popup.html" }
+}

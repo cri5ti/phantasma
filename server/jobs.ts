@@ -17,6 +17,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { PastJob } from '../src/core/jobs';
 import { currentProject } from './context';
+import { childEnv, setting } from './settings';
+import { hourly, trimJobsHistory } from './retention';
 
 export type JobState = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
@@ -67,8 +69,9 @@ export interface Tracked {
   finish: (error?: string) => void;
 }
 
-/** how many jobs of a lane run at once: the models of different jobs would fight for the GPU and its memory */
-const LANES: Record<string, number> = { gpu: 1 };
+/** how many jobs of a lane run at once: the models of different jobs would fight for the GPU and its memory
+ *  (Settings → Machine → Performance, read each time jobs are started) */
+const LANES: Record<string, () => number> = { gpu: () => setting('perf.gpuJobs') };
 const KEEP_DONE_MS = 60_000;
 
 interface Job extends JobView {
@@ -77,6 +80,8 @@ interface Job extends JobView {
   stepNo: number;
   stepCount: number;
   proc: ChildProcess | null;
+  /** the environment its steps run in (childEnv, taken when the job was asked for) */
+  env?: NodeJS.ProcessEnv;
   cancelFn?: () => void;
   /** first progress line of the current step: the rate (and so the ETA) is measured from it */
   p0: { t: number; done: number } | null;
@@ -102,6 +107,7 @@ class Jobs {
       const file = historyFile(j.project);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, `${JSON.stringify(past)}\n`);
+      hourly(j.project, 'jobs-history', trimJobsHistory); // lines older than Settings → Project → Storage → Keep says go
     } catch (e) { console.error('[jobs] history', e); }
   }
 
@@ -166,6 +172,7 @@ class Jobs {
   spawn(spec: SpawnSpec): number {
     const j = this.mk(spec.kind, spec.title, spec.lane ?? '', spec.meta ?? {}, true);
     j.spec = spec;
+    j.env = childEnv(); // the asking project's .env and settings: the job may start later, from another project's event
     j.steps = [...spec.steps];
     j.stepCount = spec.steps.length;
     this.pump();
@@ -176,7 +183,7 @@ class Jobs {
   private pump() {
     for (const j of this.list) {
       if (j.state !== 'queued' || !j.spec) continue;
-      const limit = LANES[j.lane] ?? Infinity;
+      const limit = LANES[j.lane]?.() ?? Infinity;
       if (this.list.filter((x) => x.state === 'running' && x.lane === j.lane).length >= limit) continue;
       j.state = 'running';
       j.startedAt = Date.now();
@@ -197,7 +204,7 @@ class Jobs {
     let proc: ChildProcess;
     try {
       // its own process group on posix: ffmpeg and friends go down with it on cancel
-      proc = spawn(s.cmd, s.args, { cwd: s.cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+      proc = spawn(s.cmd, s.args, { cwd: s.cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: j.env });
     } catch (e) { return this.end(j, 'error', String(e)); }
     j.proc = proc;
     let buf = '';

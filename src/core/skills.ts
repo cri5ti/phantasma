@@ -1,11 +1,11 @@
 // Skills: markdown instructions invoked as `/name @refs words` on a card or in the AI chat. A text model follows them and
 // writes a prompt (or cards, or a reply). Pure, shared by the editor and the server: what a skill is, how it is invoked,
 // what the model is told about the references, and how its answer is read. Spec: design/skills.md
-import { maskCode } from './cardMarkdown';
+import { maskCode, picLinks } from './cardMarkdown';
 import { focusCards, mediaOf, noteMarks, promptPlace, refTag, type GenCardOut, type GenWhat, type Invalid, type Media } from './gen';
 import { namesOf, type Place } from './planNames';
 import { cardLabel, outgoing } from './lyricBoard';
-import { boardCards, cardFiles, handleOf, isBox, mentionSplit, promptText } from './plan';
+import { boardCards, cardFiles, handleOf, isBox, mentionSplit, ownText, promptText } from './plan';
 import { sheetToText } from './sheet';
 import type { BoardItem, CardAsk, CardSkill, Project, SkillAnswer, SkillQuestion } from './types';
 
@@ -63,7 +63,7 @@ export const AI_SKILL: Skill = {
   instructions: 'The request is an instruction from the person using the board. Carry it out as written, working from the references and background that come with it. Add nothing that was not asked for.',
 };
 /** a request with no words (pictures alone don't say what to do) */
-export const noWords = (args: string) => !args.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '').trim();
+export const noWords = (args: string) => !args.replace(picLinks(), '').trim();
 
 /** the skills that can be called by name: one per name (project over global over starter over built in) */
 export const activeSkills = (list: Skill[]) => {
@@ -101,6 +101,9 @@ export function invocationOf(text: string | undefined, known?: (name: string) =>
   const args = `${text.slice(0, at)}${text.slice(at + token.length)}`.split('\n').map((l) => l.trim()).join('\n').trim();
   return { name: hit[1], at, token, args };
 }
+
+/** in a request to a skill (`calls`), `@card` and the song's built-ins stand for something */
+export const skillWord = (name: string, calls: boolean) => calls && (isBuiltin(name) || name.toLowerCase() === 'card');
 
 /** what has been typed of a skill's name, with the caret after it (null: not typing one) */
 export const slashAt = (before: string): string | null => /(?:^|\n)[ \t]*\/([\p{L}\p{N}_-]*)$/u.exec(before)?.[1] ?? null;
@@ -162,6 +165,8 @@ export interface SkillContext {
   refs: { src: string; from: string }[];
   /** files that go on the result card, because the words can only name them by number */
   carry: string[];
+  /** the cards that fed it */
+  used: { board: string; card: string }[];
   invalid: Invalid[];
   /** the words bring nothing with them: no references, no background, no built-ins */
   bare: boolean;
@@ -179,7 +184,7 @@ export function builtinText(p: ContextProject, what: Builtin): string {
   return s ? `Sections of the song:\n${s}` : '';
 }
 
-const wordsOf = (c: BoardItem) => [promptText(c.text).trim(), c.camera?.trim() ? `Camera: ${c.camera.trim()}` : ''].filter(Boolean).join('\n');
+const wordsOf = (c: BoardItem) => [promptText(ownText(c)).trim(), c.camera?.trim() ? `Camera: ${c.camera.trim()}` : ''].filter(Boolean).join('\n');
 const AT_TAG = /(?<![\p{L}\p{N}_@])@(image|video|audio)_?([1-9]\d*)(?![\p{L}\p{N}_-])/giu;
 const LINKED = /\[\[([^\]\n]{1,80})\]\]/g;
 const usable = (c: BoardItem | undefined): c is BoardItem => !!c && !isBox(c) && c.kind !== 'ref' && !c.gen && !c.ask;
@@ -222,7 +227,7 @@ export function skillContext(o: ContextOpts): SkillContext {
   // what the request names
   const builtins = new Set<Builtin>(o.context ?? []);
   const asked = new Set<Builtin>();
-  const args = o.args.replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, '');
+  const args = o.args.replace(picLinks(), '');
   const masked = maskCode(args);
   let at = 0;
   let wantsCard = false;
@@ -337,7 +342,7 @@ export function skillContext(o: ContextOpts): SkillContext {
     background.length ? `Background (no token: use what it says):\n${background.join('\n')}` : '',
     ...song,
   ].filter(Boolean).join('\n\n');
-  return { text, refs, carry, invalid: [...invalid.values()], bare: !lines.length && !background.length && !song.length };
+  return { text, refs, carry, used: used.map((u) => ({ board: u.board, card: u.card.id })), invalid: [...invalid.values()], bare: !lines.length && !background.length && !song.length };
 }
 
 /** the message with the list of the files that go along, in the order they are attached */

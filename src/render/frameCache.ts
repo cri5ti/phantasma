@@ -5,12 +5,16 @@
 //   disk    JPEG files in the project's _phantasma/fcache/ (encoded and uploaded by cache.worker.ts), so a cache survives
 //           a reload; read back on demand. Frames wait in memory for their turn to be written; while they wait they are
 //           the last to be dropped.
+import { SETTINGS } from '../core/settings';
+
 export class FrameCache {
   private mem = new Map<string, { bmp: ImageBitmap; bytes: number; used: number }>();
   private memBytes = 0;
   private tick = 0;
   /** names on disk (key → stored) */
   private disk = new Set<string>();
+  /** the disk folder's size, as the server last said (-1: not known) */
+  private diskBytes = -1;
   private loading = new Map<string, Promise<ImageBitmap | null>>();
   private worker: Worker | null = null;
   /** frames waiting to be written (in order), and how many the worker has now */
@@ -24,14 +28,18 @@ export class FrameCache {
   private ver = 0;
   private bumpTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private o: { api: string; files: string; budget?: number; diskBudget?: number; persist?: boolean }) {}
+  constructor(private o: { api: string; files: string; budget?: number; diskBudget?: number; persist?: boolean; quality?: number }) {}
 
+  // (the editor sets these from Settings → Playback & render → Preview & cache; until then, the settings' defaults)
   /** bytes of frames kept in memory at most */
-  get budget() { return this.o.budget ?? 2 * 1024 ** 3; }
+  get budget() { return this.o.budget ?? SETTINGS['cache.memGB'].def * 1024 ** 3; }
   set budget(b: number) { this.o.budget = b; this.evict(); }
   /** bytes of frames kept on disk at most (the server drops the oldest files past it) */
-  get diskBudget() { return this.o.diskBudget ?? 4 * 1024 ** 3; }
+  get diskBudget() { return this.o.diskBudget ?? SETTINGS['cache.diskGB'].def * 1024 ** 3; }
   set diskBudget(b: number) { this.o.diskBudget = b; }
+  /** JPEG quality of the frames written to disk (0…1) */
+  get quality() { return this.o.quality ?? SETTINGS['cache.jpegQuality'].def / 100; }
+  set quality(q: number) { this.o.quality = q; }
 
   /** changes whenever frames come or go (the timeline's green bar redraws) */
   get version() { return this.ver; }
@@ -48,7 +56,9 @@ export class FrameCache {
     try {
       const r = await fetch(`${this.o.api}/list`);
       if (!r.ok) return;
-      const names: string[] = (await r.json()).files ?? [];
+      const j = await r.json();
+      const names: string[] = j.files ?? [];
+      if (typeof j.bytes === 'number') this.diskBytes = j.bytes;
       this.disk = new Set(names.map((n) => n.replace(/\.jpg$/, '')));
       this.bump();
     } catch { /* no server: memory only */ }
@@ -85,6 +95,15 @@ export class FrameCache {
       this.loading.set(key, p);
     }
     return p;
+  }
+
+  /** the frame as a picture of the caller's own (close it), from disk without taking memory; null when it isn't there */
+  async peek(key: string): Promise<ImageBitmap | null> {
+    if (!this.disk.has(key)) return null;
+    try {
+      const r = await fetch(`${this.o.files}/${key}.jpg`);
+      return r.ok ? await createImageBitmap(await r.blob()) : null;
+    } catch { return null; }
   }
 
   /** keep a frame (the cache owns it from now on); `persist`: also write it to disk */
@@ -131,10 +150,11 @@ export class FrameCache {
       if (!e) { this.queued.delete(key); this.bump(); continue; }
       if (!this.worker) {
         this.worker = new Worker(new URL('./video/cache.worker.ts', import.meta.url), { type: 'module', name: 'frame-cache' });
-        this.worker.onmessage = (m: MessageEvent<{ key: string; ok: boolean }>) => {
+        this.worker.onmessage = (m: MessageEvent<{ key: string; ok: boolean; bytes?: number }>) => {
           this.inflight--;
           this.queued.delete(m.data.key);
           if (m.data.ok) this.disk.add(m.data.key);
+          if (typeof m.data.bytes === 'number') this.diskBytes = m.data.bytes;
           this.bump();
           this.write();
         };
@@ -142,9 +162,27 @@ export class FrameCache {
       this.inflight++;
       const url = new URL(`${this.o.api}/put?name=${encodeURIComponent(key)}.jpg&budget=${Math.round(this.diskBudget)}`, location.href).href;
       // (a copy goes to the worker: the original stays here)
-      createImageBitmap(e.bmp).then((copy) => this.worker!.postMessage({ key, bmp: copy, url }, [copy]))
+      createImageBitmap(e.bmp).then((copy) => this.worker!.postMessage({ key, bmp: copy, url, quality: this.quality }, [copy]))
         .catch(() => { this.inflight--; this.queued.delete(key); this.write(); });
     }
+  }
+
+  /** drop the frames in memory (the ones still waiting to be written go too: they aren't written) */
+  clearMemory() {
+    for (const e of this.mem.values()) e.bmp.close();
+    this.mem.clear();
+    this.memBytes = 0;
+    this.bump();
+  }
+
+  /** drop the frames on disk (and the ones still waiting to be written); memory keeps its own */
+  async clearDisk() {
+    this.disk.clear();
+    this.diskBytes = 0;
+    this.queue = [];
+    this.queued.clear();
+    this.bump();
+    await fetch(`${this.o.api}/clear`, { method: 'POST' }).catch(() => undefined);
   }
 
   /** drop everything (memory and disk) */
@@ -153,14 +191,15 @@ export class FrameCache {
     this.mem.clear();
     this.memBytes = 0;
     this.disk.clear();
+    this.diskBytes = 0;
     this.queue = [];
     this.queued.clear();
     this.bump();
     await fetch(`${this.o.api}/clear`, { method: 'POST' }).catch(() => undefined);
   }
 
-  /** memory in use / frames kept / frames waiting to be written */
-  stats() { return { memBytes: this.memBytes, memFrames: this.mem.size, diskFrames: this.disk.size, writing: this.queued.size }; }
+  /** memory in use / frames kept / the disk folder's size (-1: not known) / frames on disk / frames waiting to be written */
+  stats() { return { memBytes: this.memBytes, memFrames: this.mem.size, diskBytes: this.diskBytes, diskFrames: this.disk.size, writing: this.queued.size }; }
 
   dispose() {
     for (const e of this.mem.values()) e.bmp.close();

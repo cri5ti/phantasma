@@ -51,7 +51,7 @@ const RunLine: React.FC<{ b: BoardItem; at: At; name: string }> = ({ at, name })
   );
 };
 
-const NEXT = { image: { label: 'Generate image…', icon: <L.Image /> }, video: { label: 'Generate video…', icon: <L.Film /> } };
+const NEXT = { image: { label: 'Generate image…', icon: <L.Image /> }, video: { label: 'Generate video…', icon: <L.Film /> }, audio: { label: 'Generate audio…', icon: <L.AudioLines /> } };
 
 /** under a card on a board: what a skill lets you do with it */
 export const SkillFooter: React.FC<{ b: BoardItem; at: At }> = ({ b, at }) => {

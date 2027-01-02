@@ -10,21 +10,29 @@ import { Splitter, usePersistedSize } from '../Resizer';
 import { store, useStore } from '../store';
 import { Arrange, RULER_H, scrollBy, viewWidth, zoomAt, zoomFit } from './Arrange';
 import { engine } from './engine';
-import { FxRack } from './Fx';
+import { AddFx, FxRack } from './Fx';
+import { KeyClockCtx, type KeyClock } from '../ParamField';
+import { Unfiltered } from '../Props';
+import { insp } from '../insp';
+import { copyFromPanel, deletePickedEffects, pasteOntoTrack, readPanelClip, setDawTrack } from '../propClipboard';
 import { Knob, fmtValue } from './Knob';
 import { tip } from '../Tooltip';
 import { alignBest, lyricsTools } from '../lyricsActions';
 import { detachLyrics, followLyrics, transcribeTrack } from './lyrics';
 import { toggleHistory } from '../history/HistoryPanel';
 import {
-  addEmptyTrack, addTracks, blockById, copySelection, dawTempo, deleteSelection, detectTempo, duplicate, dw, editDaw, editTrack, hasSession, listFiles,
-  loadAll, moveTrack, paste, reorderTrack, redetect, removeTrack, selectAll, session, snap, songLength, splitSmart, useDw, useEngine, usesSongTempo,
+  addEmptyTrack, addTracks, blockById, copySelection, dawTempo, dawOf, deleteSelection, detectTempo, duplicate, dw, editDaw, editTrack, hasSession, listFiles,
+  loadAll, moveTrack, openDoc, paste, reorderTrack, redetect, removeTrack, selectAll, session, snap, songLength, splitSmart, useDw, useEngine, usesSongTempo,
   type DawFiles,
 } from './state';
+import { openSongDaw, openStems, takeStart } from './stemMix';
+import { stemDocs } from '../../core/stems';
 import { onTick, startTick, stopTick } from './wave';
 import { writeDawBlocks } from './clipboard';
 import { isWaveSrc, waveIdOf } from '../../core/wave';
 import { bake, edits, openBlock } from '../wave/state';
+import { getSetting, useSetting } from '../settingsStore';
+import { uploadStems } from '../importer';
 import './daw.css';
 
 const fmtClock = (t: number) => {
@@ -58,8 +66,9 @@ function setLoopEdge(edge: 'a' | 'b') {
 
 const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
   useEngine();
-  const daw = useStore((s) => s.project.daw);
+  const daw = useStore(dawOf);
   const hasSongFile = useStore((s) => !!s.project.audio);
+  const mv = useSetting('audio.mainSong');
   const hasSongTempo = useStore((s) => s.project.tempo.length > 0 && !isDawTempo(s.project.tempo));
   const grid = useDw((s) => s.grid);
   const snapOn = useDw((s) => s.snap);
@@ -74,19 +83,21 @@ const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
     if (bars.current) bars.current.textContent = fmtBars(t);
   }), []);
   const own = !usesSongTempo();
+  const doc = useStore((s) => s.stems);
   const loading = daw ? [...new Set(daw.tracks.map((t) => t.src))].filter((s) => engine.status.get(s) === 'loading').length : 0;
   const errors = daw ? daw.tracks.filter((t) => engine.status.get(t.src) === 'error').length : 0;
   const setBpm = (v: number) => { if (v >= 30 && v <= 300) editDaw((d) => { d.bpm = +v.toFixed(3); }, 'daw-bpm'); };
   const drums = daw?.tracks.find((t) => /drum/i.test(t.name)) ?? daw?.tracks.find((t) => /perc/i.test(t.name)) ?? daw?.tracks[0];
   return (
     <div className="dw-header">
+      <SessionPick />
       <button className="dw-tb" onClick={() => engine.seek(dw.get().range?.a ?? 0)} {...tip('To the start', 'Or to the start of the selected range', 'Enter')}><L.SkipBack /></button>
       <button className={`dw-tb play ${engine.playing ? 'on' : ''}`} onClick={togglePlay} {...tip('Play / pause', 'With the loop on and the playhead outside it, playback starts at the loop', 'Space')}>{engine.playing ? <L.Pause /> : <L.Play />}</button>
       <button className={`dw-tb loop ${looping ? 'on' : ''}`} onClick={() => dw.set({ looping: !looping, loop: loop ?? { a: 0, b: songLength() } })}
         {...tip(`Loop${loop ? ` ${fmtBars(loop.a)} → ${fmtBars(loop.b)}` : ''}`, "Follows the selected blocks or range. Drag the ruler's top strip to draw one; I / O set its ends at the playhead", ['L'])}><L.Repeat /></button>
       <span className="dw-pos"><span ref={bars} className="bars">1.1.1</span><span ref={pos} className="clock dim">0:00.00</span></span>
       <span className="sep" />
-      {hasSongTempo ? (
+      {hasSongTempo && !doc ? (
         <label className="chk" title="run the grid on the song's tempo map (Edit stage), or on this session's own bpm">
           <input type="checkbox" checked={!own} onChange={(e) => editDaw((d) => { d.songTempo = e.target.checked; })} /> song tempo
         </label>
@@ -94,11 +105,11 @@ const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
       {own ? (
         <>
           <label className="dw-bpm" title="grid tempo">
-            <input type="number" value={daw?.bpm ?? 120} min={30} max={300} step={0.5} onChange={(e) => setBpm(Number(e.target.value))} onKeyDown={(e) => e.stopPropagation()} /> bpm
+            <input type="number" value={(daw ?? session()).bpm} min={30} max={300} step={0.5} onChange={(e) => setBpm(Number(e.target.value))} onKeyDown={(e) => e.stopPropagation()} /> bpm
           </label>
-          <button className="dw-tb sm" onClick={() => setBpm((daw?.bpm ?? 120) / 2)} title="half tempo">½×</button>
-          <button className="dw-tb sm" onClick={() => setBpm((daw?.bpm ?? 120) * 2)} title="double tempo">2×</button>
-          <select value={daw?.beatsPerBar ?? 4} onChange={(e) => editDaw((d) => { d.beatsPerBar = Number(e.target.value); })} title="beats per bar">
+          <button className="dw-tb sm" onClick={() => setBpm((daw ?? session()).bpm / 2)} title="half tempo">½×</button>
+          <button className="dw-tb sm" onClick={() => setBpm((daw ?? session()).bpm * 2)} title="double tempo">2×</button>
+          <select value={(daw ?? session()).beatsPerBar} onChange={(e) => editDaw((d) => { d.beatsPerBar = Number(e.target.value); })} title="beats per bar">
             {[2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n}/4</option>)}
           </select>
           <button className="dw-tb" disabled={!drums || !engine.peaks.get(drums.src)} onClick={() => drums && detectTempo(drums.src)} {...tip('Detect tempo', `bpm and bar 1 from ${drums?.name ?? 'a stem'}`)}><L.Wand2 /></button>
@@ -130,23 +141,55 @@ const Header: React.FC<{ files: DawFiles | null }> = ({ files }) => {
       <span className="grow" />
       {loading ? <span className="dim">decoding {loading} stem{loading > 1 ? 's' : ''}…</span> : null}
       {errors ? <span className="err">{errors} stem{errors > 1 ? 's' : ''} failed to load</span> : null}
-      <label className="chk dw-tovideo" {...tip('Mix → video', `The Edit stage, audio-reactive layers and the render play this mix${hasSongFile ? ' instead of the song file' : ''}. It's bounced and analysed a moment after you leave the DAW stage`)}>
+      {doc || !mv ? null : <label className="chk dw-tovideo" {...tip('Mix → video', `The Edit stage, audio-reactive layers and the render play this mix${hasSongFile ? ' instead of the song file' : ''}. It's bounced and analysed a moment after you leave the DAW stage`)}>
         <input type="checkbox" checked={!!daw?.toVideo} onChange={(e) => editDaw((d) => { d.toVideo = e.target.checked; })} /> mix → video
-      </label>
-      <button className="dw-tb" onClick={(e) => addTrackMenu(e.clientX, e.clientY, files)} {...tip('Add a track', 'From an audio file in stems/ or the project folder')}><L.Plus /> Track</button>
-      <button className="dw-tb" onClick={() => toggleHistory('daw')} {...tip('History', 'Snapshots of the DAW session (save stable versions, fork, compare) and every action of this session', 'H')}><L.History /></button>
+      </label>}
+      <button className="dw-tb" onClick={(e) => addTrackMenu(e.clientX, e.clientY, files)} {...tip('Add a track', doc ? 'From the computer, this audio’s folder, stems/ or the project folder' : 'From an audio file in stems/ or the project folder')}><L.Plus /> Track</button>
+      <button className="dw-tb" onClick={() => toggleHistory(doc ? 'stems' : 'daw')} {...tip('History', 'Snapshots of the DAW session (save stable versions, fork, compare) and every action of this session', 'H')}><L.History /></button>
     </div>
   );
 };
 
+/** which session is open: the song's, or a stem audio's (one sound on the timeline), with the way back */
+const SessionPick: React.FC = () => {
+  const docs = stemDocs(useStore((s) => s.project)).sort((a, b) => a.name.localeCompare(b.name));
+  const open = useStore((s) => s.stems);
+  if (!docs.length) return null;
+  return (
+    <>
+      {open ? <button className="dw-tb" onClick={() => store.set({ mode: 'edit' })} {...tip('Back to the timeline', 'The clips of this audio play the new mix a moment later')}><L.ArrowLeft /> Timeline</button> : null}
+      <select className={`dw-session ${open ? 'on' : ''}`} value={open ?? ''} title="the session the DAW shows: the song's, or a stem audio's" onChange={(e) => { e.currentTarget.blur(); if (e.target.value) openStems(e.target.value); else openSongDaw(); }}>
+        <option value="">Song</option>
+        <optgroup label="Stem audios">{docs.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</optgroup>
+      </select>
+      <span className="sep" />
+    </>
+  );
+};
+
+/** audio files from the computer into the open stem audio's folder, a track each */
+function stemsFromComputer() {
+  const doc = openDoc();
+  if (!doc) return;
+  const el = document.createElement('input');
+  el.type = 'file';
+  el.accept = '.wav,.mp3,.flac,.m4a,.aac,.ogg,audio/*';
+  el.multiple = true;
+  el.onchange = () => { void uploadStems([...(el.files ?? [])], doc.dir).then((paths) => { if (paths.length) addTracks(paths, doc.id); }).catch((e) => store.set({ busy: `⚠ ${e?.message ?? e}` })); };
+  el.click();
+}
+
 async function addTrackMenu(x: number, y: number, files: DawFiles | null) {
   const f = files ?? (await listFiles(true));
   const used = new Set(session().tracks.map((t) => t.src));
-  const all = [...f.stems, ...f.audio.filter((a) => !f.stems.includes(a))];
-  const fresh = f.stems.filter((s) => !used.has(s));
+  const doc = openDoc();
+  const mine: string[] = doc ? await fetch(`api/stems/files?${new URLSearchParams({ dir: doc.dir })}`).then((r) => r.json()).then((j) => j.files ?? []).catch(() => []) : [];
+  const all = [...mine, ...f.stems, ...f.audio.filter((a) => !f.stems.includes(a))];
+  const fresh = (doc ? mine : f.stems).filter((s) => !used.has(s));
   openMenu(x, y, [
     { head: 'Add a track' },
     { label: 'Empty track', hint: 'no audio — move or paste blocks onto it', on: () => addEmptyTrack() },
+    ...(doc ? [{ label: 'From the computer…', hint: `copied to ${doc.dir}/`, on: stemsFromComputer }] : []),
     '-',
     ...(fresh.length > 1 ? [{ label: `All new stems (${fresh.length})`, on: () => addTracks(fresh) }, '-' as const] : []),
     ...all.map((s) => ({ label: s, hint: used.has(s) ? 'in use' : undefined, on: () => addTracks([s]) })),
@@ -235,7 +278,7 @@ const TrackHead: React.FC<{ t: DawTrack; h: number; focused: boolean; drop: Drop
 };
 
 const Heads: React.FC = () => {
-  const daw = useStore((s) => s.project.daw);
+  const daw = useStore(dawOf);
   const trackH = useDw((s) => s.trackH);
   const scrollY = useDw((s) => s.scrollY);
   const focus = useDw((s) => s.track);
@@ -250,15 +293,17 @@ const Heads: React.FC = () => {
   }, []);
   // meters: peak with a 300 ms hold + fall
   useEffect(() => onTick(() => {
+    // the scale: from the floor to +6 dB; the clip light (Settings → Playback & render → Audio → Meters)
+    const floor = getSetting('meter.floorDb'), clipAt = getSetting('meter.clipDb');
     const set = (id: string, el: HTMLElement | null | undefined) => {
       if (!el) return;
       const db = engine.level(id === '_m' ? undefined : id);
       const prev = peaksHeld.get(id) ?? -96;
       const v = Math.max(db, prev - 1.2);
       peaksHeld.set(id, v);
-      const pct = Math.max(0, Math.min(100, ((v + 48) / 54) * 100));
+      const pct = Math.max(0, Math.min(100, ((v - floor) / (6 - floor)) * 100));
       el.style.height = `${pct}%`;
-      el.classList.toggle('clip', v > -0.3);
+      el.classList.toggle('clip', v > clipAt);
     };
     meters.forEach((el, id) => set(id, el));
     set('_m', meters.get('_m'));
@@ -279,7 +324,7 @@ const Heads: React.FC = () => {
 };
 
 const MasterHead: React.FC = () => {
-  const master = useStore((s) => s.project.daw?.master ?? 0);
+  const master = useStore((s) => dawOf(s)?.master ?? 0);
   return (
     <div className="dw-master" onMouseDown={() => dw.set({ track: null })}>
       <span className="dw-thname">Master</span>
@@ -293,8 +338,20 @@ const MasterHead: React.FC = () => {
 
 // ---- inspector ------------------------------------------------------------------------------------------
 
+/** the effects' keyframes are on the session's clock: found and set at the DAW's playhead */
+const DAW_CLOCK: KeyClock = {
+  useTime: () => {
+    const [t, set] = useState(() => engine.position());
+    useEffect(() => onTick(set), []);
+    return t;
+  },
+  seek: (t) => engine.seek(t),
+  useAutoKey: () => false,
+};
+
 const Side: React.FC = () => {
-  const daw = useStore((s) => s.project.daw);
+  const daw = useStore(dawOf);
+  const stems = useStore((s) => s.stems);
   const focus = useDw((s) => s.track);
   const sel = useDw((s) => s.sel);
   const range = useDw((s) => s.range);
@@ -307,8 +364,16 @@ const Side: React.FC = () => {
     editDaw((d) => { for (const tr of d.tracks) for (const b of tr.blocks) if (ids.has(b.id)) fn(b); }, merge);
   };
   const b0 = blocks[0]?.b;
+  // ⌘C / Delete are the effects' after a press in here, the blocks' after one elsewhere
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => { setDawTrack(focus); }, [focus]);
+  useEffect(() => {
+    const press = (e: MouseEvent) => insp.set({ armed: !!root.current?.contains(e.target as Node) });
+    window.addEventListener('mousedown', press, true);
+    return () => { window.removeEventListener('mousedown', press, true); insp.set({ armed: false, pick: null }); };
+  }, []);
   return (
-    <div className="dw-side">
+    <div className="dw-side" ref={root}>
       {range ? (
         <section>
           <h4>Range</h4>
@@ -356,9 +421,11 @@ const Side: React.FC = () => {
             </div>
           </div>
           <div className="dim mono">{t.src || 'empty track'} · {t.blocks.length} blocks</div>
-          <h5>Effects</h5>
-          <FxRack t={t} />
-          {t.src ? <><h5>Lyrics</h5><LyricsBox t={t} /></> : null}
+          <h5 className="dw-fxtitle"><span>Effects{t.fx.length ? ` (${t.fx.length})` : ''}</span><AddFx to={[{ scope: 'dfx', id: t.id }]} /></h5>
+          <div className="dw-fx">
+            <KeyClockCtx.Provider value={DAW_CLOCK}><Unfiltered.Provider value><FxRack host={{ scope: 'dfx', id: t.id, color: t.color, fx: t.fx }} /></Unfiltered.Provider></KeyClockCtx.Provider>
+          </div>
+          {t.src && !stems ? <><h5>Lyrics</h5><LyricsBox t={t} /></> : null}
           <h5>Blocks from silence</h5>
           <div className="dw-detect">
             <label title="quieter than this counts as silence">threshold <input type="number" value={detect.threshold} step={1} min={-90} max={-10} onKeyDown={(e) => e.stopPropagation()} onChange={(e) => dw.set({ detect: { ...detect, threshold: Number(e.target.value) } })} /> dB</label>
@@ -429,10 +496,20 @@ function useKeys() {
     const onCopy = (e: ClipboardEvent) => {
       if (store.state.mode !== 'daw' || (window as any).__mvModalKeys || e.defaultPrevented || !e.clipboardData) return;
       if (takesText(e.target as HTMLInputElement)) return;
+      if (copyFromPanel(e.clipboardData)) { e.preventDefault(); return; }
       const blocks = copySelection();
       if (!blocks) return;
       e.preventDefault();
       writeDawBlocks(e.clipboardData, blocks);
+    };
+    // copied effects go onto the track the side shows; anything else on the clipboard: the blocks copied last, at the playhead
+    const onPaste = (e: ClipboardEvent) => {
+      if (store.state.mode !== 'daw' || (window as any).__mvModalKeys || e.defaultPrevented || takesText(e.target as HTMLInputElement)) return;
+      e.preventDefault();
+      const clip = readPanelClip(e.clipboardData?.getData('text/plain') ?? '');
+      const t = session().tracks.find((x) => x.id === dw.get().track);
+      if (!clip) paste(snap(engine.position()));
+      else if (t) pasteOntoTrack(clip, { scope: 'dfx', id: t.id, name: t.name });
     };
     const onKey = (e: KeyboardEvent) => {
       if (store.state.mode !== 'daw' || (window as any).__mvModalKeys) return;
@@ -450,18 +527,17 @@ function useKeys() {
       else if (ctrl && k === 's') void store.save();
       else if (ctrl && k === 'a') selectAll();
       else if (ctrl && k === 'x') copySelection(true);
-      else if (ctrl && k === 'v') paste(snap(engine.position()));
       else if (ctrl && k === 'd') duplicate();
       else if (ctrl && k === 'e') splitSmart();
       else if (ctrl) used = false;
       else if (k === 'enter' || k === 'home') engine.seek(u.range?.a ?? 0);
       else if (k === 's') splitSmart();
-      else if (k === 'delete' || k === 'backspace') deleteSelection();
+      else if (k === 'delete' || k === 'backspace') { if (!deletePickedEffects()) deleteSelection(); }
       else if (k === 'escape') dw.set({ sel: [], range: null });
       else if (k === 'v') dw.set({ tool: 'select' });
       else if (k === 'c') dw.set({ tool: 'split' });
       else if (k === 'b') dw.set({ tool: 'sweep' });
-      else if (k === 'h') toggleHistory('daw');
+      else if (k === 'h') toggleHistory(store.state.stems ? 'stems' : 'daw');
       else if (k === 'l') dw.set({ looping: !u.looping, loop: u.loop ?? { a: 0, b: songLength() } });
       else if (k === 'i') setLoopEdge('a');
       else if (k === 'o') setLoopEdge('b');
@@ -480,26 +556,35 @@ function useKeys() {
     };
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('copy', onCopy);
-    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('copy', onCopy); };
+    document.addEventListener('paste', onPaste);
+    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('copy', onCopy); document.removeEventListener('paste', onPaste); };
   }, []);
 }
 
 // ---- screen ---------------------------------------------------------------------------------------------
 
+/** a screen per session: opening another one starts over (its zoom, its stems, its playhead) */
 export const DawScreen: React.FC = () => {
+  const id = useStore((s) => s.stems);
+  return <Screen key={id ?? ''} stems={id} />;
+};
+
+const Screen: React.FC<{ stems: string | null }> = ({ stems }) => {
   useKeys();
   const sideOff = useStore((s) => s.sideOff);
-  const daw = useStore((s) => s.project.daw);
+  const daw = useStore(dawOf);
   const [files, setFiles] = useState<DawFiles | null>(null);
   const [sideW, setSideW] = usePersistedSize('daw-side', () => 340);
   useEffect(() => {
     startTick();
     (window as any).__player?.pause?.();
-    if (!engine.playing) engine.seek(store.time);
+    // the song's session shares the timeline's clock; a stem audio has its own
+    const at = takeStart();
+    if (stems) { if (at !== null) engine.seek(at); } else if (!engine.playing) engine.seek(store.time);
     void listFiles(true).then((f) => {
       setFiles(f);
       // first visit: every stem in stems/ becomes a track
-      if (!hasSession() && f.stems.length) addTracks(f.stems);
+      if (!stems && !hasSession(null) && f.stems.length) addTracks(f.stems, null);
     });
     if (hasSession()) loadAll();
     return () => {
@@ -507,7 +592,7 @@ export const DawScreen: React.FC = () => {
       const t = engine.position();
       engine.stop();
       stopTick();
-      store.seek(t);
+      if (!stems) store.seek(t);
     };
   }, []);
   // the engine loops what the loop strip shows

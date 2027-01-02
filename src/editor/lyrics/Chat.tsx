@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { barOf, sorted } from '../../core/sheet';
 import { atMentions, cardLabel, KIND_COLORS, TEXT_KINDS } from '../../core/lyricBoard';
 import type { BoardItem } from '../../core/types';
+import { useSetting } from '../settingsStore';
 import { useLLM } from '../usePersist';
 import { addAiCards, applyAlternative, applyProposal, snapshot, type Proposal } from './actions';
 import { lx, sheet, toast, useLx, useSheet } from './state';
@@ -175,14 +176,14 @@ function blockAtCenter() {
 }
 
 const NO_CARDS: BoardItem[] = [];
-const QUICK = ['Tighten these lines', 'Give me 3 alternatives', 'Less literal, more imagery', 'Fix the meter to match verse 1', 'Suggest layers for this block', 'Draft a chorus hook'];
 
 export const Chat: React.FC = () => {
   const list = useMsgs();
   const [text, setText] = useState('');
-  const [llm, setLLM] = useLLM();
+  const [llm, setLLM] = useLLM('lyrics'); // this chat's model: its picker sets it (Settings → AI → Models)
   const [svc, setSvc] = useState<Record<Provider, { available: boolean; model: string; models?: string[]; why?: string }> | null>(null);
-  // the saved choice (shared with the other AI panels), or whichever provider has a key
+  const quick = useSetting('ctx.quickPrompts'); // Settings → AI → Agents & MCP
+  // this chat's choice, or whichever provider has a key
   const provider: Provider = svc && !svc[llm.provider]?.available && svc[llm.provider === 'claude' ? 'openai' : 'claude']?.available ? (llm.provider === 'claude' ? 'openai' : 'claude') : llm.provider;
   const status = svc ? { ok: svc[provider].available, model: svc[provider].model, why: svc[provider].why } : null;
   const wsel = useLx((x) => x.wsel);
@@ -224,7 +225,7 @@ export const Chat: React.FC = () => {
     <div className="lx-chat">
       <div className="lx-chat-h">
         <b>AI</b>
-        <select value={provider} onChange={(e) => setLLM({ ...llm, provider: e.target.value as Provider })} title="the AI reads the sheet through tools and answers with proposals — each provider keeps its own context, the thread display is shared">
+        <select value={provider} onChange={(e) => setLLM({ provider: e.target.value as Provider })} title="the AI reads the sheet through tools and answers with proposals — each provider keeps its own context, the thread display is shared">
           {(['claude', 'openai'] as Provider[]).map((p) => <option key={p} value={p} disabled={!!svc && !svc[p]?.available}>{p === 'claude' ? 'Claude' : 'OpenAI'}{svc ? ` · ${svc[p]?.available ? svc[p].model : 'no key'}` : ''}</option>)}
         </select>
         {svc?.[provider]?.models && svc[provider].models!.length > 1 ? (
@@ -236,7 +237,7 @@ export const Chat: React.FC = () => {
         <button onClick={() => newThread()} disabled={busy} title="start a new conversation">New thread</button>
         <button onClick={() => lx.set({ chat: false })} title="hide the chat"><L.X /></button>
       </div>
-      {status && !status.ok ? <div className="hint pad err">No AI provider is configured: {status.why} — add it to phantasma/.env and restart phantasma (npm start).</div> : null}
+      {status && !status.ok ? <div className="hint pad err">No AI provider is configured: {status.why} — add it to phantasma/.env (or this project’s .env).</div> : null}
       <div className="lx-msgs">
         {!list.length ? <div className="hint pad">Ask for changes: “change these to something less literal”, “rewrite verse 2 to rhyme ABAB and keep the meter”, “where should the female voice come in?”. Select words first to point at them; the block under the cursor and its layers, tags and the style go along automatically.</div> : null}
         {list.map((m, i) => m.role === 'user' ? (
@@ -262,7 +263,7 @@ export const Chat: React.FC = () => {
           {pinned.length ? <span className="cchip" title={`pinned cards always go along: ${pinned.map(cardLabel).join(', ')}`}>★ {pinned.length}</span> : null}
           {wsel ? <span className="cchip sel" title="selected words">“{wsel.text.length > 40 ? wsel.text.slice(0, 40) + '…' : wsel.text}” <button onClick={() => lx.set({ wsel: null })}><L.X /></button></span> : null}
         </div>
-        <div className="quick">{QUICK.map((q) => <button key={q} onClick={() => { setText(q); inRef.current?.focus(); }}>{q}</button>)}</div>
+        <div className="quick">{quick.map((q) => <button key={q} onClick={() => { setText(q); inRef.current?.focus(); }}>{q}</button>)}</div>
         {hits.length ? <div className="at-pop">{hits.map((c, i) => <div key={c.id} className={i === pick % hits.length ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); insert(c); }}><span className="sw" style={{ background: KIND_COLORS[c.kind] }} />{cardLabel(c)} <span className="dim">{c.kind}</span></div>)}</div> : null}
         <textarea ref={inRef} value={text} placeholder={busy ? 'working…' : 'Ask for a change · @ refers to an idea card  (Enter sends · Shift+Enter new line)'} onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}

@@ -8,15 +8,17 @@
 //               from the selected points · drag one of several selected points = move them all · Delete = delete the selected points
 //               (the middle button pans a zoomed view)
 //               Shift (while dragging or placing a point) = snap to the horizontal / vertical axis of the player
+//               Cmd/Ctrl+C / V = copy the shape (or the whole mask) / paste over the selected one (maskClipboard.ts)
 //               Delete = delete the shape · Esc = deselect, then hide the controls
 // Coordinates: an SVG in stage units over the letterboxed player; getScreenCTM handles fit + zoom / pan. Points live in the
 // mask's space (the clip's, or the canvas's): maskFrame carries them to the player, and back for editing.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lockedBy } from './templateActions';
 import { inside, nearestOnEdge, shapePts, smoothHandles, splitAt, svgPath, type Pt } from '../core/maskPath';
 import { containerOf } from '../core/timeline';
 import type { MaskPoint, MaskShape } from '../core/types';
 import { addShape, editPts, editPtsOf, editTopology, maskFrame, removeShape, round1, setMaskEdit } from './maskEdit';
-import { store, useStore, useTempo, useTime } from './store';
+import { store, useStore, useTempo, useTime, outOf } from './store';
 import { hideTip, tip } from './toast';
 
 type Which = 'i' | 'o';
@@ -44,6 +46,7 @@ const HELP = [
   'Drag a point, a handle or a whole shape · click an edge: add a point · double-click a point: corner ↔ smooth',
   'Alt+click a point: delete it · Alt+drag a handle: move it alone · Delete: delete the shape · Esc: deselect, then hide the controls',
   'Drag on the empty player: a box that selects points · Cmd/Ctrl+click: add / remove a point (or a whole shape) · drag a selected point: move them all',
+  'Cmd/Ctrl+C: copy the selected shape (none selected: the whole mask) · Cmd/Ctrl+V: over the selected shape or mask, or as a new mask on a clip with none selected',
   'Hold Shift while dragging or placing a point: snap to the horizontal / vertical axis',
   'Drag the empty player to pan a zoomed view. The mask button under the player shows / hides all this.',
   'Keyframes: the ◇ on a shape’s Path row (Inspector). With keys, moving points sets a key at the playhead.',
@@ -61,8 +64,8 @@ const Editor: React.FC = () => {
   const shapeId = useStore((s) => s.sel.shapeId);
   const drawing = useStore((s) => s.maskDraw);
   useStore((s) => s.project.camera);
-  const W = useStore((s) => s.project.width);
-  const H = useStore((s) => s.project.height);
+  const W = useStore((s) => outOf(s).width);
+  const H = useStore((s) => outOf(s).height);
   const t = useTime();
   const tempo = useTempo();
   const svg = useRef<SVGSVGElement>(null);
@@ -74,7 +77,8 @@ const Editor: React.FC = () => {
   const [picks, setPicks] = useState<ReadonlySet<string>>(new Set()); // the selected points ("shape:index"), when there are several
   const [box, setBox] = useState<{ a: Pt; b: Pt } | null>(null); // the selection box, in stage units
   const [k, setK] = useState(1); // stage units per screen px
-  const path = layer && mask?.kind === 'path' ? mask : null;
+  const template = useStore(() => lockedBy(layer)?.name);
+  const path = layer && !template && mask?.kind === 'path' ? mask : null;
   const layerId = layer?.id, maskId = path?.id;
   // each shape's path as it is at the playhead (points stored in an older form are read as they are, and rewritten when edited)
   const shapes = (path?.shapes ?? []).map((s) => ({ ...s, pts: shapePts(s, path?.params, t) }));
@@ -131,6 +135,7 @@ const Editor: React.FC = () => {
     return () => window.removeEventListener('keydown', key, true);
   }, []);
 
+  if (template) return <div className="mesh-msg">this mask is set by the template “{template}”: edit the template to change it</div>;
   if (!layer || !path || !layerId || !maskId) return <div className="mesh-msg">select a path mask (Inspector → Masks) to edit its shapes here</div>;
   let M = maskFrame(layer, path, t, tempo);
   let inv = M.inverse();
@@ -378,7 +383,9 @@ const Editor: React.FC = () => {
         onContextMenu={(e) => e.preventDefault()}
       >
         {/* the empty player: drag a box to select points (the middle button pans) */}
-        {!drawing && shapes.length ? <rect x={0} y={0} width={W} height={H} className="mbg" /> : null}
+        {/* (it reaches far past the frame: points can be drawn and boxed outside it when the view is zoomed out) */}
+        {!drawing && shapes.length ? <rect x={-W * 8} y={-H * 8} width={W * 17} height={H * 17} className="mbg" /> : null}
+        {drawing || !shapes.length ? <rect x={-W * 8} y={-H * 8} width={W * 17} height={H * 17} className="mcatch" /> : null}
         {shapes.map((s) => {
           const d = svgPath(s.pts, s.id !== drawing && s.pts.length >= 3, fwd);
           return (

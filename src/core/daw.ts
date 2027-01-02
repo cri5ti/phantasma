@@ -13,11 +13,11 @@ export const MIX_FILE = `${DAW_DIR}/mix.wav`;
 /** a project tempo map made from the DAW grid (kept in step with it) carries this label */
 export const DAW_GRID_LABEL = 'DAW grid';
 
-export const feedsVideo = (p: Pick<Project, 'daw'>) => !!p.daw?.toVideo && p.daw.tracks.length > 0;
+export const feedsVideo = (p: Pick<Project, 'daw' | 'settings'>) => !!p.daw?.toVideo && p.daw.tracks.length > 0 && p.settings?.['audio.mainSong'] !== false;
 /** the audio the video uses (project-relative), '' for none */
-export const songFile = (p: Pick<Project, 'daw' | 'audio'>) => (feedsVideo(p) ? MIX_FILE : p.audio);
+export const songFile = (p: Pick<Project, 'daw' | 'audio' | 'settings'>) => (feedsVideo(p) ? MIX_FILE : p.audio);
 /** where its analysis lives */
-export const analysisDir = (p: Pick<Project, 'daw'>) => (feedsVideo(p) ? DAW_DIR : '_phantasma');
+export const analysisDir = (p: Pick<Project, 'daw' | 'settings'>) => (feedsVideo(p) ? DAW_DIR : '_phantasma');
 export const isDawTempo = (t: TempoSection[]) => t.length === 1 && t[0].label === DAW_GRID_LABEL;
 
 /** fingerprint of everything that changes the mix's sound (names / colours don't); `waves`: the project's Wave edits
@@ -61,7 +61,8 @@ export const stemColor = (name: string, i: number) => KEYWORDS.find(([re]) => re
 /** natural sort: "2 Drums" before "10 Brass" */
 export const naturalSort = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
-export function newSession(bpm = 120, offset = 0, beatsPerBar = 4, toVideo = false): DawSession {
+/** a new session (the editor passes Settings → Stages → DAW's tempo and beats per bar) */
+export function newSession(bpm: number, offset: number, beatsPerBar: number, toVideo = false): DawSession {
   return { bpm, offset, beatsPerBar, songTempo: true, master: 0, tracks: [], toVideo };
 }
 
@@ -123,12 +124,15 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000;
  * Tempo + bar-1 downbeat from an energy envelope (best: the drums stem). Onset strength = rise in dB per hop;
  * comb-filtered autocorrelation over 60–200 bpm (fractional periods, so 0.05 bpm steps resolve), weighted toward
  * ~115 bpm to settle octave errors; then the beat phase that lines up with the most onsets, and of its 4 bar
- * positions the strongest as the downbeat.
+ * positions the strongest as the downbeat. `range`: scan only min…max bpm instead (weighted toward its middle).
  */
-export function estimateTempo(env: Envelope, beatsPerBar = 4): { bpm: number; offset: number; confidence: number } | null {
+export function estimateTempo(env: Envelope, beatsPerBar = 4, range?: { min: number; max: number }): { bpm: number; offset: number; confidence: number } | null {
   const { rms, hop } = env;
   const n = rms.length;
   if (n * hop < 8) return null;
+  const lo = range && range.min > 0 && range.max > range.min ? range.min : 60;
+  const hi = range && range.min > 0 && range.max > range.min ? range.max : 200;
+  const mid = lo === 60 && hi === 200 ? 115 : Math.sqrt(lo * hi);
   const on = new Float32Array(n);
   let prev = db(rms[0]);
   for (let i = 1; i < n; i++) {
@@ -140,7 +144,7 @@ export function estimateTempo(env: Envelope, beatsPerBar = 4): { bpm: number; of
   for (let i = 0; i < n; i++) mean += on[i];
   mean /= n;
   for (let i = 0; i < n; i++) on[i] -= mean;
-  const maxLag = Math.ceil((60 / 60 / hop) * 4) + 2;
+  const maxLag = Math.ceil((60 / lo / hop) * 4) + 2;
   const ac = new Float32Array(maxLag);
   for (let l = 0; l < maxLag; l++) {
     let s = 0;
@@ -156,10 +160,10 @@ export function estimateTempo(env: Envelope, beatsPerBar = 4): { bpm: number; of
     const P = 60 / bpm / hop;
     let s = 0;
     for (let k = 1; k <= 4; k++) s += at(ac, k * P) / k;
-    const oct = Math.log2(bpm / 115);
+    const oct = Math.log2(bpm / mid);
     return s * Math.exp(-0.5 * (oct / 0.9) ** 2);
   };
-  for (let bpm = 60; bpm <= 200; bpm += 0.05) {
+  for (let bpm = lo; bpm <= hi; bpm += 0.05) {
     const s = score(bpm);
     if (s > bestScore) { bestScore = s; best = bpm; }
   }
@@ -189,7 +193,7 @@ export function estimateTempo(env: Envelope, beatsPerBar = 4): { bpm: number; of
   offset = ((offset % bar) + bar) % bar;
   // confidence: how far the comb peak stands above the average candidate
   let avg = 0, cnt = 0;
-  for (let bpm = 60; bpm <= 200; bpm += 1) { avg += Math.max(0, score(bpm)); cnt++; }
+  for (let bpm = lo; bpm <= hi; bpm += 1) { avg += Math.max(0, score(bpm)); cnt++; }
   return { bpm: best, offset: r3(offset), confidence: Math.min(1, bestScore / (avg / cnt + 1e-9) / 6) };
 }
 
@@ -352,7 +356,13 @@ export function snapTime(tempo: TempoLike, t: number, step: number): number {
 
 // ---- effects --------------------------------------------------------------------------------------------
 
-export interface FxParamDef { key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean; def: number; choices?: { v: number; label: string }[] }
+export interface FxParamDef {
+  key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean; def: number;
+  /** a choice, not an amount (never keyframed) */
+  choices?: { v: number; label: string }[];
+  /** changing it builds a part of the effect again, so it can't move while the sound plays: no keyframes */
+  fixed?: boolean;
+}
 
 /** delay times as beat fractions (synced to the grid tempo) */
 export const DELAY_SYNC = [
@@ -360,11 +370,19 @@ export const DELAY_SYNC = [
   { v: 1, label: '1/4' }, { v: 1.5, label: '1/4.' }, { v: 2, label: '1/2' }, { v: 1 / 3, label: '1/8t' },
 ];
 
-export const FX_DEFS: Record<DawFxType, { name: string; hint: string; params: FxParamDef[] }> = {
+export interface FxDef {
+  name: string;
+  hint: string;
+  params: FxParamDef[];
+  /** named starting points: each sets every parameter (the ones it leaves out go back to their defaults) */
+  presets?: { name: string; params: Record<string, number> }[];
+}
+
+export const FX_DEFS: Record<DawFxType, FxDef> = {
   eq: { name: 'EQ', hint: 'parametric: high-pass, shelves, two bells, low-pass — drag the points', params: [{ key: 'out', label: 'Output', min: -24, max: 12, unit: 'dB', def: 0 }] },
   comp: {
     name: 'Compressor', hint: 'evens out the level', params: [
-      { key: 'threshold', label: 'Thresh', min: -60, max: 0, unit: 'dB', def: -24 },
+      { key: 'threshold', label: 'Threshold', min: -60, max: 0, unit: 'dB', def: -24 },
       { key: 'ratio', label: 'Ratio', min: 1, max: 20, step: 0.1, unit: ':1', def: 4 },
       { key: 'attack', label: 'Attack', min: 0.001, max: 0.3, step: 0.001, unit: 's', log: true, def: 0.01 },
       { key: 'release', label: 'Release', min: 0.02, max: 1, step: 0.01, unit: 's', log: true, def: 0.2 },
@@ -376,7 +394,7 @@ export const FX_DEFS: Record<DawFxType, { name: string; hint: string; params: Fx
     name: 'Filter', hint: 'resonant low-/high-/band-pass', params: [
       { key: 'mode', label: 'Mode', min: 0, max: 2, step: 1, def: 0, choices: [{ v: 0, label: 'low-pass' }, { v: 1, label: 'high-pass' }, { v: 2, label: 'band-pass' }] },
       { key: 'freq', label: 'Cutoff', min: 20, max: 20000, unit: 'Hz', log: true, def: 2000 },
-      { key: 'q', label: 'Reso', min: 0.1, max: 18, step: 0.1, log: true, def: 1 },
+      { key: 'q', label: 'Resonance', min: 0.1, max: 18, step: 0.1, log: true, def: 1 },
       { key: 'mix', label: 'Mix', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
     ],
   },
@@ -398,15 +416,63 @@ export const FX_DEFS: Record<DawFxType, { name: string; hint: string; params: Fx
     ],
   },
   reverb: {
-    name: 'Reverb', hint: 'algorithmic room / hall', params: [
-      { key: 'size', label: 'Size', min: 0.2, max: 8, step: 0.1, unit: 's', log: true, def: 2.2 },
-      { key: 'predelay', label: 'Pre-dly', min: 0, max: 0.2, step: 0.001, unit: 's', def: 0.02 },
-      { key: 'tone', label: 'Tone', min: 1000, max: 20000, unit: 'Hz', log: true, def: 7000 },
+    name: 'Reverb', hint: 'a room: its size, how long it rings, how soft its walls are', params: [
+      { key: 'room', fixed: true, label: 'Room', min: 1.5, max: 40, step: 0.1, unit: 'm', log: true, def: 8 },
+      { key: 'size', fixed: true, label: 'Decay', min: 0.1, max: 10, step: 0.05, unit: 's', log: true, def: 2.2 },
+      { key: 'predelay', label: 'Pre-delay', min: 0, max: 0.2, step: 0.001, unit: 's', def: 0.02 },
+      { key: 'early', fixed: true, label: 'Early', min: 0, max: 1, step: 0.01, unit: '%', def: 0.35 },
+      { key: 'diffusion', fixed: true, label: 'Diffusion', min: 0, max: 1, step: 0.01, unit: '%', def: 0.8 },
+      { key: 'damp', fixed: true, label: 'Damping', min: 0, max: 1, step: 0.01, unit: '%', def: 0.5 },
+      { key: 'width', fixed: true, label: 'Width', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
+      { key: 'lowcut', label: 'Low cut', min: 20, max: 1000, unit: 'Hz', log: true, def: 80 },
+      { key: 'tone', label: 'High cut', min: 1000, max: 20000, unit: 'Hz', log: true, def: 7000 },
       { key: 'mix', label: 'Mix', min: 0, max: 1, step: 0.01, unit: '%', def: 0.25 },
+    ],
+    presets: [
+      { name: 'Hall', params: {} },
+      { name: 'Small room', params: { room: 3.5, size: 0.45, predelay: 0.004, early: 0.6, damp: 0.55, lowcut: 120, tone: 8000, mix: 0.22 } },
+      { name: 'Living room', params: { room: 5, size: 0.6, predelay: 0.008, early: 0.5, diffusion: 0.7, damp: 0.75, tone: 6000, mix: 0.2 } },
+      { name: 'Bathroom', params: { room: 2.2, size: 1.1, predelay: 0.002, early: 0.8, diffusion: 0.55, damp: 0.1, lowcut: 180, tone: 12000, mix: 0.3 } },
+      { name: 'Car interior', params: { room: 1.8, size: 0.15, predelay: 0, early: 0.8, damp: 0.8, lowcut: 100, tone: 5000, mix: 0.3 } },
+      { name: 'Stairwell', params: { room: 6, size: 2.6, predelay: 0.012, early: 0.7, diffusion: 0.45, damp: 0.25, lowcut: 150, tone: 8000, mix: 0.3 } },
+      { name: 'Tunnel', params: { room: 14, size: 3.5, predelay: 0.02, early: 0.75, diffusion: 0.3, damp: 0.4, width: 0.6, tone: 5000, mix: 0.35 } },
+      { name: 'Warehouse', params: { room: 24, size: 3.2, predelay: 0.03, early: 0.6, diffusion: 0.55, damp: 0.35, tone: 7000, mix: 0.28 } },
+      { name: 'Cathedral', params: { room: 35, size: 6.5, predelay: 0.05, early: 0.2, diffusion: 0.95, damp: 0.45, lowcut: 100, tone: 6500, mix: 0.35 } },
+      { name: 'Plate', params: { room: 1.5, size: 2, predelay: 0.01, early: 0, diffusion: 1, damp: 0.2, lowcut: 200, tone: 11000, mix: 0.25 } },
+    ],
+  },
+  phone: {
+    name: 'Voice call', hint: 'a phone or video call, up to a really bad line', params: [
+      { key: 'low', label: 'Low cut', min: 80, max: 1000, unit: 'Hz', log: true, def: 300 },
+      { key: 'high', label: 'High cut', min: 1200, max: 12000, unit: 'Hz', log: true, def: 3400 },
+      { key: 'drive', label: 'Overdrive', min: 0, max: 30, unit: 'dB', def: 8 },
+      { key: 'crush', fixed: true, label: 'Codec', min: 0, max: 1, step: 0.01, unit: '%', def: 0.35 },
+      { key: 'dropouts', fixed: true, label: 'Dropouts', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
+      { key: 'jitter', label: 'Warble', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
+      { key: 'noise', label: 'Noise', min: 0, max: 1, step: 0.01, unit: '%', def: 0.2 },
+      { key: 'mix', label: 'Mix', min: 0, max: 1, step: 0.01, unit: '%', def: 1 },
+      { key: 'out', label: 'Output', min: -24, max: 12, unit: 'dB', def: 0 },
+    ],
+    presets: [
+      { name: 'Average mobile', params: {} },
+      { name: 'Good video call', params: { low: 120, high: 7500, drive: 2, crush: 0.1, dropouts: 0, jitter: 0, noise: 0.05 } },
+      { name: 'Bad signal', params: { drive: 12, crush: 0.6, dropouts: 0.5, jitter: 0.55, noise: 0.35, high: 3000 } },
+      { name: 'Breaking up', params: { drive: 16, crush: 0.85, dropouts: 0.85, jitter: 0.85, noise: 0.45, high: 2600 } },
+      { name: 'Old landline', params: { low: 350, high: 3200, drive: 10, crush: 0.15, dropouts: 0, jitter: 0, noise: 0.45 } },
+      { name: 'Speakerphone', params: { low: 450, high: 5000, drive: 14, crush: 0.2, dropouts: 0.05, jitter: 0.05, noise: 0.15 } },
+      { name: 'Walkie-talkie', params: { low: 500, high: 2800, drive: 24, crush: 0.35, dropouts: 0.1, jitter: 0, noise: 0.6 } },
     ],
   },
 };
 
+/** the parameters a preset stands for */
+export const presetParams = (type: DawFxType, preset: Record<string, number>): Record<string, number> => ({ ...Object.fromEntries(FX_DEFS[type].params.map((p) => [p.key, p.def])), ...preset });
+
+/** an effect list as stored in a project, without what this version can't play (junk, unknown types) */
+export const playableFx = (fx: unknown): DawEffect[] => (Array.isArray(fx) ? fx.filter((f): f is DawEffect => !!f && typeof f === 'object' && Object.hasOwn(FX_DEFS, f.type) && !!f.params) : []);
+
+/** how far an EQ band's numbers go */
+export const EQ_BAND_RANGE = { freq: [20, 20000], gain: [-18, 18], q: [0.1, 18] } as const;
 export const EQ_DEFAULT_BANDS: EqBand[] = [
   { type: 'highpass', freq: 30, gain: 0, q: 0.71, on: false },
   { type: 'lowshelf', freq: 110, gain: 0, q: 0.71, on: true },

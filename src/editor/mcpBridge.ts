@@ -1,4 +1,4 @@
-// The editor's side of the MCP server (server/mcp.ts): outside agents call the Plan tools, the server hands each call to
+// The editor's side of the MCP server (server/mcp.ts): outside agents call the stages' tools, the server hands each call to
 // the editor tab used last over an event stream, and the tool runs here, like the Plan chat's (plan/tools.ts): a store
 // edit with undo ("Agent · …"), saved by autosave. Pictures go back made small (the agent's context is precious).
 import { useSyncExternalStore } from 'react';
@@ -6,6 +6,7 @@ import { imageUrl, isVideoSrc } from '../core/plan';
 import { runAgentTool } from './agentTools';
 import { EDIT_TOOLS_ALL } from './editTools';
 import { PLAN_TOOLS_ALL, setActor } from './plan/tools';
+import { SCRIPT_TOOLS_ALL } from './script/tools';
 import { WAVE_TOOLS_ALL } from './wave/tools';
 import { store } from './store';
 import { toast } from './toast';
@@ -38,7 +39,7 @@ async function small(src: string): Promise<{ mime: string; b64: string; src: str
   } catch { return null; }
 }
 
-const TOOLS = [...PLAN_TOOLS_ALL, ...EDIT_TOOLS_ALL, ...WAVE_TOOLS_ALL];
+const TOOLS = [...PLAN_TOOLS_ALL, ...EDIT_TOOLS_ALL, ...WAVE_TOOLS_ALL, ...SCRIPT_TOOLS_ALL];
 const READ_ONLY = new Set(TOOLS.filter((t) => t.readOnly).map((t) => t.name));
 /** this page load (a duplicated tab is another page) */
 const pageId = Math.random().toString(36).slice(2, 12);
@@ -58,7 +59,9 @@ export function startMcpBridge() {
       store.actor = 'Agent';
       let r: Awaited<ReturnType<typeof runAgentTool>>;
       const progress = (message: string) => void fetch('api/mcp/progress', { method: 'POST', body: JSON.stringify({ call, message }) }).catch(() => { /* the call is gone */ });
-      try { r = await runAgentTool(TOOLS, name, input, { progress }); } finally { setActor('AI'); store.actor = null; }
+      // a call that waits for the person (a generation to send) does nothing itself: what is edited meanwhile is the person's
+      const idle = () => { setActor('AI'); store.actor = null; };
+      try { r = await runAgentTool(TOOLS, name, input, { progress, idle }); } finally { setActor('AI'); store.actor = null; }
       const imageData = (await Promise.all((r.images ?? []).slice(0, 12).map(small))).filter((x) => !!x);
       set({ calls: [{ at: Date.now(), tool: name, summary: r.summary, ok: !r.error }, ...st.calls].slice(0, 30) });
       if (!READ_ONLY.has(name) || r.error) toast(`${r.error ? '⚠ ' : ''}Agent · ${r.summary}`);

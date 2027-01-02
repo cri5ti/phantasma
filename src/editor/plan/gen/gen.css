@@ -53,6 +53,8 @@
 .gb-refs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
 .gb-refs > div { flex: none; width: 112px; display: flex; flex-direction: column; gap: 2px; background: var(--bg-0); border: 1px solid var(--line); border-radius: 5px; padding: 3px; }
 .gb-refs > div.off > :not(select) { opacity: .35; }
+.gb-refs > div.rejected, .gp-refs > div.rejected { border-color: #ff6b6b; background: #ff5c5c1c; }
+.gb-refs > div.rejected small, .gp-refs > div.rejected b { color: #ff8080; }
 .gb-refs img, .gb-refs .bc-clip, .gb-refs video { width: 100%; height: 56px; object-fit: contain; margin: 0; border-radius: 3px; background: #0006; }
 .gb-refs > div > svg { width: 100%; height: 56px; padding: 16px; color: var(--fg-dim); }
 .gb-refs small { font-size: 9.5px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -69,6 +71,16 @@
 .gb-seg.shapes .box { height: 20px; display: flex; align-items: center; justify-content: center; }
 .gb-seg.shapes small { font-size: 9px; color: var(--fg-dim); }
 .gb-seg.shapes button.on small { color: var(--fg); }
+.gb-seg.shapes .gb-shapes-more .box { gap: 3px; }
+.gb-shapes-more .box svg { width: 14px; height: 14px; }
+.gb-shapes-more .box svg:last-child { width: 11px; height: 11px; opacity: .7; }
+.gm-pop.gb-shape-grid { display: grid; gap: 4px; padding: 6px; overflow-y: auto; box-sizing: border-box; }
+.gb-shape-grid button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 3px; min-width: 0; }
+.gb-shape-grid .box { height: 20px; display: flex; align-items: center; justify-content: center; }
+.gb-shape-grid small { font-size: 9.5px; color: var(--fg-dim); }
+.gb-shape-grid button.on { border-color: var(--accent-2); }
+.gb-shape-grid button.on small { color: var(--fg); }
+.gb-shape-grid button.def { border-color: var(--fg-dim); border-style: dashed; }
 .gb-ratio { display: inline-block; border: 1.5px solid currentColor; border-radius: 2px; opacity: .75; }
 .gb-custom { width: 82px; }
 .gb-num input[type=range] { width: 100px; }
@@ -85,7 +97,11 @@
 .gb-free { margin-left: 6px; font-size: 10px; padding: 0 6px; border: 1px dashed var(--mod); color: var(--mod); border-radius: 8px; }
 .gb-go { padding: 4px 12px !important; font-weight: 600; }
 .gb-err, .gb-warn { display: flex; gap: 6px; align-items: flex-start; font-size: 11px; overflow-wrap: anywhere; }
+.gb-docs { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; font-size: 11px; white-space: nowrap; }
+.gb-docs svg { width: 12px; height: 12px; }
 .gb-err { color: #ff8a8a; }
+.gp-tabs .gb-err svg { color: #ff8a8a; margin: 0; }
+.gb .chip.rejected { color: #ff8080; border-color: #ff6b6b; }
 .gb-warn { color: #d9b36a; }
 .gb-err svg, .gb-warn svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
 
@@ -184,13 +200,21 @@
 .bcard.img-only .bc-verdict { padding: 3px; }
 .bc-verdict button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 3px; padding: 1px 4px; font-size: 10.5px; white-space: nowrap; }
 .bc-verdict svg { width: 11px; height: 11px; flex: none; }
-.bc-verdict .yes:hover:not(:disabled), .bc-verdict .yes.on, .bc-verdict .foot:hover:not(:disabled) { border-color: var(--mod); color: var(--mod); }
-.bc-verdict .in { flex: none; }
-.bc-verdict .no:hover:not(:disabled), .bc-verdict .no.on { border-color: #ff8a8a; color: #ff8a8a; }
-.bc-verdict .in { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: var(--mod); }
+.bc-verdict .yes:hover:not(:disabled), .bc-verdict .foot:hover:not(:disabled) { border-color: var(--mod); color: var(--mod); }
+.bc-verdict .no:hover:not(:disabled) { border-color: #ff8a8a; color: #ff8a8a; }
+.bc-verdict .in { flex: none; font-size: 10px; color: var(--mod); background: none; border-color: transparent; }
+.bc-verdict .in:hover { border-color: var(--mod); }
+/* where it goes in the footage (FootagePop.tsx) */
+.ftp { position: fixed; z-index: 1200; width: 250px; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 22px #000a; font-size: 11.5px; }
+.ftp label:not(.chk) { display: grid; grid-template-columns: 38px 1fr; align-items: center; gap: 6px; }
+.ftp label:not(.chk) > span { color: var(--fg-dim); }
+.ftp .ftp-dir, .ftp .ftp-name { width: 100%; min-width: 0; box-sizing: border-box; }
+.ftp .chk { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ftp .chk span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ftp-foot { display: flex; justify-content: flex-end; gap: 6px; }
 .bcard.approved:not(.sel) { box-shadow: 0 0 0 1px color-mix(in srgb, var(--mod) 55%, transparent); }
-.bcard.rejected { opacity: .5; }
-.bcard.rejected:hover, .bcard.rejected.sel { opacity: .75; }
+:is(.bcard, .bframe, .bgroup).rejected { opacity: .5; }
+:is(.bcard, .bframe, .bgroup).rejected:is(:hover, .sel) { opacity: .75; }
 
 /* ---- a batch of prepared pictures (BatchDialog.tsx) ---- */
 .gp-tabs { display: flex; gap: 3px; flex-wrap: wrap; flex: none; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
@@ -210,4 +234,11 @@
 .gc-prompt { font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; cursor: move; }
 .gc-refs { display: flex; gap: 3px; flex-wrap: wrap; }
 .gc-refs img { width: 30px; height: 30px; object-fit: cover; border-radius: 3px; }
+.gc-refs img.rejected { outline: 2px solid #ff6b6b; outline-offset: -2px; }
 .gc-acts button.accent { background: var(--accent-2); color: #000; border-color: transparent; }
+
+/* what the result's file is called */
+.gb-name { width: 130px; min-width: 60px; flex: 0 1 auto; }
+.gb-note { display: flex; align-items: center; gap: 5px; color: var(--fg-dim); }
+.gb-note svg { width: 12px; height: 12px; flex: none; }
+.gb-note b { color: var(--fg); }

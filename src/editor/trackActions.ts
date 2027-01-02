@@ -10,8 +10,10 @@ import type { Effect, Layer, MediaItem, Prim } from '../core/types';
 import { pictureToStage, showsAt, sourceView, stageToPicture, TRACK_PARAMS } from '../comp/effects/track';
 import { editEffect } from './effectActions';
 import { kickJobs } from './jobs';
+import { getSetting } from './settingsStore';
+import { throughTemplate } from './templateActions';
 import { reloadTrack, trackFile } from '../gen/trackData';
-import { compShift, store, tempoNow } from './store';
+import { compShift, store, tempoNow, outNow } from './store';
 
 const DEF = Object.fromEntries(TRACK_PARAMS.map((d) => [d.key, d]));
 const P = (fx: Effect, key: string): Prim => {
@@ -31,7 +33,7 @@ export function sourcesFor(follower: Layer): { layer: Layer; item: MediaItem }[]
 export const sourceOf = (follower: Layer, fx: Effect) => sourcesFor(follower).find((s) => s.layer.id === P(fx, 'source'));
 
 /** the source seconds the clip shows (padded a little), as one range */
-function usedRange(src: Layer, item: MediaItem, ref: number): [number, number] {
+export function usedRange(src: Layer, item: MediaItem, ref: number): [number, number] {
   let lo = ref, hi = ref;
   for (let i = 0; i <= 48; i++) {
     const s = sourceTime(src, src.start + ((src.end - src.start) * i) / 48, item.duration);
@@ -66,7 +68,7 @@ function importLegacyKeys(layer: Layer, fx: Effect): Effect {
   for (const t of times) {
     if (authored.some((other) => Math.abs(other - t) < 0.0001)) continue;
     const view = sourceView(src.layer, src.item, { t, tempo: tempoNow(), audio: audio?.shifted(compShift()) ?? null,
-      layerStart: src.layer.start, layerEnd: src.layer.end }, project.width, project.height);
+      layerStart: src.layer.start, layerEnd: src.layer.end }, outNow().width, outNow().height);
     if (!view) continue;
     const pose = poseAt(old, sourceTime(src.layer, t, src.item.duration), Number(params.smooth) || 0);
     const [x, y] = pictureToStage(view, pose.cx, pose.cy);
@@ -125,12 +127,12 @@ export async function refit(layer: Layer, fx: Effect): Promise<string | null> {
   const keys = outlineKeys(fx.params).map(k => ({ t: sourceTime(src.layer,k.t,src.item.duration), points:k.points }));
   if (!keys.length) return 'Close the outline first.';
   const [from,to] = usedRange(src.layer,src.item,keys[0].t);
-  const body = { version: 1, media: src.item.id, keys, from, to, passes: Number(fx.params.passes) || 3 };
+  const body = { version: 1, media: src.item.id, keys, from, to, passes: Number(fx.params.passes) || getSetting('track.passes') }; // unset: Settings → Stages → Tracking
   try {
     const res = await fetch('api/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) return (await res.json()).error || 'Could not fit the outline.';
     const { key } = await res.json();
-    editEffect(layer.id,fx.id,e => { if (e.params.source === src.layer.id) e.params.dataNext = key; });
+    throughTemplate(() => editEffect(layer.id,fx.id,e => { if (e.params.source === src.layer.id) e.params.dataNext = key; }));
     reloadTrack(key);
     kickJobs();
     return null;

@@ -17,7 +17,8 @@ The **Green screen** effect (Effects → + effect → Key & blur) makes a screen
 - **Softness**: the range over which the key fades into the subject.
   - Distance is measured in chroma, so shadows on the screen are keyed. A grey, black or white screen colour is keyed by
     brightness.
-- **Despill**: removes the screen colour cast from the subject.
+- **Despill**: removes the screen colour cast from the subject. For what it leaves, such as a reflection in glasses, add
+  [Replace colour](effects.md#replace-colour) below it.
 - **Edge expand** (positive grows, negative chokes) and **Feather**, in pixels of the original footage. Proxies give the same
   result.
 - **Min area**: removes kept regions smaller than about N×N px (noise, tracking marks).

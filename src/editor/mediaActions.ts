@@ -1,7 +1,7 @@
 // Plan AI on cards and media-folder actions: talk to /api/llm and /api/media and fold the results into the project.
 import { uid } from '../core/project';
 import { sheetToText } from '../core/sheet';
-import type { BoardItem, MediaItem } from '../core/types';
+import type { BoardItem, MediaItem, StemDoc } from '../core/types';
 import { store } from './store';
 
 export interface ServiceStatus {
@@ -90,10 +90,38 @@ export async function aiCards(llm: LLMChoice, cards: BoardItem[], prompt: string
   });
 }
 
+/** footage the Media stage was opened to show: its filters let it through, whatever they were (MediaPanel.tsx) */
+export const mediaReveal = { id: null as string | null };
+export function showInMedia(id: string) {
+  mediaReveal.id = id;
+  store.set({ mediaSel: id, mode: 'media' });
+}
+
 export async function reloadMedia() {
   const media: MediaItem[] = (await (await fetch('api/media')).json()).media;
   store.set({ media });
+  await syncStems(media).catch((e) => console.error('stem audios', e));
   return media;
+}
+
+/** the stem audios as the media list has them: folders added, moved, renamed or deleted (here or in the Finder) since the project was read */
+async function syncStems(media: MediaItem[]) {
+  const docs = store.state.project.stems ?? {};
+  const dirs = new Set(media.flatMap((m) => (m.stems ? [m.stems] : [])));
+  const have = Object.values(docs);
+  const known = new Set(have.map((d) => d.dir));
+  if ([...dirs].every((d) => known.has(d)) && have.every((d) => dirs.has(d.dir) && d.dir.endsWith(`/${d.name}`))) return;
+  const r = await fetch('api/stems');
+  if (!r.ok) return;
+  const now: Record<string, StemDoc> = (await r.json()).stems;
+  store.followSounds(have.flatMap((d) => { const n = now[d.id]; return n && n.dir !== d.dir ? [[d.dir, n.dir] as [string, string]] : []; }));
+  store.amend((p) => {
+    for (const d of Object.values(now)) {
+      const x = (p.stems ??= {})[d.id];
+      if (!x) p.stems[d.id] = d; else if (x.name !== d.name) x.name = d.name;
+    }
+    for (const id of Object.keys(p.stems ?? {})) if (!now[id]) delete p.stems![id];
+  });
 }
 
 /** Follow a running media scan (server side) into store.scan until it ends. Safe to call more than once. */

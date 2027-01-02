@@ -7,6 +7,7 @@
 - [Node.js](https://nodejs.org/) 22 or newer
 - [ffmpeg](https://ffmpeg.org/) on the PATH
 - Python 3, available as `python`, with `librosa` (`pip install librosa`)
+- Optional: [Blender](https://www.blender.org/) 4.1 or newer, for the [3D](3d.md) stage (it reads `.blend` files)
 
 No account or API key is required for editing and rendering. API keys and local AI tools are optional.
 
@@ -45,20 +46,28 @@ A project is a folder. The editor creates and updates the files it needs.
 
 ```
 my-video/
-  song.wav              the track (optional when starting from lyrics)
+  song.wav              the track, from the project folder itself (optional when starting from lyrics)
   stems/                optional, one audio file per instrument
-  footage/              pictures and clips, in any sub-folders
+  media/                pictures, clips and sounds, in any sub-folders
     generated/          accepted generation results
+    audio/              imported sounds (they can be in any sub-folder)
+    clips/  audio/baked/  a video's own sound, baked audio
+  media.json            the media list (the ids clips use)
+  derived/              optical flow (slow to make again)
   ideas/                pictures used on Plan boards
   shaders/  rigs/  skills/   project shaders, character rigs and skills (optional)
-  mv.project.json       lyrics, plan, DAW session, tempo map, timeline
-  _phantasma/           analysis, proxies, thumbnails, backups (generated)
+  phantasma.json        lyrics, plan, DAW session, tempo map, timeline
+  _backup/              automatic backups and deleted boards and script pages
+  _phantasma/           analysis, proxies, thumbnails, caches (generated)
   out/                  renders
 ```
 
-- Footage is read from `footage/` and from any other folders added in [Media](media.md). The added folders are saved in
+- The main song is an audio file in the project's root folder, never one in a sub-folder. With several there, the first
+  is taken until **Settings → Main audio** picks another (it is analysed again and sets the length and tempo).
+- Footage is read from `media/` and from any other folders added in [Media](media.md). The added folders are saved in
   the project.
-- `_phantasma/` is regenerated when missing and can be left out when sharing a project.
+- `_phantasma/` is regenerated when missing and can be left out when sharing or versioning a project. `_backup/` is not
+  needed to open the project either; keep it or leave it out. Everything else is the project.
 - The first time a project opens, the audio is analysed (loudness, frequency bands, beats, sections) and proxy copies of
   the footage are built. Large amounts of 4K footage can make this take several minutes.
 
@@ -66,12 +75,15 @@ my-video/
 
 ## API keys
 
-Keys are set in `.env`, either in the phantasma folder or in a project folder. Shell environment variables take precedence
-over the file. Keys are read locally and sent only to the provider they belong to. `.env` should not be committed.
+Keys are set in `.env`, either in the phantasma folder (every project) or in a project folder (that project only: its
+values replace the phantasma folder's for it, and other projects never see them). Shell environment variables take
+precedence over both files. Changes to a `.env` file are used at once, without a restart. Keys are read locally and sent
+only to the provider they belong to. `.env` should not be committed. Everything else (models, programs, limits,
+defaults) is in [Settings](settings.md).
 
 - `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`: AI features in [Lyrics](lyrics.md) and [Plan](plan.md) (chat, analysis,
   skills). One of the two is enough. If the selected provider has no key, the other is used.
-- `OPENAI_API_KEY`: lyric transcription with `whisper-1` (the model can be overridden with `MV_TRANSCRIBE_MODEL`), and
+- `OPENAI_API_KEY`: lyric transcription with `whisper-1` (another model: **Settings → AI → Models**), and
   OpenAI models in [Generation](generate.md).
 - `APIMART_API_KEY`: APIMart text, image and video models in [Generation](generate.md).
 
@@ -83,8 +95,10 @@ Each tool uses its own Python environment. The setup commands are at the top of 
 - Matching for morphs between different photos: [analyze/pairflow.py](../analyze/pairflow.py)
 - Matte refinement, filling hidden areas, depth: [analyze/segworker.py](../analyze/segworker.py)
 - Face tracking for morphs: [analyze/faces.py](../analyze/faces.py)
+- Screen tracking for the Screen pin effect: [analyze/track_screen.py](../analyze/track_screen.py) (`.venv-track`; the first track downloads CoTracker3, about 100 MB)
 - Local image generation: [analyze/imgworker.py](../analyze/imgworker.py)
 - SDXL-Turbo (Local) image generation: [analyze/sdxlworker.py](../analyze/sdxlworker.py). Set up and downloaded (≈ 6.9 GB) by the first picture, no commands needed
+- Kandinsky ImageSR 2.0 (Local) upscaling: [analyze/kandinskyworker.py](../analyze/kandinskyworker.py). Set up and downloaded (≈ 8.1 GB) by the first upscaled picture, no commands needed
 
 Vocal isolation (Demucs) and forced-alignment word timing require two additional packages:
 

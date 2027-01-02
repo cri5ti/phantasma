@@ -15,20 +15,29 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanParams, durationWarnings, expectedTime, fmtCost, genRow, isGenActive, isUnread as isUnreadJob, shapeOf, type Cost, type GatewayId, type GenCardOut, type GenJob, type GenSpec, type GenWhat, type JobOutput, type ModelInfo, type Preview } from '../src/core/gen';
+import { cleanParams, mediaName, durationWarnings, expectedTime, fmtCost, genRow, isGenActive, isUnread as isUnreadJob, shapeOf, type Cost, type GatewayId, type GenCardOut, type GenJob, type GenSpec, type GenWhat, type JobOutput, type ModelInfo, type Preview } from '../src/core/gen';
 import { parseSkillReply, skillRequest } from '../src/core/skills';
 import type { AiLog } from './aiLog';
 import { anthropicGateway } from './gateways/anthropic';
 import { createApimart } from './gateways/apimart';
+import { chatgptGateway } from './gateways/chatgpt';
+import { elevenlabsGateway } from './gateways/elevenlabs';
 import { fakeGateway } from './gateways/fake';
 import { localGateway } from './gateways/local';
 import { sdxlGateway } from './gateways/sdxl';
+import { kandinskyGateway } from './gateways/kandinsky';
 import { openaiGateway } from './gateways/openai';
 import type { Gateway, RunCtx, TextRequest } from './gateways/types';
 import type { ImageApi } from './imageApi';
 import type { SdxlApi } from './sdxlApi';
+import type { KandinskyApi } from './kandinskyApi';
+import { namedFile } from './genFiles';
 import { measure } from './mediaInfo';
 import { asBoardCards, boardCardsRequest } from './sheetApi';
+import { env } from './env';
+import { withHouseStyle } from './ai';
+import { setting } from './settings';
+import { hourly, trimGenHistory } from './retention';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -36,7 +45,9 @@ const KEEP = 200;
 const REPLY_SYSTEM = `You write one card for a music-video planning board. Reply with the content of the card only: no preamble, no headings, no commentary about the task. Be concrete and visual.`;
 
 /** shared by every instance of this module in the process (vite loads it again when the config restarts) */
-interface Shared { jobs: GenJob[]; active: Map<string, AbortController>; loaded: boolean; timer?: NodeJS.Timeout }
+interface Shared { jobs: GenJob[]; active: Map<string, AbortController>; loaded: boolean; timer?: NodeJS.Timeout; lanes?: Map<string, Lane> }
+/** a gateway's requests: those sent and running, those waiting their turn (Settings → AI → Generation → Requests running at once) */
+interface Lane { running: Set<string>; waiting: string[] }
 const G = globalThis as { __mvGen?: Map<string, Shared> };
 
 /** a project has generations in flight (it can't be renamed meanwhile) */
@@ -51,7 +62,7 @@ export function textRequest(spec: GenSpec): TextRequest | undefined {
     return r;
   }
   if (!spec.prompt.trim()) throw new Error('nothing to ask: the prompt is empty');
-  return { system: REPLY_SYSTEM, user: spec.prompt };
+  return { system: withHouseStyle(REPLY_SYSTEM), user: spec.prompt };
 }
 
 /** the JSON a model was asked for, also when it wraps it in words or a code fence */
@@ -66,7 +77,7 @@ export function parseCards(text: string) {
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'out';
 
-export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: { gateways?: Gateway[]; fakeSpeed?: number; sdxl?: SdxlApi } = {}) {
+export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: { gateways?: Gateway[]; fakeSpeed?: number; sdxl?: SdxlApi; kandinsky?: KandinskyApi } = {}) {
   const file = path.join(project, '_phantasma', 'gen-jobs.json');
   /** generations that fell off the end of that file, one per line */
   const archiveFile = path.join(project, '_phantasma', 'gen-history.jsonl');
@@ -74,11 +85,16 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     openaiGateway(project),
     anthropicGateway(project),
     createApimart({
-      id: 'apimart', label: 'APIMart', project, base: process.env.APIMART_BASE_URL || 'https://api.apimart.ai', key: () => process.env.APIMART_API_KEY, fetch: (...a) => fetch(...a), paid: true,
-      why: 'set APIMART_API_KEY in .env (apimart.ai/keys), then restart phantasma (npm start)', pollMs: (what) => (what === 'video' ? 4000 : 2000),
+      id: 'apimart', label: 'APIMart', project, base: env('APIMART_BASE_URL', project) || 'https://api.apimart.ai', key: () => env('APIMART_API_KEY', project), fetch: (...a) => fetch(...a), paid: true,
+      why: 'set APIMART_API_KEY in phantasma/.env or the project’s .env (apimart.ai/keys)',
+      // Settings → AI → Generation → Waiting
+      pollMs: (what) => 1000 * (what === 'video' ? setting('gen.pollVideoSecs') : setting('gen.pollSecs')),
     }),
+    elevenlabsGateway(project),
+    chatgptGateway(project),
     localGateway(project, image),
     ...(opts.sdxl ? [sdxlGateway(opts.sdxl)] : []),
+    ...(opts.kandinsky ? [kandinskyGateway(project, opts.kandinsky)] : []),
     fakeGateway(project, opts.fakeSpeed),
   ];
   const gateway = (id: string) => {
@@ -107,6 +123,7 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
       if (old.size) {
         fs.appendFileSync(archiveFile, [...old].map((j) => `${JSON.stringify(j)}\n`).join(''));
         st.jobs = st.jobs.filter((j) => !old.has(j));
+        hourly(project, 'gen-history', trimGenHistory); // lines older than Settings → Project → Storage → Keep says go
       }
     }
     fs.writeFileSync(file + '.tmp', JSON.stringify(st.jobs));
@@ -191,6 +208,30 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     };
   }
 
+  const lane = (gw: string): Lane => {
+    const lanes = (st.lanes ??= new Map());
+    let l = lanes.get(gw);
+    if (!l) lanes.set(gw, (l = { running: new Set(), waiting: [] }));
+    return l;
+  };
+  /** wait until the gateway has a free place (in the order asked); false when the job was stopped meanwhile */
+  async function waitTurn(job: GenJob, mine: () => boolean): Promise<boolean> {
+    const l = lane(job.spec.gateway);
+    l.waiting.push(job.id);
+    try {
+      for (;;) {
+        if (!mine()) return false;
+        const max = setting('gen.concurrency'); // 0: no limit (every request starts at once)
+        if (!max || (l.running.size < max && l.waiting[0] === job.id)) { l.running.add(job.id); return true; }
+        if (job.stage !== 'queued') { job.stage = 'queued'; job.progressDetail = `waiting: ${max} at once at this gateway`; writeSoon(); }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    } finally {
+      const i = l.waiting.indexOf(job.id);
+      if (i >= 0) l.waiting.splice(i, 1);
+    }
+  }
+
   function start(job: GenJob, g: Gateway, m: ModelInfo, resume?: string[]) {
     const ac = new AbortController();
     st.active.set(job.id, ac);
@@ -209,7 +250,8 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
       save: (data, ext) => {
         const dir = path.join(project, 'ideas');
         fs.mkdirSync(dir, { recursive: true });
-        const name = `gen-${slug(s.prompt)}-${crypto.createHash('sha1').update(data).digest('hex').slice(0, 8)}.${ext.replace(/[^a-z0-9]/gi, '')}`;
+        const e = ext.replace(/[^a-z0-9]/gi, ''), wanted = mediaName(s.name);
+        const name = wanted ? namedFile(project, wanted, e, data) : `gen-${slug(s.prompt)}-${crypto.createHash('sha1').update(data).digest('hex').slice(0, 8)}.${e}`;
         fs.writeFileSync(path.join(dir, name), data);
         return `ideas/${name}`;
       },
@@ -223,6 +265,9 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     if (!resume && g.quote) void quote(g, s, m).then((c) => { job.estimate = c; writeSoon(); });
     void (async () => {
       try {
+        // a task the gateway already has is only waited on: it takes a place, but never waits for one
+        if (resume) lane(s.gateway).running.add(job.id);
+        else if (!(await waitTurn(job, mine))) return;
         const text = textRequest(s);
         const r = await g.run(s, m, text, ctx, resume);
         await measureAll(r.outputs);
@@ -245,6 +290,7 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
         job.status = 'error'; job.stage = 'failed'; job.error = String(e?.message ?? e).slice(0, 800);
         ai.finish(run, e);
       } finally {
+        lane(s.gateway).running.delete(job.id);
         if (mine()) { job.endedAt = Date.now(); st.active.delete(job.id); }
         write();
       }
@@ -258,7 +304,8 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     const built = g.build(clean, m, textRequest(clean));
     if (built.errors.length) throw new Error(built.errors.join(' · '));
     const out: GenJob[] = [];
-    for (let k = 0; k < Math.max(1, Math.min(8, Math.floor(count) || 1)); k++) {
+    // Settings → AI → Generation → Requests at most per click
+    for (let k = 0; k < Math.max(1, Math.min(setting('gen.maxPerClick'), Math.floor(count) || 1)); k++) {
       // variations of a fixed seed count up from it
       const params = k && clean.params.seed !== undefined ? { ...clean.params, seed: Number(clean.params.seed) + k } : clean.params;
       const job: GenJob = { id: `g${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: Date.now(), spec: { ...clean, params }, status: 'running', stage: 'starting', notice: 'new', outputs: [], endpoint: built.endpoint, request: { ...built.body, ...(params.seed !== clean.params.seed ? { seed: Number(params.seed) } : {}) } };
@@ -276,8 +323,9 @@ export function generateApi(project: string, ai: AiLog, image: ImageApi, opts: {
     const ac = st.active.get(id);
     st.active.delete(id);
     ac?.abort();
+    lane(job.spec.gateway).running.delete(id); // its place is free at once
     const paid = list.find((x) => x.info().id === job.spec.gateway)?.info().paid;
-    job.error = job.remote ? 'stopped here — the gateway may still finish the task and charge it; “check again” fetches the result' : paid ? 'stopped — a request already sent may still be charged' : 'stopped';
+    job.error = job.spec.gateway === 'chatgpt' ? 'stopped — “check again” puts it back in the queue for ChatGPT' : job.remote ? 'stopped here — the gateway may still finish the task and charge it; “check again” fetches the result' : paid ? 'stopped — a request already sent may still be charged' : 'stopped';
     job.status = 'cancelled'; job.stage = 'cancelled'; job.endedAt = Date.now();
     if (job.notice) job.notice = 'seen'; // stopped by hand: nothing to be told about
     write();

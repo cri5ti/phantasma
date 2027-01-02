@@ -1,15 +1,21 @@
-// /api/plan/* — pictures, video clips and audio attachments are kept in <project>/ideas/. PUT image stores an upload;
-// POST import {url | file, name?} fetches one (an agent's plan_add_images); GET images lists them.
+// /api/plan/* — pictures, video clips and audio attachments land in <project>/ideas/ (the inbox); once a board shows one, the next save of
+// the project files it in that board's folder (boards/<board>/…, server/boardFiles.ts). PUT image stores an upload;
+// POST import {url | file, name?} fetches one (an agent's plan_add_images); GET images lists them. POST / GET changes: the log of what changed on
+// the cards (_phantasma/card-log.jsonl, one JSON object a line; the page writes it: src/editor/plan/changeLog.ts). GET / POST news: what the
+// person has not seen yet (_phantasma/news.json: src/editor/plan/news.ts).
 // (user content: outside _phantasma/, commit-worthy). Named <slug>-<hash>.<ext>, so pasting the same image twice
 // stores it once. The editor serves them as static files (the project folder is the dev server's public dir).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { WORK_DIR } from './layout';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
 export const IDEAS_DIR = 'ideas';
 const EXT: Record<string, string> = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+/** the change log is cut in half when it gets larger than this */
+const LOG_MAX = 8 * 1024 * 1024;
 const MAX = 60 * 1024 * 1024;
 const MAX_VIDEO = 2 * 1024 * 1024 * 1024;
 
@@ -33,6 +39,8 @@ const slug = (s: string) => s.toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(
 
 export function planApi(project: string) {
   const dir = path.join(project, IDEAS_DIR);
+  const log = path.join(project, WORK_DIR, 'card-log.jsonl'), newsFile = path.join(project, WORK_DIR, 'news.json');
+  const readNews = (): Record<string, Record<string, unknown>> => { try { const v = JSON.parse(fs.readFileSync(newsFile, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } };
 
   /** a stream into ideas/: to a temp file (clips can be big), hashed on the way, then named <slug>-<hash>.<ext> */
   async function keep(body: AsyncIterable<Buffer | Uint8Array>, claimed: string, nameHint: string): Promise<{ path: string; bytes: number; existed: boolean } | { error: string; code: number }> {
@@ -102,10 +110,60 @@ export function planApi(project: string) {
       return true;
     }
     if (p === '/api/plan/images' && req.method === 'GET') {
-      const files = fs.existsSync(dir)
-        ? fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp|gif|avif|mp4|m4v|mov|webm|mkv)$/i.test(f)).map((f) => ({ path: `${IDEAS_DIR}/${f}`, size: fs.statSync(path.join(dir, f)).size, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
-        : [];
+      // the inbox (ideas/) and what the boards hold (boards/<board>/…, boards/_shared/): every picture and clip of the plan
+      const files: { path: string; size: number; mtime: number }[] = [];
+      const walk = (rel: string, depth: number) => {
+        const d = path.join(project, rel);
+        if (!fs.existsSync(d) || depth > 12) return;
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          if (e.name.startsWith('.')) continue;
+          if (e.isDirectory()) { walk(`${rel}/${e.name}`, depth + 1); continue; }
+          if (!/\.(png|jpe?g|webp|gif|avif|mp4|m4v|mov|webm|mkv)$/i.test(e.name)) continue;
+          const st = fs.statSync(path.join(d, e.name));
+          files.push({ path: `${rel}/${e.name}`, size: st.size, mtime: st.mtimeMs });
+        }
+      };
+      walk(IDEAS_DIR, 0);
+      walk('boards', 0);
       send(res, 200, { files: files.sort((a, b) => b.mtime - a.mtime) });
+      return true;
+    }
+    if (p === '/api/plan/changes' && req.method === 'POST') {
+      const b = await _body();
+      const list = (Array.isArray(b?.changes) ? b.changes : []).filter((e: any) => e && Number.isFinite(e.at) && typeof e.card === 'string' && typeof e.board === 'string').slice(-2000);
+      if (list.length) {
+        fs.mkdirSync(path.dirname(log), { recursive: true });
+        fs.appendFileSync(log, list.map((e: any) => `${JSON.stringify(e)}\n`).join(''));
+        if (fs.statSync(log).size > LOG_MAX) { // the newer half stays
+          const lines = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
+          fs.writeFileSync(`${log}.tmp`, `${lines.slice(Math.floor(lines.length / 2)).join('\n')}\n`);
+          fs.renameSync(`${log}.tmp`, log);
+        }
+      }
+      send(res, 200, { ok: true });
+      return true;
+    }
+    if (p === '/api/plan/changes' && req.method === 'GET') {
+      const since = Number(url.searchParams.get('since') ?? NaN);
+      let text = '';
+      try { text = fs.readFileSync(log, 'utf8'); } catch { /* nothing was logged yet */ }
+      const all = text.split('\n').flatMap((l) => { try { const e = JSON.parse(l); return Number.isFinite(e?.at) ? [e] : []; } catch { return []; } });
+      send(res, 200, { changes: Number.isFinite(since) ? all.filter((e) => e.at > since) : all.slice(-2000), start: all[0]?.at });
+      return true;
+    }
+    if (p === '/api/plan/news' && req.method === 'GET') { send(res, 200, { news: readNews() }); return true; }
+    if (p === '/api/plan/news' && req.method === 'POST') { // board → card → what is new on it, or null: seen
+      const b = await _body();
+      const news = readNews();
+      for (const [board, list] of Object.entries(b?.patch && typeof b.patch === 'object' ? b.patch : {})) {
+        if (!list || typeof list !== 'object') continue;
+        const now = Object.entries({ ...news[board], ...(list as Record<string, unknown>) }).filter(([, n]) => n && typeof n === 'object');
+        if (now.length) news[board] = Object.fromEntries(now); else delete news[board];
+      }
+      fs.mkdirSync(path.dirname(newsFile), { recursive: true });
+      fs.writeFileSync(`${newsFile}.tmp`, JSON.stringify(news));
+      fs.renameSync(`${newsFile}.tmp`, newsFile);
+      send(res, 200, { ok: true });
       return true;
     }
     send(res, 404, { error: 'unknown plan endpoint' });

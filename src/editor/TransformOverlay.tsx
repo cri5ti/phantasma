@@ -8,7 +8,8 @@
 // worked out in the space before the project camera.
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Player as PlayerRef } from '../render/player';
-import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, mediaRect, MEDIA_PARAMS, VIDEO_PARAMS } from '../comp/common';
+import { lockedBy } from './templateActions';
+import { CAMERA_PARAMS, cameraMatrix, cameraState, COMMON_PARAMS, COMP_PARAMS, mediaRect, MEDIA_PARAMS, VIDEO_PARAMS } from '../comp/common';
 import { trackedCommon } from '../comp/effects/track';
 import { baseAt, easeForKey, evalParams, isAnimated, setValue, type Values } from '../core/params';
 import { containerOf } from '../core/timeline';
@@ -16,18 +17,19 @@ import type { Layer, ParamValue } from '../core/types';
 import { depthAt, facing, invert3, layerHomography, movePivot, project3, type LayerXform, type XY } from '../core/xform';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { getGen } from '../gen/registry';
-import { compShift, store, useStore, useTempo, useTime } from './store';
+import { compShift, store, useStore, useTempo, useTime, outOf } from './store';
+import { compOutput } from '../core/output';
 
 export function toggleTransform() {
   const on = !store.state.xform;
   // one tool at a time on the player
-  store.set(on ? { xform: true, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null, trackEdit: null } : { xform: false });
+  store.set(on ? { xform: true, meshEdit: 'off', keyView: null, maskEdit: false, maskDraw: null, trackEdit: null, screenEdit: null } : { xform: false });
   try { localStorage.setItem('mv.xform', on ? '1' : '0'); } catch { /* ignore */ }
 }
 
 export const TransformOverlay: React.FC<{ zoom: number }> = () => {
   // (`zoom` only re-renders us when the view zooms, so the handles keep their size on screen)
-  const on = useStore((s) => s.xform && !s.keyView && !s.trackEdit);
+  const on = useStore((s) => s.xform && !s.keyView && !s.trackEdit && !s.screenEdit);
   return on ? <Hud /> : null;
 };
 
@@ -48,8 +50,9 @@ const sub = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
 const Hud: React.FC = () => {
   const layer = useStore((s) => containerOf(s.project, s.comp).layers.find((l) => l.id === s.sel.layerId));
   const meshOn = useStore((s) => s.meshEdit !== 'off');
-  const W = useStore((s) => s.project.width);
-  const H = useStore((s) => s.project.height);
+  const template = useStore(() => lockedBy(layer)?.name);
+  const W = useStore((s) => outOf(s).width);
+  const H = useStore((s) => outOf(s).height);
   const camera = useStore((s) => (s.comp ? undefined : s.project.camera));
   const duration = useStore((s) => s.project.duration);
   const media = useStore((s) => s.media);
@@ -85,6 +88,7 @@ const Hud: React.FC = () => {
 
   if (meshOn && layer?.gen === 'mesh') return null; // the mesh overlay has the player
   if (!layer) return <div className="mesh-msg xf-msg">select a clip to transform it</div>;
+  if (template) return <div className="mesh-msg xf-msg">placed by the template “{template}”: edit the template to move it</div>;
   if (t < layer.start || t >= layer.end) return <div className="mesh-msg xf-msg">move the playhead onto the clip to transform it</div>;
 
   const ec = { t, audio: audio?.shifted(compShift()) ?? null, tempo, layerStart: layer.start, layerEnd: layer.end };
@@ -108,6 +112,9 @@ const Hud: React.FC = () => {
     const item = media.find((x) => x.id === layer.media);
     const r = mediaRect(m, item?.width ?? 0, item?.height ?? 0, W, H);
     rect = m.flipX ? { ...r, x: W - r.x - r.w } : r;
+  } else if (layer.kind === 'comp') {
+    const sub = store.state.project.comps?.find((x) => x.id === layer.comp);
+    if (sub) { const o = compOutput(store.state.project, sub); rect = mediaRect(evalParams(layer.params, COMP_PARAMS, ec), o.width, o.height, W, H); }
   }
   // some generators have params of their own under the transform's names (x / y as a fraction of the stage, rotation):
   // moving drives theirs, and a handle that would turn or scale twice over is left out

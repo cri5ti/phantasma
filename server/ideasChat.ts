@@ -16,7 +16,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type OpenAI from 'openai';
 import { chatSkillSystem, withManifest, type SkillSpec } from '../src/core/skills';
-import { getAnthropic, getOpenAI, resolveLLM } from './ai';
+import { claudeEffort, getAnthropic, getOpenAI, maxTokens, openaiEffort, resolveLLM, withHouseStyle } from './ai';
+import { setting } from './settings';
 import { agentTurn, toolResult } from './agent';
 import type { AiLog } from './aiLog';
 
@@ -83,13 +84,15 @@ export function ideasChatApi(project: string, ai: AiLog) {
     return { all: [...named, ...loose], named: named.length ? [...named, ...loose] : [] };
   };
 
+  // how much of the cards is sent (Settings → AI → Agents & MCP → What the chats are sent)
   const context = (i: ChatIn) => {
-    const one = (c: { title?: string; text: string }) => `- ${c.title ? `${c.title}: ` : ''}${c.text.replace(/\s+/g, ' ').trim().slice(0, 600)}`;
+    const chars = setting('ctx.cardChars'), nPinned = setting('ctx.pinnedCards'), nBoard = setting('ctx.boardCards');
+    const one = (c: { title?: string; text: string }) => `- ${c.title ? `${c.title}: ` : ''}${c.text.replace(/\s+/g, ' ').trim().slice(0, chars)}`;
     const parts: string[] = [];
-    const pins = (i.pinned?.cards ?? []).filter((c) => c.text?.trim());
-    if (pins.length) parts.push(`Pinned cards (context for this conversation):\n${pins.slice(0, 20).map(one).join('\n')}`);
+    const pins = (i.pinned?.cards ?? []).filter((c) => c.text?.trim()).slice(0, nPinned);
+    if (pins.length) parts.push(`Pinned cards (context for this conversation):\n${pins.map(one).join('\n')}`);
     const board = (i.board ?? []).filter((c) => c.text?.trim());
-    if (board.length) parts.push(`The board so far (${board.length} cards, for reference):\n${board.slice(0, 60).map(one).join('\n')}`);
+    if (board.length && nBoard > 0) parts.push(`The board so far (${board.length} cards, for reference):\n${board.slice(0, nBoard).map(one).join('\n')}`);
     return parts.join('\n\n');
   };
 
@@ -99,7 +102,8 @@ export function ideasChatApi(project: string, ai: AiLog) {
     const { provider, model } = resolveLLM(input.provider, input.model);
     const ctx = context(input);
     const acting = !input.skill && Array.isArray(input.tools) && input.tools.length > 0;
-    const base = input.skill?.instructions ? chatSkillSystem(input.skill) : acting ? ACT_SYSTEM : SYSTEM;
+    // skills keep their own instructions; the chats get the project's house style
+    const base = input.skill?.instructions ? chatSkillSystem(input.skill) : withHouseStyle(acting ? ACT_SYSTEM : SYSTEM);
     const screen = acting && typeof input.context === 'string' && input.context.trim() ? `<screen>\n${input.context.trim()}\n</screen>` : '';
     const system = [base, ctx, screen].filter(Boolean).join('\n\n');
     const { all: imgs, named } = loadImages(input.attach, input.pinned?.images);
@@ -116,9 +120,10 @@ export function ideasChatApi(project: string, ai: AiLog) {
           ? { role: 'user' as const, content: [{ type: 'input_text' as const, text: m.text }, ...imgs.map((im) => ({ type: 'input_image' as const, detail: 'auto' as const, image_url: `data:${im.mime};base64,${im.b64}` }))] }
           : m.role === 'user' ? { role: 'user' as const, content: m.text } : { role: 'assistant' as const, content: m.text }));
         let reasoning = true;
+        const effort = openaiEffort(true); // a light call: one step below the setting (low at medium, as before)
         for (;;) {
           try {
-            const stream = openai.responses.stream({ model, instructions: system, input: items, ...(reasoning ? { reasoning: { summary: 'auto' as const, effort: 'low' as const } } : {}) }, { signal });
+            const stream = openai.responses.stream({ model, instructions: system, input: items, ...(reasoning ? { reasoning: { summary: 'auto' as const, effort } } : {}) }, { signal });
             for await (const ev of stream) {
               if (ev.type === 'response.output_text.delta') { run.text += ev.delta; emit({ t: 'text', d: ev.delta }); }
               else if (ev.type === 'response.reasoning_summary_text.delta') { run.thinking += ev.delta; emit({ t: 'thinking', d: ev.delta }); }
@@ -134,8 +139,11 @@ export function ideasChatApi(project: string, ai: AiLog) {
         }
       } else {
         const last = msgs.length - 1;
+        // effort: medium leaves it out (the model's default, as before); the answer's length: its own, capped by the setting
+        const effort = claudeEffort();
         const stream = getAnthropic().messages.stream({
-          model, max_tokens: input.skill ? 12000 : 4096, system,
+          model, max_tokens: maxTokens(input.skill ? 12000 : 4096), system,
+          ...(effort !== 'medium' ? { output_config: { effort } } : {}),
           messages: msgs.map((m, k) => (m.role === 'user' && k === last && imgs.length
             ? { role: 'user' as const, content: [...imgs.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mime as 'image/png', data: im.b64 } })), { type: 'text' as const, text: m.text }] }
             : { role: m.role, content: m.text })),

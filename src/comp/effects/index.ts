@@ -3,6 +3,7 @@
 // the list, everything up to the last of those runs on the GPU, in list order, and later colour effects go back to the
 // filter. Used the same way by the editor and the final render.
 import { reportProblem } from '../../render/problems';
+import { getSetting } from '../../editor/settingsStore';
 import { effectsOf } from '../../core/effects';
 import { evalParams, type EvalCtx, type ParamDef, type Values } from '../../core/params';
 import type { Layer, Resample } from '../../core/types';
@@ -11,17 +12,21 @@ import { applyShader, isShaderId, shaderFile, shaderInfo, shaderLast } from '../
 import { drawKeyed, KEY_PARAMS, keySpec, type KeyView } from '../chromaKey';
 import { GRADE_PARAMS, gradeSpec, tintMatrix, type GradeSpec } from '../common';
 import { scratch } from '../draw';
+import { applyBands, BANDS_PARAMS, bandsSpec } from './bands';
 import { CADENCE_PARAMS } from './cadence';
+import { applyCompress, COMPRESS_PARAMS, compressSpec } from './compression';
 import { applyEdgeBlur, EDGE_PARAMS, edgePad, type Sides } from './edgeBlur';
 import { applyGrade } from './grade';
 import { MOTION_PARAMS } from './motion';
 import { applySharpen, SHARPEN_PARAMS, sharpenSpec } from './sharpen';
+import { applyRecolor, RECOLOR_PARAMS, recolorSpec } from './recolor';
+import { SCREEN_PARAMS } from './screen';
 import { TRACK_PARAMS } from './track';
 
 export { NO_SIDES, type Sides } from './edgeBlur';
 
-/** track: moves the clip (its transform), no pixels of its own to run · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
-export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'motion' | 'sharpen' | 'cadence';
+/** track: moves the clip (its transform), no pixels of its own to run · screen: places the finished clip on a tracked screen (the renderer's placement matrix) · motion: blurs the clip's movement, drawn by the clip itself once it is placed */
+export type EffectKind = 'color' | 'key' | 'edge' | 'shader' | 'track' | 'screen' | 'motion' | 'sharpen' | 'cadence' | 'bands' | 'compress' | 'recolor';
 
 export interface EffectDef {
   type: string;
@@ -31,17 +36,17 @@ export interface EffectDef {
   hint?: string;
 }
 
-const grade = (group: string): ParamDef[] => GRADE_PARAMS.filter((d) => d.group === group).map((d) => ({ ...d, group: 'Effect' }));
-
 export const EFFECTS: EffectDef[] = [
-  { type: 'color', name: 'Color', kind: 'color', params: grade('Color'), hint: 'exposure, white balance, contrast, saturation, vibrance, hue' },
-  { type: 'tones', name: 'Tones', kind: 'color', params: grade('Color · Tones'), hint: 'blacks to whites, split toning' },
-  { type: 'channels', name: 'Channels', kind: 'color', params: grade('Color · Channels'), hint: 'gain, lift and gamma per channel' },
+  { type: 'color', name: 'Color correction', kind: 'color', params: GRADE_PARAMS, hint: 'exposure, white balance, contrast, saturation, tones, and colour wheels: lift, gamma, gain, offset, and log shadow, midtone, highlight' },
+  { type: 'recolor', name: 'Replace colour', kind: 'recolor', params: RECOLOR_PARAMS, hint: 'change one colour into another, keeping light and shade: green glow left on a face or in glasses, or any object\'s colour' },
   { type: 'key', name: 'Green screen', kind: 'key', params: KEY_PARAMS, hint: 'key out a screen colour' },
   { type: 'track', name: 'Motion track', kind: 'track', params: TRACK_PARAMS, hint: 'follow a shape tracked on another clip: position, scale, rotation' },
+  { type: 'screen', name: 'Screen pin', kind: 'screen', params: SCREEN_PARAMS, hint: 'pin the clip onto a screen followed through other footage, perspective and all' },
   { type: 'motionblur', name: 'Motion blur', kind: 'motion', params: MOTION_PARAMS, hint: 'a camera shutter: blurs what the clip\'s keyframes, track and the project camera move' },
   { type: 'cadence', name: 'Frame cadence', kind: 'cadence', params: CADENCE_PARAMS, hint: 'hold frames at a lower rate and blend source motion across a virtual shutter' },
   { type: 'sharpen', name: 'Sharpen', kind: 'sharpen', params: SHARPEN_PARAMS, hint: 'unsharp mask at the size the clip is shown at (enlarges it first), in its place in the stack: for footage enlarged to a bigger canvas' },
+  { type: 'compression', name: 'Compression artifacts', kind: 'compress', params: COMPRESS_PARAMS, hint: 'JPEG / low-bitrate video: 8×8 blocks, ringing around edges, smeared colour, with a quality slider' },
+  { type: 'bands', name: 'Cinematic bands', kind: 'bands', params: BANDS_PARAMS, hint: 'letterbox bars: crop the picture to a wide ratio such as 2.39:1 (or a narrow one, with bars at the sides)' },
   { type: 'edgeblur', name: 'Edge blur', kind: 'edge', params: EDGE_PARAMS, hint: 'the edges of the picture bleed out into a large blur' },
 ];
 
@@ -69,7 +74,7 @@ export function effectSteps(layer: Layer, ec: EvalCtx, list = effectsOf(layer)):
   for (const e of list) {
     if (!e.enabled) continue;
     const def = effectDef(e.type);
-    if (!def || def.kind === 'track' || def.kind === 'motion' || def.kind === 'cadence') continue;
+    if (!def || def.kind === 'track' || def.kind === 'screen' || def.kind === 'motion' || def.kind === 'cadence') continue;
     const v = evalParams(e.params, def.params, ec);
     if (def.kind !== 'color') out.push({ id: e.id, def, v });
     else {
@@ -85,16 +90,16 @@ export interface LayerEffects {
   pixel: Step[];
   /** colour filters that go on top as an SVG filter */
   filters: GradeSpec[];
-  /** the editor is showing a key effect: its input (picking the colour) or its matte */
+  /** the editor is showing a key or replace colour effect: its input (picking a colour) or what it selects */
   view: KeyView['view'] | null;
 }
 
 /** how a clip's effects are carried out. `pixels` false: the clip has no pixels to work on (a composition) */
 export function layerEffects(layer: Layer, ec: EvalCtx, keyView?: KeyView | null, pixels = true): LayerEffects {
   const list = effectsOf(layer);
-  const at = keyView?.id === layer.id ? list.findIndex((e) => e.id === keyView.fx && e.type === 'key') : -1;
+  const at = keyView?.id === layer.id ? list.findIndex((e) => e.id === keyView.fx && (e.type === 'key' || e.type === 'recolor')) : -1;
   if (at >= 0 && pixels) {
-    // the effects before that key (edge blur would move the picture), then for the matte the key itself
+    // the effects before that one (edge blur would move the picture), then for the matte the effect itself
     const before = effectSteps(layer, ec, list.slice(0, at)).filter((s) => s.def.kind !== 'edge');
     const view = keyView!.view;
     const key = view === 'matte' ? effectSteps(layer, ec, [{ ...list[at], enabled: true }]) : [];
@@ -158,7 +163,10 @@ export interface Picture {
   resample?: Resample;
 }
 
-const MAX_SIDE = 8192, MAX_AREA = 16e6;
+/** the largest side and area of a picture an effect makes (Settings → Machine → Performance; the area keeps today's
+ *  16 Mpx at 8192 px, scaled with the side squared) */
+const maxSide = () => getSetting('perf.maxSide');
+const maxArea = () => 16e6 * (maxSide() / 8192) ** 2;
 
 function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean): Picture {
   switch (s.def.kind) {
@@ -178,7 +186,7 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       const grown = add.l || add.t || add.r || add.b;
       const fullW = p.w + (add.l + add.r) * p.sx, fullH = p.h + (add.t + add.b) * p.sy;
       // a picture that grows is kept no finer than it's shown, and within what the GPU takes comfortably
-      const k = grown ? Math.min(1, p.res / Math.max(p.sx, p.sy), MAX_SIDE / Math.max(fullW, fullH), Math.sqrt(MAX_AREA / (fullW * fullH))) : 1;
+      const k = grown ? Math.min(1, p.res / Math.max(p.sx, p.sy), maxSide() / Math.max(fullW, fullH), Math.sqrt(maxArea() / (fullW * fullH))) : 1;
       const outW = Math.max(2, Math.round(fullW * k)), outH = Math.max(2, Math.round(fullH * k));
       const sx = p.sx * k, sy = p.sy * k;
       const out = scratch(key, outW, outH);
@@ -195,7 +203,7 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       if (!sp) return p;
       // enlarged to the size it is shown at (never shrunk, within what the GPU takes comfortably), then sharpened there
       const want = p.shown ? p.shown / ((p.sx + p.sy) / 2) : 1;
-      const k = want > 1.02 ? Math.min(want, MAX_SIDE / Math.max(p.w, p.h), Math.sqrt(MAX_AREA / (p.w * p.h))) : 1;
+      const k = want > 1.02 ? Math.min(want, maxSide() / Math.max(p.w, p.h), Math.sqrt(maxArea() / (p.w * p.h))) : 1;
       const outW = Math.max(p.w, Math.round(p.w * k)), outH = Math.max(p.h, Math.round(p.h * k));
       const kx = outW / p.w, ky = outH / p.h;
       const sx = p.sx * kx, sy = p.sy * ky;
@@ -203,7 +211,27 @@ function runStep(key: string, p: Picture, s: Step, f: FrameCtx, matte: boolean):
       applySharpen(sp, p.img as TexImageSource, p.w, p.h, outW, outH, sp.radius * (sx + sy) / 2, p.resample ?? 'bicubic', out);
       return { ...p, img: out.canvas, w: outW, h: outH, sx, sy, unit: p.unit * (kx + ky) / 2 };
     }
+    case 'recolor': {
+      const sp = recolorSpec(s.v);
+      if (!matte && sp.amount <= 0) return p;
+      const out = scratch(key, p.w, p.h);
+      applyRecolor(sp, p.img as TexImageSource, p.w, p.h, out, matte);
+      return { ...p, img: out.canvas };
+    }
+    case 'compress': {
+      const out = scratch(key, p.w, p.h);
+      applyCompress(compressSpec(s.v), p.img as TexImageSource, p.w, p.h, (p.sx + p.sy) / 2, out);
+      return { ...p, img: out.canvas };
+    }
+    case 'bands': {
+      const sp = bandsSpec(s.v, p.w, p.h, (p.sx + p.sy) / 2);
+      if (!sp) return p;
+      const out = scratch(key, p.w, p.h);
+      applyBands(sp, p.img, p.w, p.h, out);
+      return { ...p, img: out.canvas };
+    }
     case 'track':
+    case 'screen':
     case 'motion':
     case 'cadence':
       return p;

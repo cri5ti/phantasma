@@ -2,10 +2,12 @@
 // and the pins shared by both — cards and pictures kept in the conversation for follow-ups. A tiny external store like
 // state.ts; the threads and pins are saved to <project>/_phantasma/plan-ai.json (server/ideasChat.ts).
 import { useSyncExternalStore } from 'react';
-import { boardCards, isBox, cardImages, plainText, isVideoSrc, fmt, refTarget, sectionsOf, TIMELINE } from '../../core/plan';
+import { boardCards, isBox, cardImages, plainText, isVideoSrc, fmt, refTarget, sectionsOf, TIMELINE, withFootage } from '../../core/plan';
 import { answersText, findSkill, invocationOf, noWords, skillContext, type Skill } from '../../core/skills';
 import type { BoardItem, SkillAnswer } from '../../core/types';
+import { getSetting, setSetting } from '../settingsStore';
 import { store } from '../store';
+import { rejectedIn } from '../../core/gen';
 import { cancelImages, generateFile, isImageFile, uploadImage, type GenStatus } from './actions';
 import { refreshSkills, skillsNow } from './skills/state';
 import { runAgentTool, toolDefs } from '../agentTools';
@@ -55,11 +57,12 @@ export interface AIOpts {
   /** images: a new random seed for every request, or keep using `seed` (the last one used, or one you typed) */
   seedMode: 'random' | 'keep';
   seed: number | null;
-  /** images: denoising steps — DreamLite Mobile is distilled for 4; 2 is a fast draft, more than 4 adds little */
-  steps: number;
 }
+/** images: denoising steps — DreamLite Mobile is distilled for 4; 2 is a fast draft, more than 4 adds little */
 export const STEP_CHOICES = [1, 2, 3, 4, 6, 8];
-const loadOpts = (): AIOpts => { try { const j = JSON.parse(localStorage.getItem('mv.plan.aiopts') ?? '{}'); return { seedMode: j.seedMode === 'keep' ? 'keep' : 'random', seed: Number.isFinite(j.seed) ? j.seed : null, steps: STEP_CHOICES.includes(j.steps) ? j.steps : 4 }; } catch { return { seedMode: 'random', seed: null, steps: 4 }; } };
+/** the steps are a setting (Settings → AI → Generation → Local pictures), not a remembered option */
+export const setSteps = (n: number) => setSetting('gen.localSteps', n);
+const loadOpts = (): AIOpts => { try { const j = JSON.parse(localStorage.getItem('mv.plan.aiopts') ?? '{}'); return { seedMode: j.seedMode === 'keep' ? 'keep' : 'random', seed: Number.isFinite(j.seed) ? j.seed : null }; } catch { return { seedMode: 'random', seed: null }; } };
 interface AIState {
   opts: AIOpts; tab: Tab; ideas: Msg[]; images: Msg[]; pins: Pin[]; loaded: boolean; board: boolean;
   /** the skill the ideas conversation follows */ skill: string | null;
@@ -264,13 +267,15 @@ async function userMessage(t: string, o: { answers?: SkillAnswer[]; decided?: bo
   if (skill?.error) throw new Error(`/${skill.name} can’t run: ${skill.error}`);
   const args = inv ? inv.args : t;
   if (inv && skill?.scope === 'builtin' && noWords(args)) throw new Error(`write what to do after /${skill.name}`);
+  const project = withFootage(store.state.project, store.state.media);
   const x = skillContext({
-    project: store.state.project, boardId: pl.get().board, args, context: skill?.context,
+    project, boardId: pl.get().board, args, context: skill?.context,
     sel: CARD_WORD.test(args) ? pl.get().sel : [],
     own: inv ? st.pins.flatMap((p) => (p.k === 'image' ? [p.src] : [])) : [],
     carried: [...st.ideas].reverse().find((m) => m.carry)?.carry,
   });
-  if (x.invalid.length) pl.toast(x.invalid[0].why);
+  const rejected = rejectedIn(project, { refs: x.refs.map((r) => ({ ...r, role: 'reference' as const })), from: { board: pl.get().board, cards: [], used: x.used } });
+  if (x.invalid.length || rejected.length) pl.toast(x.invalid[0]?.why ?? rejected[0].why);
   const answers = o.answers?.length ? answersText(o.answers) : '';
   const name = skill?.name ?? st.skill ?? undefined;
   return {
@@ -332,7 +337,7 @@ async function streamIdeas(aiId: string, history: Msg[], llm: { provider: string
       body: JSON.stringify({
         messages: history.map((m) => ({ role: m.role, text: m.role === 'user' ? withFiles(m.sent ?? m.text, m.files) : said(m) })),
         ...(acting ? { tools: toolDefs(PLAN_TOOLS), context: planContext() } : {}),
-        pinned: { cards: cards.map(digest), images: pinnedPictures(st.pins) }, board: board.filter((c) => !cards.includes(c)).slice(0, 60).map(digest), provider: llm.provider, model: llm.model,
+        pinned: { cards: cards.map(digest), images: pinnedPictures(st.pins) }, board: board.filter((c) => !cards.includes(c)).slice(0, getSetting('ctx.boardCards')).map(digest), /* Settings → AI → Agents & MCP */ provider: llm.provider, model: llm.model,
         attach, skill: skill ? { name: skill.name, output: skill.output, instructions: skill.instructions, mayAsk: skill.questions && !history[since]?.decided } : undefined,
       }),
     });
@@ -382,7 +387,7 @@ export async function sendImages(text: string, size: { w: number; h: number } | 
   const t = text.trim();
   if (!t) return;
   // a redo repeats the steps it was made with
-  const steps = again?.steps ?? st.opts.steps;
+  const steps = again?.steps ?? getSetting('gen.localSteps');
   const pics = pinnedPictures(st.pins);
   // a redo repeats the request as it was sent (same prompt, same picture), whatever is pinned now
   const ref = again ? again.ref : pics[0];

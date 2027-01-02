@@ -53,3 +53,61 @@ Script editor:
  - add a new column "action" in storyboard
  - allow double clicking or click and drag to create an action label; this is just a plain text that will render in the preview window center screen .. and can be used to add visual cues, like "hallway scene" / "he stands up" .. etc. 
  - these show in the editor / editable as well, just like the dialogs
+
+
+ ---
+
+
+
+Storyboard:
+ - rename "Picture" column => "Preview"
+
+ - on click, we now have a "Generate"
+
+ - add an Insert > menu with options: 
+   - "Generate"
+   - "3D Scene" 
+   - "Composition" 
+   (last 2 have a dialog to select from available items)
+
+Compositions and 3d scenes have fixed duration / cannot be resized. 
+If scene doesn't have a duration, the scene will get the duration from the 3d scene or composition - and adjust itself if in the future that changes
+
+
+---
+
+
+POC
+
+can we right click on points to:
+ - clear the manual position / mark as free - this will try to resolve it based on any other constraints
+ - on a joint point, shared between 2 features, give the option to split apart
+ - allow selecting multiple points
+ - then offer to join 2 selected points  (opposite of split)
+- allow setting colors on objects/features
+
+
+could we define a plane where corners are not precise? 
+e.g. it's common on a wall to only see one corner, but I'd like to still define where the edges go, but without specifying the end point, as that's out of view .. 
+so we're not defining a full quad, but just a corner and planes ..  
+maybe we could still define it as a quad first, but then mark the non visible lines as something .. what's a good term for this?
+
+
+we now can select points and objects
+can we add:
+extrude option as a right click on faces to create a shape
+select an edge and add extrude
+select features and say make coplanar 
+select 2 edges and say perpendicular
+
+
+----
+
+
+add a button bar to chose what features get selectable:
+ - all: current mode
+ - objects
+ - faces
+ - edges
+ - points
+ use icons only

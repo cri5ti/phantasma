@@ -4,7 +4,7 @@ import type { Draft } from 'immer';
 import { uid } from '../../core/project';
 import { asShown, bbox, estH, boardCards, cardImages, cardsAsText, withImages, boardsOf, enclosingFrame, holderMap, IMAGE_EXT, imageUrl, isBox, isVideoSrc, MAIN, VIDEO_EXT, newPlanBoard, CLIP_MIME, copyCards, GRID, packCards, pageChain, pageLabel, pageOwners, parentMap, pictureHtml, pictureOnly, prunePlan, refTarget, setFrame, shiftCards, snapTo, unpackCards, withMembers, wOf, type CardPack, type TreeNode, TIMELINE, songEnd, sectionsOf, splitSections, mergeSections, tileSections, boundaryRange, BLOCK_W, BLOCK_H, isBlock } from '../../core/plan';
 import type { BoardItem, BoardLayout, PlanBoard, Project } from '../../core/types';
-import { boardLayout, CARD_W, flowsOf, FRAME_W, insertCards, nextInFlow, siblingW } from '../../core/plan';
+import { boardLayout, boardMediaDir, CARD_W, flowsOf, FRAME_W, insertCards, release, ROOT, nextInFlow, siblingW } from '../../core/plan';
 import { store, type EditOpts } from '../store';
 import { intoFrame, spotIn, takeOff } from './frames';
 import { pl } from './state';
@@ -13,7 +13,7 @@ import { pl } from './state';
 export type BoardDraft = { board: BoardItem[] };
 
 /** the card list of a board, for editing (the default board is created if the project has none yet) */
-function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
+export function cardsDraft(p: Draft<Project>, id: string): BoardDraft | undefined {
   if (id === MAIN) { p.plan ??= { boards: [] }; return (p.plan.main ??= { board: [] }) as Draft<BoardDraft>; }
   if (id === TIMELINE) { p.plan ??= { boards: [] }; return (p.plan.timeline ??= { board: [] }) as Draft<BoardDraft>; }
   return p.plan?.boards.find((x) => x.id === id) as Draft<BoardDraft> | undefined;
@@ -77,9 +77,10 @@ export const boardName = (id: string) => boardsOf(store.state.project).find((b) 
 
 // ---- boards ---------------------------------------------------------------------------------------------------
 
-export function createBoard(name?: string, board: BoardItem[] = []): string {
+export function createBoard(name?: string, board: BoardItem[] = [], layout?: BoardLayout): string {
   const n = boardsOf(store.state.project).length;
   const b = newPlanBoard(name?.trim() || `Board ${n + 1}`, board);
+  if (layout && layout !== 'h') b.layout = layout; // (a row is the default)
   store.edit((p) => { (p.plan ??= { boards: [] }).boards.push(b); }, { scope: 'plan' });
   return b.id;
 }
@@ -97,14 +98,49 @@ export function renameBoard(id: string, name: string) {
   }, { scope: 'plan' });
 }
 
-/** whether the `@names` on a board or page can be used from anywhere in the project */
-export function setGlobal(id: string, on: boolean) {
+/** where the `@names` on a board or page can be used: anywhere in the project (`global`), on it only (`local`), or on it
+ *  and the pages under it (neither) */
+export function setReach(id: string, reach: 'global' | 'local' | undefined) {
   store.edit((p) => {
-    if (id === MAIN) { const plan = (p.plan ??= { boards: [] }); if (on) plan.mainGlobal = true; else delete plan.mainGlobal; return; }
+    if (id === MAIN) { 
+      const plan = (p.plan ??= { boards: [] });
+      delete plan.mainGlobal; delete plan.mainLocal;
+      if (reach === 'global') plan.mainGlobal = true; else if (reach === 'local') plan.mainLocal = true;
+      return;
+    }
     const b = p.plan?.boards.find((x) => x.id === id);
     if (!b) return;
-    if (on) b.global = true; else delete b.global;
-  }, { scope: 'plan', label: on ? `Share the references of ${boardName(id)}` : `Stop sharing the references of ${boardName(id)}` });
+    delete b.global; delete b.local;
+    if (reach) b[reach] = true;
+  }, { scope: 'plan', label: reach === 'global' ? `Share the references of ${boardName(id)}` : reach === 'local' ? `Keep the references of ${boardName(id)} to itself` : `Usual references for ${boardName(id)}` });
+}
+/** the media folder what goes to the footage from a board (and its pages) starts at; '' = the usual one again */
+export function setMediaDir(id: string, dir: string) {
+  const v = dir.trim().replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
+  if (v.split('/').some((x) => x.startsWith('.') || /[:*?"<>|]/.test(x)) || (v && v.split('/').some((x) => !x.trim()))) return pl.toast(`not a folder name: ${dir}`);
+  store.edit((p) => {
+    if (id === MAIN) { const plan = (p.plan ??= { boards: [] }); if (v) plan.mainMediaDir = v; else delete plan.mainMediaDir; return; }
+    const b = p.plan?.boards.find((x) => x.id === id);
+    if (!b) return;
+    if (v) b.mediaDir = v; else delete b.mediaDir;
+  }, { scope: 'plan', label: v ? `Media folder of ${boardName(id)}: ${v}` : `No media folder for ${boardName(id)}` });
+}
+/** the menu entry that sets it (a board's row, the board's background) */
+export function mediaDirItem(id: string): { label: string; hint?: string; title: string; sub: ({ sep: true } | { input: string; value?: string; onSubmit: (v: string) => void } | { label: string; on?: boolean; run: () => void })[] } {
+  const p = store.state.project;
+  const own = id === MAIN ? p.plan?.mainMediaDir : p.plan?.boards.find((b) => b.id === id)?.mediaDir;
+  const eff = boardMediaDir(p, id);
+  const name = boardName(id).replace(/[\\/:*?"<>|]+/g, ' ').trim();
+  const short = (v: string) => v.split('/').pop()!;
+  return {
+    label: 'Media folder', hint: eff ? short(eff) : undefined,
+    title: `where its pictures and clips go when they are added to the footage${eff ? `: ${eff}${own ? '' : ' (from the board it is on)'}` : ''}`,
+    sub: [
+      { input: 'a folder, e.g. scene 2', value: own, onSubmit: (v) => setMediaDir(id, v) },
+      ...(name && short(own ?? '') !== name ? [{ label: `“${name}”, like the board`, run: () => setMediaDir(id, name) }] : []),
+      { label: own || !eff ? 'The usual one' : `From its board: ${short(eff)}`, on: !own, run: () => setMediaDir(id, '') },
+    ],
+  };
 }
 /** lay what is on a board out again: as a row, a column, wrapping rows, or not at all (`free`). Going free, each card
  *  stays where it is seen (`seen`: drawn top-left by id); coming from free, the layout takes the cards in the order
@@ -155,6 +191,7 @@ export function flowPlace(boardId: string, cards: BoardItem[], ids: string[], co
 }
 
 export const GLOBAL_HINT = 'cards on any board or page can use the @names on this one (off: only this page and the pages under it)';
+export const LOCAL_HINT = 'the @names on this one can be used only on it: not on the pages under it, nor on any other board (for a board of rejects, say)';
 
 /** the default board can be cleared but not removed. Its nested pages go with it; Ctrl+Z brings them all back. */
 export function deleteBoard(id: string) {
@@ -165,6 +202,20 @@ export function deleteBoard(id: string) {
     prunePlan(p);
   }, { scope: 'plan', label: 'Delete board' });
   if (pl.get().board === id) pl.open(up);
+}
+
+/** delete every board and page with no cards on it (the default board stays); returns how many went. Ctrl+Z brings them back. */
+export function deleteEmptyBoards(): number {
+  const empty = (store.state.project.plan?.boards ?? []).filter((b) => b.id !== MAIN && !b.board.length).map((b) => b.id);
+  if (!empty.length) return 0;
+  const gone = new Set(empty);
+  const up = pl.get().board;
+  store.edit((p) => {
+    if (p.plan) { p.plan.boards = p.plan.boards.filter((b) => !gone.has(b.id)); if (p.plan.order) p.plan.order = p.plan.order.filter((x) => !gone.has(x)); }
+    prunePlan(p);
+  }, { scope: 'plan', label: 'Delete empty boards' });
+  if (gone.has(up)) pl.open(MAIN);
+  return empty.length;
 }
 
 export function duplicateBoard(id: string): string {
@@ -203,6 +254,82 @@ export function placeNode(node: TreeNode, to: TreeNode, after: boolean) {
     if (j < 0) return;
     insertCards(list, [node.card!], home, after ? rest[j + 1] : to.card);
   }, { scope: 'plan', label: node.type === 'frame' ? 'Reorder frames' : 'Reorder pages' });
+}
+
+/** drag a board or page row of the side panel onto another row: `into` nests it in that board (a page: a card there that
+ *  opens it) or frame; `before` / `after` put it next to the row, at the row's level: top level (a board row: out of its
+ *  page card, which goes) or among a host's cards (a page row or frame row). Returns false when it can't go there. */
+export function moveBoard(node: TreeNode, to: TreeNode, where: 'before' | 'after' | 'into'): boolean {
+  if (node.type === 'frame' || node.key === to.key) return false;
+  const proj = store.state.project;
+  const id = node.board;
+  const owner = pageOwners(proj).get(id);
+  // the destination: top level, or a board's card list (in a frame, before a card)
+  const top = where !== 'into' && to.type === 'board';
+  const host = top ? undefined : where === 'into' ? to.board : to.host!;
+  if (id === MAIN && !top) return false;
+  if (host && (host === id || pageChain(proj, host).includes(id))) { pl.toast(`A board can't go inside itself`); return false; }
+  if (top) {
+    if (!owner) { placeNode(node, to, where === 'after'); return true; }
+    // out of its page card: a board of its own, where the row was dropped
+    const ids = boardsOf(proj).filter((b) => b.depth === 0).map((b) => b.id);
+    const i = ids.indexOf(to.board);
+    if (i < 0) return false;
+    ids.splice(i + (where === 'after' ? 1 : 0), 0, id);
+    store.edit((p) => {
+      const b = p.plan?.boards.find((x) => x.id === id);
+      const src = cardsDraft(p, owner.board);
+      if (!b || !src) return;
+      b.name = pageLabel(owner.card);
+      delete (b as { nested?: boolean }).nested;
+      release(src.board, [owner.card.id]);
+      src.board = src.board.filter((c) => c.id !== owner.card.id);
+      (p.plan ??= { boards: [] }).order = ids;
+      prunePlan(p);
+    }, { scope: 'plan', label: 'Move board to the top level' });
+    return true;
+  }
+  const home = host!;
+  // inside the host: the container (a frame, or the board itself) and the card to go before
+  const list0 = cardsNow(home);
+  const anchor = where === 'into' ? undefined : to.card!;
+  const holders = holderMap(list0);
+  const container = where === 'into' ? to.frame ?? ROOT : holders.get(anchor!) ?? ROOT;
+  store.edit((p) => {
+    const dst = cardsDraft(p, home);
+    if (!dst) return;
+    let cardId: string;
+    if (owner) {
+      cardId = owner.card.id;
+      if (owner.board !== home) {
+        const src = cardsDraft(p, owner.board);
+        const card = src?.board.find((c) => c.id === cardId);
+        if (!src || !card) return;
+        const copy: BoardItem = JSON.parse(JSON.stringify(card));
+        release(src.board, [cardId]);
+        src.board = src.board.filter((c) => c.id !== cardId);
+        const at = nextFree(dst.board);
+        copy.x = at.x; copy.y = at.y;
+        dst.board.push(copy);
+      }
+    } else {
+      const b = p.plan?.boards.find((x) => x.id === id);
+      if (!b) return;
+      cardId = uid('b');
+      const at = nextFree(dst.board);
+      dst.board.push({ id: cardId, kind: 'note', title: b.name, text: '', tags: [], x: at.x, y: at.y, page: id });
+      b.nested = true;
+      if (p.plan?.order) p.plan.order = p.plan.order.filter((x) => x !== id);
+    }
+    let before = anchor;
+    if (where === 'after') {
+      const order = container === ROOT ? dst.board.filter((c) => !holderMap(dst.board).has(c.id)).map((c) => c.id) : dst.board.find((c) => c.id === container)?.members ?? [];
+      const rest = order.filter((x) => x !== cardId);
+      before = rest[rest.indexOf(anchor!) + 1];
+    }
+    insertCards(dst.board, [cardId], container, before);
+  }, { scope: 'plan', label: owner ? 'Move page' : 'Nest board' });
+  return true;
 }
 
 export function renameFrame(boardId: string, id: string, name: string) {
@@ -520,7 +647,7 @@ export const genInfo = (): Promise<GenInfo> => fetch('api/plan/generate/info').t
 /** make a picture (or, with `ref`, edit that picture by instruction); resolves with its project-relative path.
  *  Same request twice = the same file, at once. */
 export interface GenStatus { state: string; stage?: string; done?: number; total?: number; ahead?: number; secs?: number; error?: string }
-export async function generateFile(prompt: string, size: { w: number; h: number } | null, o: { seed?: number; steps?: number; ref?: string; onStart?: (out: string) => void; onStatus?: (s: GenStatus) => void; onSecs?: (secs: number) => void } = {}): Promise<string> {
+export async function generateFile(prompt: string, size: { w: number; h: number } | null, o: { seed?: number; steps?: number; ref?: string; /** what to call the file */ name?: string; onStart?: (out: string) => void; onStatus?: (s: GenStatus) => void; onSecs?: (secs: number) => void } = {}): Promise<string> {
   const r = await fetch('api/plan/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, width: size?.w, height: size?.h, seed: o.seed, steps: o.steps, ref: o.ref }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? r.statusText);
@@ -533,7 +660,9 @@ export async function generateFile(prompt: string, size: { w: number; h: number 
     if (s.state === 'error') throw new Error(s.error ?? 'generation failed');
     o.onStatus?.(s);
   }
-  return out;
+  if (!o.name) return out;
+  const n = await fetch('api/plan/generate/name', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ out, name: o.name, keep: !!j.cached }) });
+  return n.ok ? (await n.json()).path : out; // (it has the name it was made under)
 }
 
 /** stop pictures: queued ones are dropped, the running one stops between two steps */

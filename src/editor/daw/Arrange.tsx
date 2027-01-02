@@ -6,7 +6,7 @@ import type { DawBlock, DawTrack } from '../../core/types';
 import { store, useStore } from '../store';
 import type { Lyrics } from '../../core/types';
 import { engine } from './engine';
-import { carveUnder, dawTempo, deleteSelection, dw, editDaw, joinPlan, joinSelection, session, snap, songLength, splitAt, sweepFrom, useDw, useEngine } from './state';
+import { dawOf, carveUnder, dawTempo, deleteSelection, dw, editDaw, joinPlan, joinSelection, session, snap, songLength, splitAt, sweepFrom, useDw, useEngine } from './state';
 import { isWaveSrc, waveIdOf } from '../../core/wave';
 import { bake as bakeWave, discard, edits as waveEdits, openBlock } from '../wave/state';
 
@@ -15,6 +15,7 @@ const carries = (b: { src: string; origin?: { src: string }[] }, src: string) =>
   || (isWaveSrc(b.src) && !!waveEdits().find((w) => `wave:${w.id}` === b.src)?.pieces.some((p) => p.src === src));
 import { openMenu } from '../lyrics/menus';
 import { drawWave, onTick } from './wave';
+import { wheelZoom } from '../wheelZoom';
 
 export const RULER_H = 38;
 /** the loop strip along the top of the ruler */
@@ -56,7 +57,7 @@ let laneWidth = 1000;
 export const viewWidth = () => laneWidth;
 
 export const Arrange: React.FC = () => {
-  const daw = useStore((s) => s.project.daw);
+  const daw = useStore(dawOf);
   const tempo = useStore((s) => s.project.tempo);
   const lyrics = useStore((s) => s.project.lyrics);
   const u = useDw((s) => s);
@@ -254,7 +255,7 @@ export const Arrange: React.FC = () => {
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const u = dw.get();
-      if (e.ctrlKey || e.metaKey) return zoomAt(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.012), e.clientX - rect.left);
+      if (e.ctrlKey || e.metaKey) return zoomAt(wheelZoom(Math.max(-60, Math.min(60, e.deltaY)), 0.012), e.clientX - rect.left);
       if (e.altKey) return dw.set({ trackH: Math.max(32, Math.min(240, Math.round(u.trackH * Math.exp(-e.deltaY * 0.003)))) });
       const dx = e.shiftKey ? e.deltaY : e.deltaX, dy = e.shiftKey ? 0 : e.deltaY;
       scrollBy(dx / u.pps, dy);

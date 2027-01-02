@@ -9,7 +9,7 @@ import { newMaskShape } from '../core/project';
 import type { Tempo } from '../core/tempo';
 import { containerOf } from '../core/timeline';
 import type { Easing, Layer, Mask, MaskPoint, MaskShape } from '../core/types';
-import { compShift, store, tempoNow } from './store';
+import { compShift, store, tempoNow, outNow } from './store';
 
 export type { Pt };
 
@@ -55,7 +55,7 @@ export function editPtsOf(layerId: string, maskId: string, shapeIds: string[], f
 }
 
 /** every stored path of a shape: its own points and each key */
-function mapPaths(m: Mask, s: MaskShape, fn: (pts: MaskPoint[]) => MaskPoint[]) {
+export function mapPaths(m: Mask, s: MaskShape, fn: (pts: MaskPoint[]) => MaskPoint[]) {
   s.pts = fn(cleanPts(s.pts));
   const raw = m.params[pathKey(s.id)];
   if (isAnimated(raw) && raw.$k?.length) raw.$k = raw.$k.map((k) => { const pts = decodePts(k.v); return pts ? { ...k, v: encodePts(fn(pts)) } : k; });
@@ -142,7 +142,7 @@ function cameraOf(layer: Layer, t: number, tempo: Tempo): DOMMatrix {
   const c = evalParams(layer.params, COMMON_PARAMS, ec);
   let cam = CAM_IDENTITY;
   if (project.camera && !store.state.comp) cam = cameraState(evalParams(project.camera, CAMERA_PARAMS, { ...ec, layerStart: 0, layerEnd: project.duration }));
-  return cameraMatrix(cam, c.depth, project.width, project.height);
+  return cameraMatrix(cam, c.depth, outNow().width, outNow().height);
 }
 
 /** from a mask's points to what the player shows: its space (the clip's transform, or none for the canvas), then the camera */

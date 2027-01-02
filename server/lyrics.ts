@@ -1,15 +1,18 @@
 // Lyrics timing jobs. Each one is in the Jobs panel (server/jobs.ts: progress, cancel) and logged as a run in the
 // AI log (_phantasma/ai-log).
-//   transcribe  OpenAI whisper-1, per-word timestamps (MV_TRANSCRIBE_MODEL to override)
+//   transcribe  OpenAI whisper-1, per-word timestamps (Settings → AI → Models, or MV_TRANSCRIBE_MODEL in .env)
 //   separate    local Demucs vocal stem → _phantasma/lyrics/vocals.wav (better transcripts + alignment)
 //   refine      local forced alignment of the lyric words (torchaudio MMS_FA) → precise word boundaries
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import OpenAI from 'openai';
+import { getOpenAI } from './ai';
 import { feedsVideo, MIX_FILE } from '../src/core/daw';
 import type { AiLog, AiRun } from './aiLog';
 import { jobs } from './jobs';
+import { projectFileIn } from './layout';
+import { env } from './env';
+import { childEnv, setting, tool } from './settings';
 
 const AUDIO_EXT = ['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg'];
 
@@ -18,7 +21,7 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
   const f = (n: string) => path.join(dir, n);
   const songFile = () => {
     let p: any = null;
-    try { p = JSON.parse(fs.readFileSync(path.join(project, 'mv.project.json'), 'utf8')); } catch { /* fall through */ }
+    try { p = JSON.parse(fs.readFileSync(projectFileIn(project), 'utf8')); } catch { /* fall through */ }
     // the DAW mix is the video's song: the editor's bounce of it, not a file in the project root
     if (Array.isArray(p?.daw?.tracks) && feedsVideo(p)) {
       const mix = path.join(project, MIX_FILE);
@@ -41,11 +44,11 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
 
   const tools = () => {
     // no shell: on Windows cmd.exe would mangle the inline script's quotes
-    const r = spawnSync('python', ['-c', 'import importlib.util as u;print(",".join(m for m in ["demucs","torchaudio"] if u.find_spec(m)))'], { encoding: 'utf8' });
+    const r = spawnSync(tool('python'), ['-c', 'import importlib.util as u;print(",".join(m for m in ["demucs","torchaudio"] if u.find_spec(m)))'], { encoding: 'utf8' });
     const have = new Set((r.stdout ?? '').trim().split(',').filter(Boolean));
     return {
-      openai: !!process.env.OPENAI_API_KEY,
-      transcribeModel: process.env.MV_TRANSCRIBE_MODEL || 'whisper-1',
+      openai: !!env('OPENAI_API_KEY'),
+      transcribeModel: setting('ai.transcribeModel') || 'whisper-1',
       python: r.status === 0,
       demucs: have.has('demucs'),
       torchaudio: have.has('torchaudio'),
@@ -62,7 +65,7 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
   /** spawn a long local job; stdout/stderr lines become (throttled) events */
   const runPy = (c: Ctx, args: string[]) =>
     new Promise<void>((resolve, reject) => {
-      const p = spawn('python', args, { cwd: root, signal: c.signal });
+      const p = spawn(tool('python'), args, { cwd: root, signal: c.signal, env: childEnv() });
       let last = 0;
       const onLine = (d: Buffer) => {
         for (const raw of d.toString().split(/\r|\n/)) {
@@ -109,17 +112,17 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
   };
 
   const transcribe = async (c: Ctx, o: { useVocals?: boolean; prompt?: string; language?: string; src?: string }) => {
-    const model = process.env.MV_TRANSCRIBE_MODEL || 'whisper-1';
+    const model = setting('ai.transcribeModel') || 'whisper-1';
     const src = stemFile(o.src) ?? (o.useVocals && fs.existsSync(f('vocals.wav')) ? f('vocals.wav') : songFile());
     const mp3 = f('asr-input.mp3');
     c.say(`encoding ${path.basename(src)} → mono 16 kHz mp3 (API upload limit is 25 MB)`);
     await new Promise<void>((res, rej) => {
-      const p = spawn('ffmpeg', ['-y', '-v', 'error', '-i', src, '-ac', '1', '-ar', '16000', '-b:a', '48k', mp3], { signal: c.signal });
+      const p = spawn(tool('ffmpeg'), ['-y', '-v', 'error', '-i', src, '-ac', '1', '-ar', '16000', '-b:a', '48k', mp3], { signal: c.signal });
       p.on('error', rej);
       p.on('exit', (c) => (c === 0 ? res() : rej(new Error(`ffmpeg exited ${c}`))));
     });
     c.say(`uploading ${(fs.statSync(mp3).size / 1e6).toFixed(1)} MB to ${model} (word + segment timestamps)`);
-    const client = new OpenAI();
+    const client = getOpenAI(); // this project's key (server/env.ts)
     const r: any = await client.audio.transcriptions.create({
       file: fs.createReadStream(mp3),
       model,
@@ -151,10 +154,10 @@ export function lyricsApi(root: string, project: string, ai: AiLog) {
     }
     if (p === '/api/lyrics/transcribe' && req.method === 'POST') {
       const o = await body();
-      if (!process.env.OPENAI_API_KEY) throw new Error('set OPENAI_API_KEY in phantasma/.env (transcription uses OpenAI whisper-1)');
+      if (!env('OPENAI_API_KEY')) throw new Error(`set OPENAI_API_KEY in phantasma/.env (transcription uses OpenAI ${setting('ai.transcribeModel') || 'whisper-1'})`);
       stemFile(o.src); // validate before starting
       const what = o.src ? path.basename(o.src) : o.useVocals && fs.existsSync(f('vocals.wav')) ? 'vocal stem' : 'song';
-      const id = background('transcribe', `Transcribe · ${what}`, process.env.MV_TRANSCRIBE_MODEL || 'whisper-1', `transcribe${o.src ? ` ${o.src}` : o.useVocals ? ' (vocal stem)' : ''}${o.prompt ? `
+      const id = background('transcribe', `Transcribe · ${what}`, setting('ai.transcribeModel') || 'whisper-1', `transcribe${o.src ? ` ${o.src}` : o.useVocals ? ' (vocal stem)' : ''}${o.prompt ? `
 
 lyrics hint:
 ${o.prompt.slice(0, 800)}` : ''}`, (c) => transcribe(c, o), 'openai');
@@ -164,11 +167,14 @@ ${o.prompt.slice(0, 800)}` : ''}`, (c) => transcribe(c, o), 'openai');
     if (p === '/api/lyrics/separate' && req.method === 'POST') {
       if (!tools().demucs) throw new Error(`demucs is not installed — ${tools().install}`);
       const song = songFile();
-      const id = background('separate-vocals', `Isolate vocals · ${path.basename(song)}`, 'demucs htdemucs', `vocal stem of ${path.basename(song)}`, async (c) => {
+      // the model: Settings → AI → Models → Vocal separation; the device: Settings → Machine (automatic = demucs' own choice)
+      const model = setting('ai.separation');
+      const device = setting('models.device');
+      const id = background('separate-vocals', `Isolate vocals · ${path.basename(song)}`, `demucs ${model}`, `vocal stem of ${path.basename(song)}`, async (c) => {
         const out = f('demucs');
-        c.say('separating vocals on the CPU (first run downloads the htdemucs model, ~80 MB; a 4-5 min song takes a few minutes)');
-        await runPy(c, ['-m', 'demucs', '--two-stems', 'vocals', '-n', 'htdemucs', '-o', out, song]);
-        const stem = path.join(out, 'htdemucs', path.parse(song).name, 'vocals.wav');
+        c.say(`separating vocals${device === 'auto' ? '' : ` on ${device === 'cpu' ? 'the CPU' : device.toUpperCase()}`} (first run downloads the ${model} model; a 4-5 min song takes a few minutes)`);
+        await runPy(c, ['-m', 'demucs', '--two-stems', 'vocals', '-n', model, ...(device === 'auto' ? [] : ['-d', device]), '-o', out, song]);
+        const stem = path.join(out, model, path.parse(song).name, 'vocals.wav');
         if (!fs.existsSync(stem)) throw new Error(`demucs finished but ${stem} is missing`);
         fs.copyFileSync(stem, f('vocals.wav'));
         return { vocals: '_phantasma/lyrics/vocals.wav' };

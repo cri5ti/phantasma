@@ -8,7 +8,8 @@ import { bgFadeToClips, JOIN, knownTrans, nextClip, prevClip, transDefaults, tra
 import type { Layer, Prim, Transition, TransitionType } from '../core/types';
 import { bgRefs } from '../gen/bgfade';
 import { reverseKeyed, rigIdOf, saveRig, type MorphPair } from '../gen/morph';
-import { store } from './store';
+import { store, outNow, viewNow } from './store';
+import { getSetting } from './settingsStore';
 import { cur, editCur, shiftClipKeys, shiftClips } from './tracks';
 
 // ---- the last used transition (new ones start from it) ------------------------------------------------------------
@@ -18,16 +19,20 @@ const PER_TYPE = (t: TransitionType) => `mv.trans.p.${t}`;
 const read = <T,>(k: string): T | null => { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : null; } catch { return null; } };
 const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 
-/** what a new transition looks like: the last one used, or a 1 s cross fade */
+/**
+ * what a new transition looks like: the last one used, or a cross fade (Settings → Stages → Edit: which, and its
+ * length each side)
+ */
 export function lastTransition(type?: TransitionType): Transition {
-  const last = read<Transition>(LAST);
+  const keep = getSetting('edit.transition') === 'last', secs = getSetting('edit.transitionSecs');
+  const last = keep ? read<Transition>(LAST) : null;
   const t: TransitionType = type && knownTrans(type) ? type : last && knownTrans(last.type) ? last.type : 'crossfade';
   if (last && last.type === t) return { type: t, a: last.a, b: last.b, params: { ...transDefaults(t), ...(last.params ?? {}) } };
   // another type than the last one: that type's own last settings, the last duration
-  const own = read<Transition>(PER_TYPE(t));
+  const own = keep ? read<Transition>(PER_TYPE(t)) : null;
   const sides = t in TRANSITIONS ? TRANSITIONS[t as keyof typeof TRANSITIONS].sides : undefined;
   // (a type with a length of its own keeps that one; the others take the last duration used)
-  const a = sides !== undefined ? own?.a ?? sides : last?.a ?? own?.a ?? 0.5, b = sides !== undefined ? own?.b ?? sides : last?.b ?? own?.b ?? 0.5;
+  const a = sides !== undefined ? own?.a ?? sides : last?.a ?? own?.a ?? secs, b = sides !== undefined ? own?.b ?? sides : last?.b ?? own?.b ?? secs;
   return { type: t, a, b, params: { ...transDefaults(t), ...(own?.params ?? {}) } };
 }
 
@@ -153,10 +158,10 @@ export function rollCut(id: string, cut: number, merge?: string) {
   const a = to.trans?.a ?? 0, b = to.trans?.b ?? 0;
   // footage that stops with its source (no loop / hold) limits how far either side stretches
   const { project, media } = store.state;
-  const lo = Math.max(from.start + fromIn + a + 0.05, trimLimits(to, project, media).minStart);
-  const hi = Math.min((nx ? nx.start : to.end) - toOut - b - 0.05, to.start + trimLimits(from, project, media).maxEnd - from.end);
+  const lo = Math.max(from.start + fromIn + a + 0.05, trimLimits(to, viewNow(), media).minStart);
+  const hi = Math.min((nx ? nx.start : to.end) - toOut - b - 0.05, to.start + trimLimits(from, viewNow(), media).maxEnd - from.end);
   if (hi < lo) return;
-  const c = onFrame(Math.min(hi, Math.max(lo, cut)), store.state.project.fps);
+  const c = onFrame(Math.min(hi, Math.max(lo, cut)), outNow().fps);
   const d0 = c - to.start;
   if (Math.abs(d0) < 1e-4) return;
   editCur((d) => {
@@ -184,8 +189,8 @@ export function rippleCut(id: string, cut: number, merge?: string) {
   if (!to || !from) return;
   const fromIn = from.trans && prevClip(layers, from) ? from.trans.b : 0;
   const lo = from.start + fromIn + (to.trans?.a ?? 0) + 0.05;
-  let d0 = onFrame(Math.max(lo, cut), store.state.project.fps) - to.start;
-  d0 = Math.min(d0, trimLimits(from, store.state.project, store.state.media).maxEnd - from.end);
+  let d0 = onFrame(Math.max(lo, cut), outNow().fps) - to.start;
+  d0 = Math.min(d0, trimLimits(from, viewNow(), store.state.media).maxEnd - from.end);
   const after = rippleSet(cur(), to.start, new Set([from.id]), true);
   d0 = rippleClamp(cur(), after, d0, new Set([from.id])) || Math.max(0, d0);
   if (Math.abs(d0) < 1e-4) return;

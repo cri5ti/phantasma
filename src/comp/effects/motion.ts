@@ -14,6 +14,7 @@ import { affine3, invert3, layerHomography, mul3, project3, type LayerXform, typ
 import { getGL } from '../../gen/shaders';
 import { cameraMatrix, COMMON_PARAMS, type CamState } from '../common';
 import { commonAt, evalCtx, type Env } from '../draw';
+import { screenPin } from './screen';
 import { clipPlacement } from './track';
 
 export const MOTION_PARAMS: ParamDef[] = [
@@ -163,9 +164,12 @@ export function mediaPlacement(layer: Layer, env: Env, now: CamState, moving: bo
   const F: Mat3 = flip ? [-1, 0, env.W, 0, 1, 0, 0, 0, 1] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
   return (t: number): Mat3 | null => {
     const e = atTime(env, t);
-    const c = commonAt(e, layer, evalCtx(e, layer));
+    const ec = evalCtx(e, layer);
+    const c = commonAt(e, layer, ec);
     const cam = affine3(cameraMatrix(camera(env, t, now, moving), c.depth, env.W, env.H));
-    return mul3(cam, mul3(layerHomography(c as LayerXform, env.W, env.H), mul3(F, rect)));
+    const pin = screenPin(layer, ec, e, env.t);
+    const home = layerHomography(c as LayerXform, env.W, env.H);
+    return mul3(cam, mul3(pin ? mul3(pin, home) : home, mul3(F, rect)));
   };
 }
 
@@ -180,6 +184,7 @@ export function genPlacement(layer: Layer, env: Env, now: CamState, moving: bool
     const c = evalParams(layer.params, COMMON_PARAMS, ec);
     const turn = mul3(layerHomography({ ...(c as LayerXform), scale: 1, rotation: 0 }, env.W, env.H), [1, 0, -c.x, 0, 1, -c.y, 0, 0, 1]);
     const cam = affine3(cameraMatrix(camera(env, t, now, moving), c.depth, env.W, env.H));
-    return mul3(cam, mul3(turn, mul3(affine3(clipPlacement(layer, c, ec, e)), full)));
+    const pin = screenPin(layer, ec, e, env.t);
+    return mul3(cam, mul3(pin ? mul3(pin, turn) : turn, mul3(affine3(clipPlacement(layer, c, ec, e)), full)));
   };
 }

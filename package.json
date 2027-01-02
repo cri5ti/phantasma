@@ -1,6 +1,6 @@
 {
   "name": "phantasma",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -11,7 +11,9 @@
     "start": "node scripts/start.mjs",
     "render": "node scripts/render.mjs",
     "still": "node scripts/render.mjs --still",
-    "typecheck": "tsc --noEmit"
+    "html": "node scripts/html.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0",

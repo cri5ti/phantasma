@@ -117,6 +117,7 @@ const KEYS: [string, string][] = [
   ['⌥↵', 'a note card for the selected words, tied to them'],
   ['⌥L', 'tie the card chosen on the notes board to the selected words'],
   ['⌘F', 'find'],
+  ['Tab', 'to the stage used before Script (and back)'],
   ['⌘Z / ⇧⌘Z', 'undo / redo'],
   ['pinch, ⌘ + wheel', 'zoom the text'],
 ];
@@ -125,7 +126,7 @@ const KEYS: [string, string][] = [
 function Row({ l, scene }: { l: Line; scene: string | null }) {
   const cuts: [number, number, string][] = [];
   const add = (r: [number, number] | undefined, cls: string) => { if (r && r[1] > r[0]) cuts.push([r[0], r[1], cls]); };
-  if (l.kind === 'heading') { add(l.prefix, 'sc-ie'); add(l.placeAt, 'sc-place'); add(l.todAt, 'sc-tod'); }
+  if (l.kind === 'heading') { add(l.prefix, 'sc-ie'); for (const p of l.places ?? []) add(p.at, 'sc-place'); add(l.todAt, 'sc-tod'); }
   else if (l.kind === 'character') { add(l.nameAt, 'sc-name'); add(l.extAt, 'sc-ext'); }
   for (const m of l.text.matchAll(/\[\[[^\]]*\]\]/g)) cuts.push([m.index!, m.index! + m[0].length, 'sc-note']);
   cuts.sort((a, b) => a[0] - b[0]);
@@ -150,7 +151,7 @@ const Preview: React.FC<{ text: string }> = ({ text }) => {
   return (
     <div className="sc-help-pre">
       {lines.map((l, i) => {
-        if (l.kind === 'chapter') scene = null; else if (l.kind === 'heading') scene = l.place ?? l.title ?? '';
+        if (l.kind === 'chapter') scene = null; else if (l.kind === 'heading') scene = l.places?.[0]?.name ?? l.place ?? l.title ?? '';
         return <Row key={i} l={l} scene={l.kind === 'chapter' ? null : scene} />;
       })}
     </div>

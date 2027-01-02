@@ -5,12 +5,15 @@ import type { Effect, Layer } from '../core/types';
 import { assetsVersion, onAssets } from '../gen/assets';
 import { trackFile } from '../gen/trackData';
 import { editEffect } from './effectActions';
-import { store, useStore, useTime } from './store';
+import { store, useStore, useTime, outOf } from './store';
 import { setTrackEdit, setTrackShow } from './TrackOverlay';
 import { openLegacyOutline, refit, savedTimes, setSource, sourceOf, sourcesFor, writeOutline } from './trackActions';
 import { adoptRefit } from './trackProgress';
+import { useSetting } from './settingsStore';
 
 export const TrackControls: React.FC<{ layer: Layer; fx: Effect }> = ({layer,fx}) => {
+  const defPasses = useSetting('track.passes');
+  const passes = Number(fx.params.passes) || defPasses; // unset: Settings → Stages → Tracking
   useSyncExternalStore(onAssets,assetsVersion);
   useStore(s=>s.media);
   const jobs = useStore(s=>s.jobs);
@@ -29,7 +32,7 @@ export const TrackControls: React.FC<{ layer: Layer; fx: Effect }> = ({layer,fx}
   const inClip = !!src && time >= src.layer.start && time < src.layer.end;
   const legacy = !keys.length && fx.params.bw !== undefined;
   const times = legacy && src ? savedTimes(fx, src.layer, file) : keys.map(k => k.t);
-  const fps = useStore(s => s.project.fps);
+  const fps = useStore((s) => outOf(s).fps);
   return <div className="point-tracker">
     <label>Footage <select value={src?.layer.id ?? ''} onChange={e=>setSource(layer.id,fx.id,e.target.value)}>
       <option value="" disabled>Choose footage</option>
@@ -52,7 +55,7 @@ export const TrackControls: React.FC<{ layer: Layer; fx: Effect }> = ({layer,fx}
         className={Math.abs(t-time)<0.5/fps ? 'on' : ''} title="Go to this manual key" onClick={()=>store.seek(t)}>◆ {Math.round(t*fps)}</button>)}</div>
     </>}
     {!!keys.length && <>
-      <div className="btns"><label>Passes <select value={Number(fx.params.passes)||3} onChange={e=>editEffect(layer.id,fx.id,p=>{p.params.passes=Number(e.target.value);})}>
+      <div className="btns"><label>Passes <select value={passes} onChange={e=>editEffect(layer.id,fx.id,p=>{p.params.passes=Number(e.target.value);})}>
         {[1,2,3,4,5,6].map(n=><option key={n}>{n}</option>)}</select></label>
         <button disabled={!!job} onClick={async()=>setError(await refit(layer,fx) ?? '')}>{job ? 'Fitting…' : 'Refit between keys'}</button></div>
     </>}

@@ -9,7 +9,7 @@ Phantasma is a video editor that runs locally in the browser, for music videos a
 screenplay), storyboarding, planning shots, arranging and editing audio down to the sample, collecting footage, editing,
 overlays drawn from data, and rendering.
 
-![The phantasma editor: media on the left, the preview in the middle, a clip's properties on the right and the timeline below](docs/screenshots/editor.webp)
+![The phantasma editor: media on the left, the preview in the middle, a clip's colour wheels on the right and the timeline below](docs/screenshots/editor.webp)
 
 A project is a folder that holds the song, the footage and a JSON file with the edit. Each stage is a tab at the top of the
 editor. Editing and rendering run on the local machine, and the render matches the editor's preview. Data leaves the machine
@@ -45,17 +45,20 @@ More videos: subscribe to [Alt Delight on YouTube](https://www.youtube.com/@altd
 
 ## Plan
 
-![The Plan stage: reference sheets on a board above a timeline of the song cut into sections](docs/screenshots/plan.webp)
+![The Plan stage: a scene's finished shots on a board above a timeline of the song cut into sections](docs/screenshots/plan.webp)
 
 - A canvas of cards with text, pictures, `#tags` and `@name` references, arranged in frames, groups and pages.
 - A timeline of song sections under the waveform, with cues. Sections go onto a board as blocks, each holding candidate
   pictures and clips, and one of them can be made the "main" that goes onto the Edit timeline.
-- Splitting a picture grid into cards, and audio cards from DAW blocks.
+- Boards that stay readable: finished shots fold to their approved clip, an outline lists scenes and shots, and what an AI added or
+  changed is marked, with the words it changed, until you have looked at it.
+- Judging a storyboard grid shot by shot, splitting it into cards, and audio cards from DAW blocks.
 - An AI chat that can act on the plan: block out the song, add cues, build boards and cards. Each action is an undo step.
 - Any MCP agent (Claude Code, Codex, Cursor, …) can drive the plan with the same tools: read the lyrics, the tempo and
   the key of each section, search and edit cards, add and describe pictures. The same goes for the Edit timeline: place and move
   footage, set properties, parameters and keyframes, add effects and transitions.
-- Text, picture and video generation through several services, or the built-in mock without accounts.
+- Text, picture and video generation through several services, your own ChatGPT tab (with a Chrome extension), or the built-in mock
+  without accounts.
 - Reusable prompt-writing instructions as skills.
 
 Details: [Plan](docs/plan.md), [Generation](docs/generate.md), [Skills](docs/skills.md).
@@ -99,7 +102,7 @@ Details: [Wave](docs/wave.md).
 
 ## Media
 
-![The Media stage in details mode: the composition and a table of clips with size, duration, frame rate and a footage-use bar showing which part of each is on the timeline](docs/screenshots/media.webp)
+![The Media stage in details mode: the compositions and a table of clips with folder, size, duration, frame rate and a footage-use bar showing which part of each is on the timeline](docs/screenshots/media.webp)
 
 - Library of pictures, videos and compositions from the project's media folders, with where each clip is used.
 - Splitting a picture into tiles.
@@ -111,8 +114,11 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 ![The Edit stage with the clip inspector open](docs/screenshots/edit-clip-inspector.webp)
 
 - Tracks and clips, nested compositions, blend modes, masks, fades and cross fades.
-- Stackable effects: colour grading, match shot, green screen, edge blur, sharpen, motion blur and a library of shader
-  effects.
+- A size and frame rate for each composition, so vertical shorts live beside the 16:9 film they are cut from.
+- Colour correction with lift, gamma, gain and offset wheels, log wheels and keyframes. Two frames side by side, an RGB waveform, and
+  matching two shots by marking the same things in both.
+- Stackable effects: match shot, replace colour, green screen, edge blur, sharpen, motion blur and a library of shader effects.
+- Clip templates: one set of settings and effects shared by many clips.
 - Transitions: cross fades, morphs, shader transitions and a smooth cut that hides a jump cut with GPU optical flow.
 - Path masks drawn with curve points and keyframed, and motion tracking of an outline that a layer can follow.
 - Analyzers that flag blank screens, clips that leave an edge uncovered, loops that restart, frame rate mismatches and
@@ -125,6 +131,8 @@ Details: [Media](docs/media.md), [Compositions](docs/compositions.md).
 - Audio tracks with a fader, pan and effects, sound files dropped on the timeline, and a video's own sound mixed in.
 - 3D card rotation, camera parallax, cut-out character rigs and mesh deformation.
 - GLSL files in the project, reloaded on save.
+
+![Two shots compared in the player, with circles on the jacket and on skin in both, and the strip that matches their colours](docs/screenshots/edit-match-areas.webp)
 
 ![The transition panel of a smooth cut](docs/screenshots/edit-smooth-cut.webp)
 

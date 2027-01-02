@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { jobs } from './jobs';
+import { FLOW_DIR, MEDIA_FILE } from './layout';
+import { venvPython } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 /** the interpolation settings (analyze/flow.py): every one optional, checked against these ranges before it reaches a command line */
@@ -37,7 +39,7 @@ export function flowArgs(o: FlowOpts | undefined): string[] {
 
 export function flowApi(root: string, project: string) {
   const python = () => {
-    const venv = path.join(root, '.venv-flow', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    const venv = venvPython(root, 'flow'); // Settings → Machine → Python & models
     return fs.existsSync(venv) ? venv : null;
   };
 
@@ -47,7 +49,7 @@ export function flowApi(root: string, project: string) {
       // from / to: the source seconds the timeline uses (the editor sends the hull of the clips using it)
       const { media, factor = 4, force = false, from = 0, to = null, opts } = await body();
       let items: any[] = [];
-      try { items = JSON.parse(fs.readFileSync(path.join(project, '_phantasma', 'media.json'), 'utf8')).media; } catch { /* none */ }
+      try { items = JSON.parse(fs.readFileSync(path.join(project, MEDIA_FILE), 'utf8')).media; } catch { /* none */ }
       const item = items.find((m) => m.id === media);
       if (!item || item.kind !== 'video' || item.remote) { send(res, 400, { error: 'not a local video clip' }); return true; }
       if (opts?.engine === 'apple' && process.platform !== 'darwin') { send(res, 400, { error: 'the Apple engine needs macOS 15.4+ — choose RAFT' }); return true; }
@@ -66,7 +68,7 @@ export function flowApi(root: string, project: string) {
           // a killed run leaves its half-written video behind: remove it
           onDone: (j) => {
             if (j.state !== 'cancelled') return;
-            const d = path.join(project, '_phantasma', 'flow');
+            const d = path.join(project, FLOW_DIR);
             try { for (const n of fs.readdirSync(d)) if (n.startsWith(`${media}-x`) && n.includes('.tmp.')) fs.rmSync(path.join(d, n), { force: true }); } catch { /* none */ }
           },
         });

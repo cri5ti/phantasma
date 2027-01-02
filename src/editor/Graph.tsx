@@ -1,6 +1,8 @@
 // Graph editor in the timeline: a row under a track that draws the value curves of the params switched into it (the graph
 // button on a keyframe row, or next to a param's name in the Inspector). Keys drag in time and value, bezier keys show
 // handles, double-click adds a key, right-click has the easings and handle kinds. Time runs with the timeline.
+// The graph view (GraphView) is the same lane over the whole timeline, with every track's graphed params in it.
+import { pathLocked } from './templateActions';
 import { onFrame } from '../core/frames';
 import * as L from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -8,10 +10,10 @@ import { handlesAt, type Handle } from '../core/curve';
 import { baseAt, insertKey, isAnimated, segNumber, setKey, sortedKeys, type ParamDef } from '../core/params';
 import type { Animated, Keyframe, Layer, ParamValue } from '../core/types';
 import {
-  deleteKeys, graphId, isNumberRow, paramKeys, pathDef, sameKey, writeKeys, type KeyRow, paramMap } from './dopesheet';
+  deleteKeys, graphId, isNumberRow, paramKeys, pathDef, rowPath, sameKey, writeKeys, type KeyRow, paramMap } from './dopesheet';
 import { effectsOf } from '../core/effects';
 import { EASE_LABELS } from './Easing';
-import { fmtTime, store, useStore, useTime, type KeyRef } from './store';
+import { fmtTime, store, useStore, useTime, type KeyRef, outNow } from './store';
 import { findClip } from './tracks';
 import { useDismiss } from './useDismiss';
 
@@ -19,6 +21,9 @@ export const GRAPH_H = 150;
 export const GRAPH_MIN = 64;
 export const GRAPH_MAX = 600;
 const PAD = 14;
+/** the track id of the graph view's lane: not one track's */
+const ALL = '*';
+const NO_CLIPS: Layer[] = [];
 const EPS = 1e-4;
 const COLORS = ['#ffb03b', '#4dd4ff', '#7ee081', '#ff6fa8', '#b595ff', '#ffe156', '#ff7a59', '#5bd8c4'];
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -30,11 +35,16 @@ const num = (v: number) => String(+v.toFixed(Math.abs(v) >= 100 ? 1 : Math.abs(v
 /** the track whose graph was just given a param: its row scrolls into view */
 let reveal: string | null = null;
 
+/** put a param into the graph on screen, or take it out: the graph view's while it is open, else the one under its track */
 export function toggleGraph(track: string, path: string) {
-  const id = graphId(track, path), g = store.state.graph;
-  const on = g.includes(id);
-  if (!on) { reveal = track; graphView.set(track, { active: path }); }
-  store.set({ graph: on ? g.filter((x) => x !== id) : [...g, id] });
+  const id = graphId(track, path), inView = store.state.graphMode;
+  const g = inView ? store.state.viewGraph : store.state.graph;
+  const on = g.includes(id), next = on ? g.filter((x) => x !== id) : [...g, id];
+  if (!on) {
+    if (inView) graphView.set(ALL, { active: id });
+    else { reveal = track; graphView.set(track, { active: path }); }
+  }
+  store.set(inView ? { viewGraph: next } : { graph: next });
 }
 
 /** the graphed rows of a track, in the order they were switched on (a row keeps its colour as others come) */
@@ -48,7 +58,10 @@ export function graphRows(track: string, graph: string[], rows: () => KeyRow[]):
 export const graphColor = (i: number) => COLORS[i % COLORS.length];
 
 /** how each track's graph is looked at: the param its axis belongs to, and one value axis for all or one each */
-interface View { active?: string; shared?: boolean }
+interface View { active?: string; shared?: boolean; /** bumps when the hand-set ranges change */ rev?: number }
+/** the value ranges last drawn in the graph view: what stays when it stops fitting by itself */
+const held = new Map<string, [number, number]>();
+let revs = 0;
 const views = new Map<string, View>();
 const subs = new Set<() => void>();
 const NO_VIEW: View = {};
@@ -57,6 +70,7 @@ const graphView = {
   set: (track: string, v: View) => {
     const old = views.get(track) ?? NO_VIEW;
     if (Object.entries(v).every(([k, x]) => old[k as keyof View] === x)) return;
+    if (v.shared !== undefined) held.clear();
     views.set(track, { ...old, ...v });
     subs.forEach((f) => f());
   },
@@ -68,7 +82,9 @@ const useView = (track: string) => useSyncExternalStore(graphView.sub, () => gra
 
 /** one clip's curve of a param */
 interface Part { layer: Layer; raw: Animated; keys: Keyframe[]; def?: ParamDef }
-interface Series { path: string; label: string; group: string; color: string; parts: Part[]; lo: number; hi: number }
+interface Series { /** unique in its lane (the path; in the graph view, track | path) */ id: string; path: string; track?: string; label: string; group: string; color: string; parts: Part[]; lo: number; hi: number }
+/** a param to draw; the graph view's rows each bring their track's clips */
+export type GraphRow = KeyRow & { id?: string; track?: string; clips?: Layer[] };
 
 function partsOf(path: string, clips: Layer[]): Part[] {
   return clips.flatMap((l) => {
@@ -94,6 +110,31 @@ function extent(parts: Part[]): [number, number] {
   return [lo, hi];
 }
 
+/** the values a series reaches between two times (all of them when none of it is in there) */
+function extentIn(parts: Part[], from: number, to: number): [number, number] {
+  let lo = Infinity, hi = -Infinity;
+  const see = (v: number) => { if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
+  for (const p of parts) {
+    const a = Math.max(from, Math.min(p.layer.start, p.keys[0].t)), b = Math.min(to, Math.max(p.layer.end, p.keys[p.keys.length - 1].t));
+    if (a > b) continue;
+    see(Number(baseAt(p.raw, a, 0)));
+    see(Number(baseAt(p.raw, b, 0)));
+    p.keys.forEach((k, i) => {
+      if (k.t >= from && k.t <= to) {
+        see(Number(k.v));
+        const h = handlesAt(p.keys, i);
+        if (h.hi && k.hi) see(Number(k.v) + h.hi[1]);
+        if (h.ho && k.ho) see(Number(k.v) + h.ho[1]);
+      }
+      const n = p.keys[i + 1];
+      if (!n || n.t < a || k.t > b) return;
+      const s0 = Math.max(a, k.t), s1 = Math.min(b, n.t);
+      for (let s = 0; s <= 16; s++) { const t = s0 + ((s1 - s0) * s) / 16; if (t < n.t) see(segNumber(p.keys, i, t)); }
+    });
+  }
+  return [lo, hi]; // infinite: nothing of it in there
+}
+
 /** a range with some height even when every value is the same */
 function widen([lo, hi]: [number, number], def?: ParamDef): [number, number] {
   if (!Number.isFinite(lo)) return [0, 1];
@@ -104,15 +145,27 @@ function widen([lo, hi]: [number, number], def?: ParamDef): [number, number] {
 
 type Ranges = Map<string, [number, number]>;
 
-function seriesOf(rows: KeyRow[], clips: Layer[], shared: boolean, frozen: Ranges | null): Series[] {
+/** `view`: the graph view's time span, fitted to when `auto` (else the ranges stay as last drawn) */
+function seriesOf(rows: GraphRow[], clips: Layer[], shared: boolean, frozen: Ranges | null, view?: { from: number; to: number; auto: boolean }): Series[] {
   const list = rows.map((r, i) => {
-    const parts = partsOf(r.path, clips);
-    const [lo, hi] = extent(parts);
-    return { path: r.path, label: r.label, group: r.group, color: graphColor(i), parts, lo, hi };
+    const parts = partsOf(r.path, r.clips ?? clips);
+    const [lo, hi] = view ? extentIn(parts, view.from, view.to) : extent(parts);
+    return { id: r.id ?? r.path, path: r.path, track: r.track, label: r.label, group: r.group, color: graphColor(i), parts, lo, hi };
   });
-  const all: [number, number] = [Math.min(...list.map((s) => s.lo)), Math.max(...list.map((s) => s.hi))];
+  // which curves share a value axis: all of them, or in the graph view those of one property (two opacities compare)
+  const axis = (s: typeof list[number]) => (shared ? '' : view ? `${s.group}|${s.label}` : s.id);
+  const fits = new Map<string, [number, number]>();
+  const fit = (s: typeof list[number], lo: number, hi: number) => {
+    const was = fits.get(axis(s)) ?? [Infinity, -Infinity];
+    fits.set(axis(s), [Math.min(was[0], lo), Math.max(was[1], hi)]);
+  };
+  list.forEach((s) => fit(s, s.lo, s.hi));
+  // none of an axis' curves in view: all of their values
+  const empty = new Set([...fits].filter(([, [lo]]) => !Number.isFinite(lo)).map(([k]) => k));
+  list.forEach((s) => { if (empty.has(axis(s))) fit(s, ...extent(s.parts)); });
   return list.map((s) => {
-    const [lo, hi] = frozen?.get(s.path) ?? widen(shared ? all : [s.lo, s.hi], s.parts[0]?.def);
+    const [lo, hi] = frozen?.get(s.id) ?? (view && !view.auto ? held.get(s.id) : undefined) ?? widen(fits.get(axis(s))!, s.parts[0]?.def);
+    if (view) held.set(s.id, [lo, hi]);
     return { ...s, lo, hi };
   });
 }
@@ -126,7 +179,8 @@ function legal(v: number, def: ParamDef | undefined, was: number): number {
 
 /** the graph button beside a param's name in the Inspector: only for a clip's (or its masks' / effects') keyframed numbers */
 export const ParamGraphButton: React.FC<{ id: string; raw: ParamValue | undefined }> = ({ id, raw }) => {
-  const graph = useStore((s) => s.graph);
+  const inView = useStore((s) => s.graphMode);
+  const graph = useStore((s) => (s.graphMode ? s.viewGraph : s.graph));
   const layerId = useStore((s) => s.sel.layerId);
   const l = layerId ? findClip(layerId) : undefined;
   if (!l?.track || !isAnimated(raw) || !raw.$k?.length || !raw.$k.every((k) => typeof k.v === 'number')) return null;
@@ -139,11 +193,14 @@ export const ParamGraphButton: React.FC<{ id: string; raw: ParamValue | undefine
     const key = id.slice(id.lastIndexOf('.') + 1);
     const e = effectsOf(l).find((x) => x.params[key] === raw);
     if (e) path = `e.${e.id}.${key}`;
+  } else if (id.startsWith('sfx.')) {
+    const p = rowPath(l, id);
+    if (p && paramMap(l, p)?.[p.slice(p.lastIndexOf('.') + 1)] === raw) path = p;
   }
   if (!path) return null;
   const on = graph.includes(graphId(l.track, path));
   return (
-    <button className={`gr-btn ${on ? 'on' : ''}`} aria-pressed={on} title={on ? 'take out of the timeline graph' : 'show the curve in the timeline graph'}
+    <button className={`gr-btn ${on ? 'on' : ''}`} aria-pressed={on} title={`${on ? 'take out of' : 'show the curve in'} the ${inView ? 'graph view' : 'graph under the track'}`}
       onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleGraph(l.track!, path); }}><L.ChartSpline /></button>
   );
 };
@@ -195,7 +252,7 @@ type Hit =
 
 interface Props {
   track: string;
-  rows: KeyRow[];
+  rows: GraphRow[];
   clips: Layer[];
   top: number;
   width: number;
@@ -204,6 +261,9 @@ interface Props {
   scroll: number;
   /** the timeline's snapping of a time */
   snap: (t: number, alt: boolean) => number;
+  /** snapping for a drag of these keys (shows where it snaps until endSnap) */
+  keySnap: (moving: KeyRef[], dup: boolean) => (t: number, alt: boolean) => number;
+  endSnap: () => void;
   /** open the keyframe menu (the selection is set) */
   onKeyMenu: (x: number, y: number) => void;
 }
@@ -217,7 +277,7 @@ function follow(move: (e: MouseEvent) => void, up: () => void) {
   window.addEventListener('mouseup', done);
 }
 
-export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, height, zoom, scroll, snap, onKeyMenu }) => {
+export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, height, zoom, scroll, snap, keySnap, endSnap, onKeyMenu }) => {
   const view = useView(track);
   const keySel = useStore((s) => s.keySel);
   const box = useRef<HTMLDivElement>(null);
@@ -226,8 +286,12 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
   const [marq, setMarq] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; lx: number; ly: number } | null>(null);
   const shared = !!view.shared;
-  const series = useMemo(() => seriesOf(rows, clips, shared, drag?.ranges ?? null), [rows, clips, shared, drag?.ranges]);
-  const active = series.find((s) => s.path === view.active) ?? series[0];
+  const unified = track === ALL;
+  const auto = useStore((s) => s.graphAuto);
+  const from = unified ? scroll : 0, to = unified ? scroll + width / zoom : 0;
+  const series = useMemo(() => seriesOf(rows, clips, shared, drag?.ranges ?? null, unified ? { from, to, auto } : undefined),
+    [rows, clips, shared, drag?.ranges, unified, from, to, auto, view.rev]);
+  const active = series.find((s) => s.id === view.active) ?? series[0];
 
   useEffect(() => {
     if (reveal !== track) return;
@@ -281,7 +345,34 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     const r = box.current!.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
-  const rangesNow = (): Ranges => new Map(series.map((s) => [s.path, [s.lo, s.hi]]));
+  const rangesNow = (): Ranges => new Map(series.map((s) => [s.id, [s.lo, s.hi]]));
+
+  // ---- the graph view's values by hand: Alt + drag or scroll stretches them, plain scroll then moves them ------------
+  /** `from`, each range stretched (f < 1) or squeezed about the value at height y, moved by `dy` pixels */
+  const byHand = (from: Ranges, y: number, f: number, dy = 0) => {
+    for (const [id, [lo, hi]] of from) {
+      const v = hi - ((y - PAD) / inner) * (hi - lo), d = (dy / inner) * (hi - lo);
+      if ((hi - lo) * f < 1e-6 || (hi - lo) * f > 1e9) continue;
+      held.set(id, [v + (lo - v) * f - d, v + (hi - v) * f - d]);
+    }
+    store.set({ graphAuto: false });
+    graphView.set(track, { rev: ++revs });
+  };
+  const wheel = useRef<(e: WheelEvent) => void>(() => {});
+  wheel.current = (e) => {
+    if (!unified || e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+    if (!e.altKey && auto) return;
+    const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.altKey) byHand(rangesNow(), local(e).y, Math.exp(px * 0.004));
+    else byHand(rangesNow(), 0, 1, px);
+  };
+  useEffect(() => {
+    const el = box.current!, on = (e: WheelEvent) => wheel.current(e);
+    el.addEventListener('wheel', on, { passive: false });
+    return () => el.removeEventListener('wheel', on);
+  }, []);
 
   // ---- drag keys: time and value, from the keys as they were when it began ---------------------------
   const dragKeys = (e: React.MouseEvent, s: Series, p: Part, i: number) => {
@@ -293,15 +384,15 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     }
     if (!selected(s, p, i)) sel = [ref];
     store.set({ keySel: sel, sel: { layerId: p.layer.id } });
-    if (p.layer.locked) return;
+    if (p.layer.locked || pathLocked(p.layer, s.path)) return;
     const lists = new Map<string, { layer: string; path: string; keys: Keyframe[]; at: number[]; s?: Series; def?: ParamDef }>();
     for (const r of sel) {
       const id = `${r.layer}|${r.path}`;
       let l = lists.get(id);
       if (!l) {
-        const of = series.find((x) => x.path === r.path);
+        const of = series.find((x) => x.path === r.path && x.parts.some((q) => q.layer.id === r.layer));
         const part = of?.parts.find((x) => x.layer.id === r.layer);
-        if (part?.layer.locked) continue;
+        if (part && (part.layer.locked || pathLocked(part.layer, r.path))) continue;
         lists.set(id, (l = { layer: r.layer, path: r.path, keys: paramKeys(r.layer, r.path), at: [], s: part ? of : undefined, def: part?.def }));
       }
       const j = l.keys.findIndex((k) => Math.abs(k.t - r.t) < EPS);
@@ -314,10 +405,11 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     const dup = e.altKey;
     const ranges = rangesNow();
     let moved = false;
+    const snapKey = keySnap(sel, dup);
     let last: { dt: number; at: KeyRef[] } = { dt: 0, at: sel };
     /** the lists with the picked keys moved (a key under a moved one goes) */
     const build = (dt: number, dy: number) => {
-      const fps = store.state.project.fps;
+      const fps = outNow().fps;
       const refs: KeyRef[] = [];
       const out = moving.map((l) => {
         const picked = l.at.map((j) => {
@@ -340,20 +432,22 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
       moved = true;
       if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } // Shift: only time, or only value
       // a few px of slack sideways, so that changing a value doesn't retime the key
-      const dt = Math.abs(dx) < 4 ? 0 : Math.max(-minT, snap(kt + dx / zoom, ev.altKey && !dup) - kt);
+      if (Math.abs(dx) < 4) endSnap();
+      const dt = Math.abs(dx) < 4 ? 0 : Math.max(-minT, snapKey(kt + dx / zoom, ev.altKey && !dup) - kt);
       const refs = build(dt, dy);
       const mine = refs.find((r) => r.layer === ref.layer && r.path === ref.path && Math.abs(r.t - r4(kt + dt)) < 1e-3);
       last = { dt, at: refs };
       setDrag({ ranges, at: mine ? { ref: mine } : undefined });
     }, () => {
       setDrag(null);
-      store.seek(kt + last.dt);
+      endSnap();
+      if (!moved) store.seek(kt);
     });
   };
 
   // ---- drag a handle ------------------------------------------------------------------------------
   const dragHandle = (e: React.MouseEvent, s: Series, p: Part, i: number, side: Side) => {
-    if (p.layer.locked) return;
+    if (p.layer.locked || pathLocked(p.layer, s.path)) return;
     const keys = paramKeys(p.layer.id, s.path);
     const eff = handlesAt(keys, i);
     const other: Side = side === 'hi' ? 'ho' : 'hi';
@@ -400,14 +494,14 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     if (hit && hit.kind !== 'curve') return;
     const s = hit?.s ?? active;
     if (!s) return;
-    const t = onFrame(Math.max(0, hit ? hit.t : T(x)), store.state.project.fps);
+    const t = onFrame(Math.max(0, hit ? hit.t : T(x)), outNow().fps);
     const p = hit?.p ?? s.parts.find((q) => { const [a, b] = span(q); return t >= a && t <= b; });
-    if (!p || p.layer.locked) return;
+    if (!p || p.layer.locked || pathLocked(p.layer, s.path)) return;
     const raw = { ...p.raw, $k: paramKeys(p.layer.id, s.path) };
     // on the curve: as it is; elsewhere: where the pointer is
     const next = hit ? insertKey(raw, t, 0) : setKey(raw, t, legal(V(s, y), p.def, Number(baseAt(raw, t, 0))), raw.$k.filter((k) => k.t < t).pop()?.e);
     writeKeys([{ layer: p.layer.id, path: s.path, keys: next.$k! }]);
-    graphView.set(track, { active: s.path });
+    graphView.set(track, { active: s.id });
     store.set({ keySel: [{ layer: p.layer.id, path: s.path, t }], sel: { layerId: p.layer.id } });
   };
 
@@ -418,10 +512,20 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     if (IS_MAC && e.ctrlKey) return; // a right-click: the context menu handles it
     const { x, y } = local(e);
     const hit = hitAt(x, y);
-    if (hit) graphView.set(track, { active: hit.s.path });
+    if (hit) graphView.set(track, { active: hit.s.id });
     if (hit?.kind === 'handle') { dragHandle(e, hit.s, hit.p, hit.i, hit.side); return; }
     if (hit?.kind === 'key') { dragKeys(e, hit.s, hit.p, hit.i); return; }
     if (e.detail === 2) { addKey(x, y); return; }
+    if (unified && e.altKey) {
+      const start = rangesNow(), sy = e.clientY;
+      let moved = false;
+      follow((ev) => {
+        if (!moved && Math.abs(ev.clientY - sy) < 3) return;
+        moved = true;
+        byHand(start, y, Math.exp((sy - ev.clientY) * 0.006));
+      }, () => { if (!moved) store.seek(snap(T(x), true)); });
+      return;
+    }
     // empty space: a box picks keys, a click deselects and moves the playhead
     const add = e.shiftKey || e.ctrlKey || e.metaKey, alt = e.altKey;
     let b = { x0: x, y0: y, x1: x, y1: y }, dragged = false;
@@ -453,7 +557,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
     e.stopPropagation();
     const { x, y } = local(e);
     const hit = hitAt(x, y);
-    if (hit) graphView.set(track, { active: hit.s.path });
+    if (hit) graphView.set(track, { active: hit.s.id });
     if (hit && hit.kind !== 'curve') {
       if (!selected(hit.s, hit.p, hit.i)) store.set({ keySel: [refOf(hit.s, hit.p, hit.i)], sel: { layerId: hit.p.layer.id } });
       onKeyMenu(e.clientX, e.clientY);
@@ -507,7 +611,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
   const focus = (() => {
     const at = drag?.at;
     if (at) {
-      const s = series.find((x) => x.path === at.ref.path), p = s?.parts.find((x) => x.layer.id === at.ref.layer);
+      const s = series.find((x) => x.path === at.ref.path && x.parts.some((q) => q.layer.id === at.ref.layer)), p = s?.parts.find((x) => x.layer.id === at.ref.layer);
       const i = p?.keys.findIndex((k) => Math.abs(k.t - at.ref.t) < 1e-3) ?? -1;
       if (!s || !p || i < 0) return null;
       return describe(s, p, i, at.side);
@@ -545,7 +649,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
         {drawn.map((s) => s.parts.map((p) => {
           const d = paths(s, p);
           return (
-            <g key={`${s.path}:${p.layer.id}`} className={`gr-curve ${s === active ? 'active' : ''} ${hot === p && hit?.s === s ? 'hot' : ''}`} style={{ color: s.color }}>
+            <g key={`${s.id}:${p.layer.id}`} className={`gr-curve ${s === active ? 'active' : ''} ${hot === p && hit?.s === s ? 'hot' : ''}`} style={{ color: s.color }}>
               <path className="ext" d={d.ext} />
               <path d={d.main} />
             </g>
@@ -556,7 +660,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
           const on = (hit?.kind === 'handle' && hit.p === h.p && hit.s === h.s && hit.i === h.i && hit.side === h.side)
             || (drag?.at?.side === h.side && sameKey(drag.at.ref, refOf(h.s, h.p, h.i)));
           return (
-            <g key={`${h.s.path}:${h.p.layer.id}:${h.i}:${h.side}`} className={`gr-handle ${on ? 'on' : ''} ${k.br ? 'free' : k[h.side] ? 'set' : 'auto'}`}>
+            <g key={`${h.s.id}:${h.p.layer.id}:${h.i}:${h.side}`} className={`gr-handle ${on ? 'on' : ''} ${k.br ? 'free' : k[h.side] ? 'set' : 'auto'}`}>
               <line x1={X(k.t)} y1={Y(h.s, Number(k.v))} x2={h.x} y2={h.y} />
               <circle cx={h.x} cy={h.y} r={on ? 5.5 : 3.5} />
             </g>
@@ -579,7 +683,7 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
           const shape = k.e === 'bezier' || (i > 0 && p.keys[i - 1].e === 'bezier') ? <circle cx={x} cy={y} r={r} />
             : k.e === 'hold' || k.e === 'holdNext' ? <rect x={x - r + 0.5} y={y - r + 0.5} width={2 * r - 1} height={2 * r - 1} />
               : <path d={`M${x} ${y - r - 1}L${x + r + 1} ${y}L${x} ${y + r + 1}L${x - r - 1} ${y}Z`} />;
-          return <g key={`${s.path}:${p.layer.id}:${i}`} className={`gr-key ${sel ? 'sel' : ''} ${on ? 'on' : ''}`} style={{ color: s.color }}>{shape}</g>;
+          return <g key={`${s.id}:${p.layer.id}:${i}`} className={`gr-key ${sel ? 'sel' : ''} ${on ? 'on' : ''}`} style={{ color: s.color }}>{shape}</g>;
         })))}
         {marq ? <rect className="gr-box" x={Math.min(marq.x0, marq.x1)} y={Math.min(marq.y0, marq.y1)} width={Math.abs(marq.x1 - marq.x0)} height={Math.abs(marq.y1 - marq.y0)} /> : null}
       </svg>
@@ -593,8 +697,74 @@ export const GraphLane: React.FC<Props> = ({ track, rows, clips, top, width, hei
           <span>{focus.sub}</span>
         </div>
       ) : null}
-      {!series.some((s) => s.parts.length) ? <div className="gr-empty">no keyframes to draw</div> : null}
+      {!series.some((s) => s.parts.length) ? <div className="gr-empty">{unified ? 'switch on the graph button of a property in the list' : 'no keyframes to draw'}</div> : null}
       {menu ? <LaneMenu {...menu} track={track} series={series} active={active} shared={shared} hit={hitAt(menu.lx, menu.ly)} add={() => addKey(menu.lx, menu.ly)} close={() => setMenu(null)} /> : null}
+    </div>
+  );
+};
+
+// ---- the graph view: every track's graphed params in one lane, in place of the timeline's rows --------------------
+
+/** a track in the list: every keyframed param of its clips */
+export interface GraphTrack { id: string; name: string; rows: KeyRow[]; clips: Layer[] }
+
+type ViewProps = Omit<Props, 'track' | 'rows' | 'clips' | 'top' | 'height'> & {
+  tracks: GraphTrack[];
+  headWidth: number;
+  /** drawn over the lane: the playhead, the snap line */
+  children?: React.ReactNode;
+};
+
+export const GraphView: React.FC<ViewProps> = ({ tracks, headWidth, children, ...lane }) => {
+  const graph = useStore((s) => s.viewGraph);
+  const view = useView(ALL);
+  const box = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(200);
+  useEffect(() => {
+    const el = box.current!, ro = new ResizeObserver(() => setHeight(el.clientHeight));
+    ro.observe(el);
+    setHeight(el.clientHeight);
+    return () => ro.disconnect();
+  }, []);
+  // the graphed ones, in the list's order: what is drawn, and where each one's colour comes from
+  const rows = useMemo<GraphRow[]>(() => tracks.flatMap((tr) => tr.rows
+    .filter((r) => isNumberRow(r) && graph.includes(graphId(tr.id, r.path)))
+    .map((r) => ({ ...r, id: graphId(tr.id, r.path), track: tr.id, clips: tr.clips }))), [tracks, graph]);
+  const active = rows.some((r) => r.id === view.active) ? view.active : rows[0]?.id;
+  return (
+    <div className="gv" ref={box}>
+      <div className="gv-heads" style={{ width: headWidth }}>
+        {tracks.filter((tr) => tr.rows.length).map((tr) => (
+          <React.Fragment key={tr.id}>
+            <div className="gv-track">{tr.name}</div>
+            {tr.rows.map((r) => {
+              const id = graphId(tr.id, r.path), at = rows.findIndex((x) => x.id === id);
+              return (
+                <div key={r.path} className={`gr-item ${active === id ? 'on' : ''}`} title={`${r.group} › ${r.label} · ${r.keys.length} keys\nclick = select all its keys, draw it on top`}
+                  onClick={(e) => {
+                    if (at >= 0) graphView.set(ALL, { active: id });
+                    const ks = r.keys.map((k) => ({ layer: k.layer, path: r.path, t: k.k.t }));
+                    store.set({ keySel: e.shiftKey || e.ctrlKey || e.metaKey ? [...liveSel(), ...ks] : ks, sel: { layerId: ks[0]?.layer } });
+                  }}>
+                  <i style={{ background: at >= 0 ? graphColor(at) : 'transparent' }} />
+                  <span className="dgroup">{r.group}</span>
+                  <span className="gr-name">{r.label}</span>
+                  {isNumberRow(r) ? <Value parts={partsOf(r.path, tr.clips)} /> : null}
+                  {isNumberRow(r)
+                    ? <button className={`gr-btn ${at >= 0 ? 'on' : ''}`} style={at >= 0 ? { color: graphColor(at) } : undefined} aria-pressed={at >= 0}
+                        title={at >= 0 ? 'take out of the graph' : 'show the curve in the graph'} onClick={(e) => { e.stopPropagation(); toggleGraph(tr.id, r.path); }}><L.ChartSpline /></button>
+                    : <span className="gr-btn-gap" />}
+                </div>
+              );
+            })}
+          </React.Fragment>
+        ))}
+        {!tracks.some((tr) => tr.rows.length) ? <div className="gv-track">no keyframes yet</div> : null}
+      </div>
+      <div className="gv-lane">
+        <GraphLane {...lane} track={ALL} rows={rows} clips={NO_CLIPS} top={0} height={height} />
+        {children}
+      </div>
     </div>
   );
 };
@@ -621,8 +791,10 @@ const LaneMenu: React.FC<{
       {here.length ? <button className="danger" onClick={act(() => deleteKeys(here))}>Delete {here.length} selected key{here.length === 1 ? '' : 's'} <i>Del</i></button> : null}
       <div className="sep" />
       <button onClick={act(() => graphView.set(track, { shared: !shared }))}>{shared ? <L.SquareCheck /> : <L.Square />} One value axis for all</button>
-      {s ? <button onClick={act(() => toggleGraph(track, s.path))}>Take {s.label} out</button> : null}
-      <button onClick={act(() => store.set({ graph: store.state.graph.filter((q) => !q.startsWith(`${track}|`)) }))}><L.X /> Close graph</button>
+      {s ? <button onClick={act(() => toggleGraph(s.track ?? track, s.path))}>Take {s.label} out</button> : null}
+      {track === ALL
+        ? <button onClick={act(() => store.set({ graphMode: false }))}><L.X /> Leave the graph view</button>
+        : <button onClick={act(() => store.set({ graph: store.state.graph.filter((q) => !q.startsWith(`${track}|`)) }))}><L.X /> Close graph</button>}
     </div>
   );
 };

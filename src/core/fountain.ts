@@ -25,6 +25,10 @@ export interface Line {
   ie?: 'INT' | 'EXT' | 'EST' | 'I/E';
   /** heading: the location, as written (without INT. and without the time of day) */
   place?: string;
+  /** heading: the separate places of an intercut ("A / B", "INTERCUT - A / B"), each with its offsets in `text`; one for an ordinary heading */
+  places?: { name: string; at: [number, number] }[];
+  /** heading: it cuts between its places (INTERCUT …, or … - INTERCUT) */
+  intercut?: boolean;
   /** heading: the time of day, upper-cased ("NIGHT", "LATER"), when the heading has one */
   tod?: string;
   /** offsets in `text` of the heading's INT./EXT. prefix and its time of day, for the editor's marks */
@@ -40,6 +44,8 @@ export interface Line {
 export const NOTE_RE = /\[\[[^\]]*\]\]/g;
 
 const HEADING_RE = /^(INT\.?\/EXT\.?|I\/E\.?|INT\.?|EXT\.?|EST\.?)(?=[.\s])\.?\s*/i;
+/** INTERCUT - A / B, INTERCUT: A / B, INTERCUT A / B, INTERCUT WITH A / B */
+const INTERCUT_RE = /^INTERCUT(?:ting)?(?:\s+(?:WITH|BETWEEN))?(?=[\s:.\-–—]|$)\s*[:.\-–—]?\s*/i;
 const SCENE_NUM_RE = /\s+#[\w.-]+#\s*$/;
 const TOD_SEP_RE = /\s+[-–—]\s+(?=[^-–—]*$)/;
 
@@ -47,15 +53,17 @@ const upper = (s: string) => s === s.toUpperCase() && s !== s.toLowerCase();
 const blank = (s: string | undefined) => s === undefined || s.trim() === '';
 
 /** the scene heading in a line (without the blank-line rule): its parts, or null */
-export function parseHeading(text: string): Pick<Line, 'ie' | 'place' | 'tod' | 'title' | 'prefix' | 'todAt' | 'placeAt'> | null {
+export function parseHeading(text: string): Pick<Line, 'ie' | 'place' | 'places' | 'intercut' | 'tod' | 'title' | 'prefix' | 'todAt' | 'placeAt'> | null {
   const forced = text.startsWith('.') && !text.startsWith('..');
   const body = forced ? text.slice(1) : text;
-  const m = HEADING_RE.exec(body);
+  const ic = HEADING_RE.test(body) ? null : INTERCUT_RE.exec(body);
+  const m = ic ?? HEADING_RE.exec(body);
   if (!m && !forced) return null;
   const off = forced ? 1 : 0;
+  let intercut = !!ic;
   let ie: Line['ie'];
   let prefix: [number, number] | undefined;
-  if (m) {
+  if (m && !ic) {
     const w = m[1].toUpperCase().replace(/\./g, '');
     ie = w === 'EXT' ? 'EXT' : w === 'EST' ? 'EST' : w === 'IE' || w.includes('/') ? 'I/E' : 'INT';
     prefix = [off, off + m[1].length];
@@ -73,11 +81,26 @@ export function parseHeading(text: string): Pick<Line, 'ie' | 'place' | 'tod' | 
     tod = rest.slice(sep.index + sep[0].length).trim().toUpperCase();
     const from = restAt + sep.index + sep[0].length;
     todAt = [from, from + tod.length];
+    if (/^INTERCUT(?:TING)?$/.test(tod)) { intercut = true; tod = undefined; todAt = undefined; } // "… - INTERCUT" is not a time of day
   }
   if (!place && !tod && !m) return null;
   const lead = placeRaw.length - placeRaw.trimStart().length;
   const placeAt: [number, number] | undefined = place ? [restAt + lead, restAt + lead + place.length] : undefined;
-  return { ie, place, tod, title: body.replace(SCENE_NUM_RE, '').trim(), prefix, todAt, placeAt };
+  // "A / B" is two places: always in an intercut, with spaces around the slash otherwise ("AC/DC CLUB" stays one)
+  const places: { name: string; at: [number, number] }[] = [];
+  if (place && placeAt) {
+    const cut = intercut ? /\s*\/\s*/g : /\s+\/\s+/g;
+    let a = 0;
+    const push = (x: number, z: number) => {
+      const raw = place.slice(x, z), t = raw.trim();
+      if (!t) return;
+      const from = placeAt[0] + x + raw.length - raw.trimStart().length;
+      places.push({ name: t, at: [from, from + t.length] });
+    };
+    for (const x of place.matchAll(cut)) { push(a, x.index!); a = x.index! + x[0].length; }
+    push(a, place.length);
+  }
+  return { ie, place, places: places.length ? places : undefined, intercut: intercut || undefined, tod, title: body.replace(SCENE_NUM_RE, '').trim(), prefix, todAt, placeAt };
 }
 
 let last: { text: string; lines: Line[] } | undefined;
@@ -152,7 +175,7 @@ export function detect(text: string): { characters: Detected[]; locations: Detec
   const chars = new Map<string, number>(), places = new Map<string, number>();
   for (const l of classify(text)) {
     if (l.kind === 'character' && l.speaker) chars.set(l.speaker, (chars.get(l.speaker) ?? 0) + 1);
-    else if (l.kind === 'heading' && l.place) { const p = l.place.toUpperCase(); places.set(p, (places.get(p) ?? 0) + 1); }
+    else if (l.kind === 'heading') for (const p of new Set((l.places ?? (l.place ? [{ name: l.place }] : [])).map((x) => x.name.toUpperCase()))) places.set(p, (places.get(p) ?? 0) + 1);
   }
   const arr = (m: Map<string, number>) => [...m].map(([name, lines]) => ({ name, lines }));
   return { characters: arr(chars), locations: arr(places) };

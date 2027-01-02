@@ -189,7 +189,7 @@ targets and warnings, and optionally the sung lines.
 
 Drawer from the header: name, time, source (`manual`, `before AI …`, `from transcript`, …), profile summary.
 Save (Ctrl+S), Switch (auto-saves a dirty working copy), Duplicate, Rename, Delete, Compare (line diff + structure
-diff + profile delta). Files: `lyrics/versions/<id>.json`, working copy in `mv.project.json → sheet`.
+diff + profile delta). Files: `lyrics/versions/<id>.json`, working copy in `phantasma.json → sheet`.
 
 ## 8. Export
 

@@ -3,21 +3,28 @@ import type { KeyView } from '../comp/chromaKey';
 import { produce, type Draft } from 'immer';
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 import type { AudioData } from '../core/audio';
+import { rewriteAssetsIn } from '../core/assets';
+import { followSounds } from '../core/stems';
 import { Tempo } from '../core/tempo';
 import { alignProject, frameCount } from '../core/frames';
-import { auditionOf, containerOf } from '../core/timeline';
-import type { BoardItem, MediaItem, Project } from '../core/types';
+import { auditionOf, containerOf, syncAutoDuration } from '../core/timeline';
+import { syncMaster } from '../core/storyboardScenes';
+import { syncTemplates, templateOf } from '../core/templates';
+import type { BoardItem, Layer, MediaItem, Project } from '../core/types';
 import type { ActionEntry } from '../core/history';
+import type { FirstArea } from '../core/areaMatch';
 import type { Src } from './tracks';
 import { attribute } from './history/scopes';
 import { syncDawLyrics } from '../core/dawLyrics';
 import { syncMainSheet, syncSheetFromTimed } from '../core/lyricSync';
+import { getSetting } from './settingsStore';
+import { outputOf, outputView } from '../core/output';
 
 /**
  * Derived-state rules: run after every edit, inside the same action (so one undo step covers both). Each gets the
  * project before and after the edit and returns the project to keep. Pure functions (src/core).
  */
-const RULES: ((before: Project, after: Project) => Project)[] = [(before, after) => alignProject(after, before), syncMainSheet, syncDawLyrics, syncSheetFromTimed];
+const RULES: ((before: Project, after: Project) => Project)[] = [(before, after) => alignProject(after, before), syncMainSheet, syncDawLyrics, syncSheetFromTimed, syncAutoDuration, syncMaster];
 
 export interface Selection {
   layerId?: string;
@@ -44,7 +51,7 @@ export interface KeyRef {
 }
 
 /** the stages, in top-bar order */
-export const MODES = ['plan', 'lyrics', 'script', 'daw', 'wave', 'media', 'edit', 'render'] as const;
+export const MODES = ['plan', 'lyrics', 'script', 'storyboard', 'daw', 'wave', '3d', 'poc', 'media', 'edit', 'render'] as const;
 export type Mode = (typeof MODES)[number];
 
 export interface UIState {
@@ -57,6 +64,8 @@ export interface UIState {
   zoom: number;
   /** seconds at left edge of the timeline */
   scroll: number;
+  /** how wide the timeline's lanes are, in px (0: it has not been on screen yet) */
+  viewW: number;
   snap: boolean;
   autoKey: boolean;
   useProxies: boolean;
@@ -72,6 +81,8 @@ export interface UIState {
   taps: number[];
   /** the open stage (top-bar tabs) */
   mode: Mode;
+  /** the stem audio the DAW stage has open (project.stems id); null: the song's session */
+  stems: string | null;
   /** long-running action (AI, search, download) */
   busy: string | null;
   /** run shown in the AI log tab (null = newest) */
@@ -80,14 +91,28 @@ export interface UIState {
   isolate: string | null;
   /** "Match shot" waiting for a click on the reference clip: the clips (ids) it will grade; `cut`: from the frames where the two clips meet */
   matchPick: { ids: string[]; cut: boolean } | null;
+  /** the second marker: its frame is shown beside the playhead's (compare.ts). It belongs to the composition it was set in */
+  compare: { comp: string | null; t: number } | null;
+  /** …and the two are being matched by areas (areaMatch.ts); `first`: the area picked on one side, waiting for the other's */
+  areas: { first: FirstArea | null } | null;
+  /** the waveform monitor under the player (Scopes.tsx) */
+  scopes: 'overlay' | 'parade' | 'time' | null;
   /** timeline shows only this group's layers (playback unchanged) */
   focusGroup: string | null;
   /** right-click menu on a footage thumbnail: send it to the Plan's default board */
   footMenu: { x: number; y: number; media: string } | null;
   /** tracks expanded into dopesheet key rows */
   dope: string[];
+  /** keyframe diamonds on the clips: off = the selected ones, all, or of the Properties panel's current property */
+  kfView: 'off' | 'all' | 'prop';
   /** params shown in the timeline's graph rows (dopesheet.ts graphId: track | param path) */
   graph: string[];
+  /** the timeline shows one graph (the graph view), in place of the track rows */
+  graphMode: boolean;
+  /** params shown in the graph view (ids as in `graph`, chosen apart from the graphs under the tracks) */
+  viewGraph: string[];
+  /** that graph fits its value range to what is in view (off: the range set by hand) */
+  graphAuto: boolean;
   /** composition open in the timeline / player (null = the main one) */
   comp: string | null;
   /** how we got into the open comp: the compositions (and views) to go back to, outermost first */
@@ -104,16 +129,8 @@ export interface UIState {
   sideOff: boolean;
   /** timeline edit mode: normal (clips move alone) or ripple (later clips on every track follow moves, trims, deletes) */
   editMode: 'normal' | 'ripple';
-  /** preview cache (previewCache.ts): background fill on, how many seconds from the playhead (0 = the A/B range), what the fill is doing */
-  pcache: boolean;
-  pcacheSecs: number;
+  /** what the preview cache's background fill is doing (previewCache.ts; the fill and cache sizes are settings: cache.*, play.*) */
   pcacheStatus: { phase: string; done: number; total: number; error: string } | null;
-  /** frame cache sizes (GB): memory (this tab) and disk (each project's _phantasma/fcache) */
-  pcacheMemGB: number;
-  pcacheDiskGB: number;
-  /** how playback keeps up: skip frames that aren't ready in time, or wait while the next `bufferSecs` are made */
-  playMode: 'drop' | 'buffer';
-  bufferSecs: number;
   /** buffer mode: the next frames being made before playing on */
   buffering: { done: number; total: number } | null;
   /** why the preview's last frame couldn't be drawn (missing footage, an undecodable file), or null */
@@ -138,6 +155,10 @@ export interface UIState {
   trackEdit: { layer: string; fx: string; mode: 'draw' | 'fix' } | null;
   /** show the motion track's outline on the player while no track editing is open (remembered between sessions) */
   trackShow: boolean;
+  /** Screen pin on the player (editor/ScreenOverlay.tsx): dragging the screen's four corners */
+  screenEdit: { layer: string; fx: string } | null;
+  /** the clip template open for editing, and the clip it is edited on: changes to that clip's settings go to every clip that uses it */
+  tplEdit: { tpl: string; clip: string } | null;
   /** the "add effect" dropdown: where it hangs and the clips it adds to */
   fxMenu: { anchor: { left: number; right: number; top: number; bottom: number }; ids: string[]; opener?: Element } | null;
   /** animate mode: drag falloff radius (source px); 0 = move one point */
@@ -147,15 +168,31 @@ export interface UIState {
 type Listener = () => void;
 
 /** store.edit options: `merge` coalesces rapid edits with the same key (drags) into one action; `label` names it */
-export interface EditOpts { merge?: string; label?: string; /** file it under this scope (bookkeeping edits, e.g. a snapshot's base pointer) */ scope?: string }
+export interface EditOpts { merge?: string; label?: string; /** file it under this scope (bookkeeping edits, e.g. a snapshot's base pointer) */ scope?: string; /** `merge` names one gesture: however long it pauses, it stays one action */ whole?: boolean }
+/** told when an edit tried to change what a clip's template sets, and it was put back (editor/templateActions.ts says so on screen) */
+export const onTemplateBlock: { run: ((clips: Layer[]) => void) | null } = { run: null };
+
 /** an action of the log and the project as it was right after it */
 interface Step { e: ActionEntry; state: Project; /** its label was given, not derived (kept when later edits coalesce into it) */ named?: boolean }
-const MAX_STEPS = 300;
+/** how many undo steps are kept (Settings → Machine → Performance), read at use time */
+const maxSteps = () => getSetting('perf.undoSteps');
 
-/** a number kept in localStorage (the view panel's settings) */
-const numPref = (key: string, def: number) => {
-  try { const v = Number(localStorage.getItem(key)); return localStorage.getItem(key) !== null && Number.isFinite(v) && v > 0 ? v : def; } catch { return def; }
-};
+// snap / auto-key / loop as they were last, when the person asks for that (Settings → General → Interface); kept per
+// browser, like the other remembered view state
+const TOGGLES_KEY = 'mv.toggles';
+function rememberedToggles(): Partial<Pick<UIState, 'snap' | 'autoKey' | 'loop'>> {
+  if (!getSetting('ui.rememberToggles')) return {};
+  try {
+    const j = JSON.parse(localStorage.getItem(TOGGLES_KEY) ?? '{}');
+    const out: Partial<Pick<UIState, 'snap' | 'autoKey' | 'loop'>> = {};
+    for (const k of ['snap', 'autoKey', 'loop'] as const) if (typeof j?.[k] === 'boolean') out[k] = j[k];
+    return out;
+  } catch { return {}; }
+}
+function rememberToggles(s: UIState) {
+  if (!getSetting('ui.rememberToggles')) return;
+  try { localStorage.setItem(TOGGLES_KEY, JSON.stringify({ snap: s.snap, autoKey: s.autoKey, loop: s.loop })); } catch { /* ignore */ }
+}
 
 class Store {
   state: UIState;
@@ -170,6 +207,12 @@ class Store {
   private lastMerge: { key: string; at: number } | null = null;
   /** an outside agent acting (editor/mcpBridge.ts): the actions it makes say so in the history ("Agent · …") */
   actor: string | null = null;
+  /** whose change the listeners are being told of; `app`: nobody's edit (a result arriving, a path that moved) */
+  changedBy: 'person' | 'agent' | 'app' = 'app';
+  /** edits may change the templates of the clips they touch, open or not (an agent that was told to, a job of a template's effect) */
+  throughTemplates = false;
+  /** clips an edit left alone since this was last emptied, because their template sets what it wanted to change */
+  blocked: Layer[] = [];
   private saveTimer: any = null;
   /** time is kept outside the main state so playback doesn't re-render the world */
   time = 0;
@@ -186,23 +229,30 @@ class Store {
       playing: false,
       zoom: 12,
       scroll: 0,
+      viewW: 0,
       snap: true,
       autoKey: false,
-      useProxies: true,
-      previewScale: 0.5,
+      loop: false,
+      ...rememberedToggles(),
+      // a project's saved view (viewState.ts applyView) replaces these; the settings are for a project opened the first time
+      useProxies: getSetting('preview.proxies'),
+      previewScale: getSetting('preview.scale'),
       inPoint: null,
       outPoint: null,
-      loop: false,
       saveState: 'saved',
       canUndo: false,
       canRedo: false,
       histVer: 0,
       taps: [],
-      mode: !project.audio ? 'lyrics' : 'edit',
+      mode: !project.audio && project.settings?.['audio.mainSong'] !== false ? 'lyrics' : 'edit',
+      stems: null,
       busy: null,
       aiRun: null,
       isolate: null,
       matchPick: null,
+      compare: null,
+      areas: null,
+      scopes: null,
       focusGroup: null,
       footMenu: null,
       xform: (() => { try { return localStorage.getItem('mv.xform') === '1'; } catch { return false; } })(),
@@ -211,11 +261,17 @@ class Store {
       maskDraw: null,
       keyView: null,
       trackEdit: null,
+      screenEdit: null,
       trackShow: (() => { try { return localStorage.getItem('mv.track.show') !== '0'; } catch { return true; } })(),
+      tplEdit: null,
       fxMenu: null,
       meshRadius: 120,
       dope: [],
+      kfView: 'off',
       graph: [],
+      graphMode: false,
+      viewGraph: [],
+      graphAuto: true,
       keySel: [],
       comp: null,
       compTrail: [],
@@ -225,13 +281,7 @@ class Store {
       scan: null,
       jobs: [],
       gens: [],
-      pcache: (() => { try { return localStorage.getItem('mv.pcache') === '1'; } catch { return false; } })(),
-      pcacheSecs: (() => { try { return Number(localStorage.getItem('mv.pcache.secs') ?? 10); } catch { return 10; } })(),
       pcacheStatus: null,
-      pcacheMemGB: numPref('mv.pcache.mem', 2),
-      pcacheDiskGB: numPref('mv.pcache.disk', 4),
-      playMode: (() => { try { return localStorage.getItem('mv.play.mode') === 'buffer' ? 'buffer' : 'drop'; } catch { return 'drop'; } })(),
-      bufferSecs: numPref('mv.play.buffer', 3),
       buffering: null,
       previewProblem: null,
       editMode: (() => { try { return localStorage.getItem('mv.tl.editMode') === 'ripple' ? 'ripple' : 'normal'; } catch { return 'normal'; } })(),
@@ -251,16 +301,26 @@ class Store {
     // an undo (or a delete) can take away the open composition: fall back to the main timeline
     const c = this.state.comp;
     if (c && !this.state.project.comps?.some((x) => x.id === c)) {
-      this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [], graph: [] };
+      this.state = { ...this.state, comp: null, compTrail: [], sel: {}, keySel: [], dope: [], graph: [], viewGraph: [] };
     }
+    if (this.state.stems && !this.state.project.stems?.[this.state.stems]) this.state = { ...this.state, stems: null };
     // isolation ends with its clip: deleted, undone, or another composition opened
     const iso = this.state.isolate;
     if (iso && !containerOf(this.state.project, this.state.comp).layers.some((l) => l.id === iso)) this.state = { ...this.state, isolate: null };
+    // a template is edited on one clip: another selection closes it, and so does undoing its way out of the clip
+    const ed = this.state.tplEdit;
+    if (ed && (this.state.sel.layerId !== ed.clip || templateOf(this.state.project, containerOf(this.state.project, this.state.comp).layers.find((l) => l.id === ed.clip))?.id !== ed.tpl)) this.state = { ...this.state, tplEdit: null, trackEdit: null, screenEdit: null, keyView: null, maskEdit: false, maskDraw: null };
     this.listeners.forEach((l) => l());
+  }
+
+  private emitAs(by: 'person' | 'agent') {
+    this.changedBy = by;
+    try { this.emit(); } finally { this.changedBy = 'app'; }
   }
 
   set(patch: Partial<UIState>) {
     this.state = { ...this.state, ...patch };
+    if ('snap' in patch || 'autoKey' in patch || 'loop' in patch) rememberToggles(this.state);
     this.emit();
   }
 
@@ -277,7 +337,7 @@ class Store {
 
   /** seek the player (and the store): the playhead is always on a frame */
   seek(t: number) {
-    const fps = this.state.project.fps;
+    const fps = outputOf(this.state.project, this.state.comp).fps;
     t = Math.max(0, Math.min(frameCount(this.duration, fps) - 1, Math.round(t * fps))) / fps;
     this.setTime(t);
     this.seekHandler?.(t);
@@ -287,7 +347,7 @@ class Store {
   loopRange(a: number, b: number, play = false) {
     const d = this.duration;
     const lo = Math.max(0, Math.min(a, b)), hi = Math.min(d, Math.max(a, b));
-    if (hi - lo < 1 / this.state.project.fps) return;
+    if (hi - lo < 1 / outputOf(this.state.project, this.state.comp).fps) return;
     this.set({ inPoint: +lo.toFixed(3), outPoint: +hi.toFixed(3), loop: true });
     this.seek(lo);
     if (play) setTimeout(() => (window as any).__player?.play(), 50);
@@ -311,10 +371,15 @@ class Store {
     const before = this.state.project;
     let after = produce(before, fn);
     if (after === before) return;
+    // first what the clips' templates set (the rules after it then see the clips as they will be)
+    const ed = this.state.tplEdit;
+    const tpl = syncTemplates(after, before, this.throughTemplates ? true : ed?.tpl ?? null, ed?.clip);
+    after = tpl.project;
     for (const rule of RULES) after = rule(before, after);
+    if (tpl.blocked.length) { this.blocked.push(...tpl.blocked); onTemplateBlock.run?.(tpl.blocked); }
     if (after === before) return; // less than a frame: nothing changed
     const now = Date.now();
-    const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && now - this.lastMerge.at < 1200 && this.ptr === this.steps.length - 1 && this.ptr > 0;
+    const coalesce = merge && this.lastMerge && this.lastMerge.key === merge && ((typeof opts === 'object' && opts.whole) || now - this.lastMerge.at < 1200) && this.ptr === this.steps.length - 1 && this.ptr > 0;
     if (coalesce) {
       // the coalesced action describes the whole run: from the state before its first edit
       const step = this.steps[this.ptr];
@@ -326,12 +391,12 @@ class Store {
       this.steps.splice(this.ptr + 1);
       const a = attr(before, after);
       this.steps.push({ e: { id: ++this.seq, at: now, label: label ?? by(a.label), scopes: a.scopes, merge, count: 1 }, state: after, named: !!label });
-      if (this.steps.length > MAX_STEPS) this.steps.shift();
+      while (this.steps.length > maxSteps()) this.steps.shift(); // a lowered setting trims at the next edit
       this.ptr = this.steps.length - 1;
     }
     this.lastMerge = merge ? { key: merge, at: now } : null;
     this.state = { ...this.state, project: after, canUndo: this.ptr > 0, canRedo: false, saveState: 'dirty', histVer: this.state.histVer + 1 };
-    this.emit();
+    this.emitAs(this.actor || label0?.startsWith('AI · ') ? 'agent' : 'person');
     this.scheduleSave();
   }
 
@@ -363,7 +428,7 @@ class Store {
     this.ptr = i;
     this.lastMerge = null;
     this.state = { ...this.state, project: this.steps[i].state, canUndo: i > 0, canRedo: i < this.steps.length - 1, saveState: 'dirty', histVer: this.state.histVer + 1 };
-    this.emit();
+    this.emitAs(this.actor ? 'agent' : 'person');
     this.scheduleSave();
   }
 
@@ -390,9 +455,37 @@ class Store {
     this.jump(this.ptr + 1);
   }
 
+  /** pictures of the Plan moved on disk (a board's pictures are filed in its folder, a renamed board's folder follows: server/boardFiles.ts): the
+   *  paths in the cards — and in the undo steps, so undoing does not bring back a path that has no file — follow, quietly: not an edit */
+  follow(remap: [string, string][]) {
+    const m = new Map(remap);
+    const to = (p: string) => m.get(p);
+    const memo = new WeakMap<object, unknown>();
+    const fix = (p: Project): Project => {
+      const plan = p.plan && rewriteAssetsIn(p.plan, to, memo), poc = p.poc && rewriteAssetsIn(p.poc, to, memo); // (the POC stage's scenes name the Plan's pictures)
+      return plan === p.plan && poc === p.poc ? p : { ...p, plan, ...(poc ? { poc } : {}) };
+    };
+    this.steps = this.steps.map((s) => { const state = fix(s.state); return state === s.state ? s : { ...s, state }; });
+    this.state = { ...this.state, project: this.steps[this.ptr]?.state ?? fix(this.state.project) };
+    this.set({});
+  }
+
+  /** sound files (or folders of them) moved on disk ([from, to] each): the clips, DAW blocks, stem audios and Wave edits that play them
+   *  follow, in the undo steps too. Not an edit, but saved: phantasma.json names sounds by their path */
+  followSounds(remap: [string, string][]) {
+    if (!remap.length) return;
+    const memo = new WeakMap<object, unknown>();
+    this.steps = this.steps.map((s) => { const state = followSounds(s.state, remap, memo); return state === s.state ? s : { ...s, state }; });
+    const project = this.steps[this.ptr].state;
+    if (project === this.state.project) return;
+    this.state = { ...this.state, project, saveState: 'dirty' };
+    this.emit();
+    this.scheduleSave();
+  }
+
   scheduleSave() {
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.save(), 700);
+    this.saveTimer = setTimeout(() => this.save(), getSetting('perf.autosaveMs')); // Settings → Machine → Performance
   }
 
   async save() {
@@ -401,6 +494,8 @@ class Store {
     try {
       const r = await fetch('api/project', { method: 'PUT', body: JSON.stringify(this.state.project, null, 1) });
       if (!r.ok) throw new Error(await r.text());
+      const done = await r.json().catch(() => null);
+      if (Array.isArray(done?.remap) && done.remap.length) this.follow(done.remap);
       if (this.state.saveState === 'saving') this.set({ saveState: 'saved' });
     } catch (e) {
       console.error(e);
@@ -488,8 +583,40 @@ export function useCompAudio(): AudioData | null {
 /** the closest the timeline zooms in (px per second): a frame 60 px wide */
 export const maxZoom = (fps: number) => Math.max(600, fps * 60);
 
-export const fmtTime = (t: number) => {
+/** m:ss.ss, always: text that is parsed back, file names, lengths off the song's clock */
+export const fmtSecs = (t: number) => {
   const m = Math.floor(t / 60);
   const s = t - m * 60;
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 };
+
+/**
+ * A time on the open composition's clock, as the person chose to see times (Settings → General → Interface):
+ * m:ss.ss, timecode HH:MM:SS:FF or frames at the project's frame rate, or bar.beat.sixteenth from the tempo map
+ * (as the DAW counts: bars from each tempo section's downbeat).
+ */
+export const fmtTime = (t: number) => {
+  const how = getSetting('ui.timeFormat');
+  if (how === 'seconds') return fmtSecs(t);
+  const s = store as typeof store | undefined;
+  if (!s) return fmtSecs(t);
+  if (how === 'bars') {
+    const i = tempoNow().at(t + 1e-6);
+    return `${i.barIndex + 1}.${i.beatInBar + 1}.${Math.floor(i.phase * 4) + 1}`;
+  }
+  const rate = outputOf(s.state.project, s.state.comp).fps, fps = rate > 0 ? rate : 30;
+  const f = Math.round(t * fps);
+  if (how === 'frames') return String(f);
+  const r = Math.round(fps), a = Math.abs(f), p2 = (n: number) => String(n).padStart(2, '0');
+  const secs = Math.floor(a / r);
+  return `${f < 0 ? '-' : ''}${p2(Math.floor(secs / 3600))}:${p2(Math.floor(secs / 60) % 60)}:${p2(secs % 60)}:${p2(a % r)}`;
+};
+
+/** a length (not a place on the song): as fmtTime, but in seconds when times are shown as bars */
+export const fmtLen = (t: number) => (getSetting('ui.timeFormat') === 'bars' ? fmtSecs(t) : fmtTime(t));
+
+/** the size and frame rate of the open timeline (a composition can have its own) */
+export const outOf = (s: Pick<UIState, 'project' | 'comp'>) => outputOf(s.project, s.comp);
+export const outNow = () => outOf(store.state);
+/** the project with the open timeline's output in place of its own */
+export const viewNow = () => outputView(store.state.project, store.state.comp);

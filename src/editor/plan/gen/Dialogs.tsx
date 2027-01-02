@@ -4,7 +4,7 @@
 import * as L from 'lucide-react';
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { CARD_TOKEN, fmtCost, mediaOf, promptMarks, refName, refNumbersOf, shapeOf, timesCost, type Cost, type GenJob, type GenRef, type GenSpec, type Preview, type PreviewRef, type Shape, type TagStyle } from '../../../core/gen';
+import { CARD_TOKEN, fmtCost, madeFrom, mediaName, mediaOf, promptMarks, refName, refNumbersOf, shapeOf, timesCost, type Cost, type GenJob, type GenRef, type GenSpec, type Preview, type PreviewRef, type RejectedRef, type Shape, type TagStyle } from '../../../core/gen';
 import { imageUrl, isVideoSrc } from '../../../core/plan';
 import { addCards, nextFree, cardsNow } from '../actions';
 import { Img, useNames } from '../Card';
@@ -13,9 +13,11 @@ import { uid } from '../../../core/project';
 import { store } from '../../store';
 import './gen.css';
 import { fetchJob } from './api';
+import { FootagePop } from './FootagePop';
 import { JobsHistory } from './HistoryDialog';
 import { Zoom } from './Zoom';
 import { ShapeBox } from './Params';
+import { isRejectedRef, RejectedLines, useRejected } from './Rejected';
 import { gen, openBar } from './state';
 import { checkAgain, runAgain, stopJob } from './watch';
 
@@ -55,7 +57,7 @@ export const Modal: React.FC<{ title: React.ReactNode; onClose: () => void; foot
 
 const copy = (text: string, what: string) => void navigator.clipboard.writeText(text).then(() => pl.toast(`${what} copied`), (e) => pl.toast(`not copied: ${e?.message ?? e}`));
 
-const Block: React.FC<{ title: string; text: string; note?: string; /** show references: those in this list point nowhere */ invalid?: string[] }> = ({ title, text, note, invalid }) => {
+const Block: React.FC<{ title: string; text: string; note?: string; /** show references: those in this list point nowhere (or were rejected) */ invalid?: string[] }> = ({ title, text, note, invalid }) => {
   const names = useNames();
   return (
     <div className="gp-sec">
@@ -65,7 +67,7 @@ const Block: React.FC<{ title: string; text: string; note?: string; /** show ref
   );
 };
 
-const Refs: React.FC<{ refs: (GenRef & Partial<PreviewRef>)[]; style?: TagStyle }> = ({ refs, style }) => {
+const Refs: React.FC<{ refs: (GenRef & Partial<PreviewRef>)[]; style?: TagStyle; rejected?: RejectedRef[] }> = ({ refs, style, rejected = [] }) => {
   const numbers = refNumbersOf(refs);
   return (
     <div className="gp-sec">
@@ -75,7 +77,7 @@ const Refs: React.FC<{ refs: (GenRef & Partial<PreviewRef>)[]; style?: TagStyle 
           {refs.map((r) => {
             const m = r.media ?? mediaOf(r.src);
             return (
-              <div key={r.src} className={r.role === 'off' ? 'off' : ''}>
+              <div key={r.src} className={r.role === 'off' ? 'off' : isRejectedRef(rejected, r.src) ? 'rejected' : ''}>
                 {m === 'audio' ? <L.AudioLines /> : <Img src={imageUrl(r.src)} />}
                 <span><b>{refName(r, numbers, style)}{r.role === 'reference' ? ' · reference' : ''}</b><small>from {r.from}</small><small title={r.src}>{r.src}</small>{r.field ? <small>→ <code>{r.field}</code></small> : null}{r.how && r.role !== 'off' ? <small>{r.how}</small> : null}</span>
               </div>
@@ -98,19 +100,24 @@ const ParamTable: React.FC<{ rows: { key: string; label: string; value: string; 
 );
 
 /** what a request is, in full: problems, the expanded words, references, parameters, the request body */
-export const PreviewBody: React.FC<{ spec: GenSpec; preview: Preview; nowhere: string[] }> = ({ spec, preview: p, nowhere }) => (
+export const PreviewBody: React.FC<{ spec: GenSpec; preview: Preview; nowhere: string[] }> = ({ spec, preview: p, nowhere }) => {
+  const rejected = useRejected(spec);
+  return (
   <>
     {p.errors.map((e) => <div key={e} className="gb-err"><L.TriangleAlert /> {e}</div>)}
     {nowhere.map((e) => <div key={e} className="gb-err gb-invalid"><L.Unlink /> {e}</div>)}
+    <RejectedLines list={rejected} />
     {p.warnings.map((e) => <div key={e} className="gb-warn"><L.Info /> {e}</div>)}
+    {mediaName(spec.name) ? <div className="gb-note"><L.FileImage /> saved as <b>{mediaName(spec.name)}</b></div> : null}
     {p.system ? <details className="gp-sys"><summary>system message ({p.system.length} characters)</summary><pre>{p.system}</pre></details> : null}
     <Block title="Message" text={p.message} note={spec.what === 'text' ? 'what the model is asked' : 'the prompt, expanded'} invalid={spec.invalid ?? []} />
-    {spec.template.trim() !== spec.prompt.trim() ? <Block title="As written" text={spec.template} invalid={spec.invalid ?? []} /> : null}
-    <Refs refs={p.refs} style={spec.tagStyle} />
+    {spec.template.trim() !== spec.prompt.trim() ? <Block title="As written" text={spec.template} invalid={[...(spec.invalid ?? []), ...rejected.map((r) => r.label)]} /> : null}
+    <Refs refs={p.refs} style={spec.tagStyle} rejected={rejected} />
     <ParamTable rows={p.params} shape={p.shape} />
     <Block title="Request" text={JSON.stringify(p.body, null, 2)} note={`POST ${p.endpoint}`} />
   </>
-);
+  );
+};
 
 /** the request before it goes */
 export const PreviewDialog: React.FC<{ spec: GenSpec; preview: Preview; /** why the references shown in red point nowhere */ nowhere: string[]; count: number; gateway: string; busy: boolean; onGo: () => void; onClose: () => void }> = ({ spec, preview: p, nowhere, count, gateway, busy, onGo, onClose }) => (
@@ -176,13 +183,13 @@ function toBoard(job: GenJob) {
   const board = pl.get().board;
   const at = nextFree(cardsNow(board));
   const id = uid('b');
-  addCards(board, [{ id, kind: 'note', tags: [], x: at.x, y: at.y, w: 260, text: job.outputs.filter((o) => o.path).map((o) => `![](${o.path})`).join('\n'), source: { model: `${job.spec.gateway} · ${job.spec.model}`, at: new Date(job.at).toISOString(), prompt: job.spec.prompt.slice(0, 300), job: job.id } }], 'Card from a generation');
+  addCards(board, [{ id, kind: 'note', tags: [], x: at.x, y: at.y, w: 260, text: job.outputs.filter((o) => o.path).map((o) => `![](${o.path})`).join('\n'), source: { model: `${job.spec.gateway} · ${job.spec.model}`, at: new Date(job.at).toISOString(), prompt: job.spec.prompt.slice(0, 300), job: job.id, ...(madeFrom(job.spec) ? { from: madeFrom(job.spec) } : {}) } }], 'Card from a generation');
   pl.set({ sel: [id], focus: { id, n: Date.now() } });
 }
 
 export const GenDialogs: React.FC = () => {
   const v = useSyncExternalStore((f) => { subs.add(f); return () => void subs.delete(f); }, () => open);
   useEffect(() => () => { open = null; }, []);
-  if (!v) return null;
+  if (!v) return <FootagePop />;
   return v.k === 'job' ? <JobDialog key={v.id} id={v.id} onClose={() => show(v.back ? { k: 'history' } : null)} /> : <JobsHistory onClose={() => show(null)} />;
 };

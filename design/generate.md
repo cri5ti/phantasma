@@ -14,8 +14,11 @@ Code: `src/core/gen.ts` (types, prompt expansion), `src/core/genPrice.ts` (list 
 | `openai` | ✓ | ✓ | – | `OPENAI_API_KEY` | OpenAI shut its video API down on 2026-09-24. Image cost is worked out from the reported tokens |
 | `anthropic` | ✓ | – | – | `ANTHROPIC_API_KEY` | models and what each takes come from the account's model list |
 | `apimart` | ✓ | ✓ | ✓ | `APIMART_API_KEY` | models, parameters, prices and balance come from its API |
+| `elevenlabs` | – | – | – | `ELEVENLABS_API_KEY` | **audio** only: `/v1/text-to-dialogue`. The prompt is read as turns (`dialogueTurns`); `spec.voices` carries each speaker's `voice_id`, taken from card metadata in the editor (`voiceCards`). The `fake` gateway makes a tone a turn |
+| `chatgpt` | – | ✓ | – | the extension in `chrome/` | "ChatGPT (Extension)": `gateways/chatgpt.ts` puts the request in one queue for the whole server (`server/chatgptExt.ts`, `/api/chatgpt/*`); the extension polls it, and only the first request is offered. A tab claims it on **Paste**, and loses it after 3 minutes of silence. The request's id is the job's `remote`, so a restart queues it again under the same id and the tab that has it carries on. The extension sends the message only with **Auto** on (per tab, in its sessionStorage; `sendSoon` in `content.js`): a random 15–30 s after the last request ended (`PAUSE`), paste, 5 s to cancel, one press of Send, and only if the box still holds exactly the prompt; anything else is held for the person. Its waits go through the service worker, as Chrome holds back a hidden tab's timers. A required header keeps web pages out (it forces a CORS preflight, which vite refuses) |
 | `local` | – | ✓ | – | `.venv-mflux` | DreamLite Mobile, the queue of `server/imageApi.ts` |
-| `sdxl` | – | ✓ | – | `.venv-sdxl`, `.models/sdxl-turbo-fp16` | SDXL-Turbo fp16 (diffusers, warm worker `analyze/sdxlworker.py`). `server/sdxlApi.ts` does the first-use setup (uv venv + packages, then a resumable download of the fp16 files from Hugging Face) as one `download` job in the Log (bytes, speed, ETA); the generation that asked for it shows the same progress and waits for it |
+| `sdxl` | – | ✓ | – | `.venv-sdxl`, `.models/sdxl-turbo-fp16` | SDXL-Turbo fp16 (diffusers, warm worker `analyze/sdxlworker.py`). `server/localModel.ts` (shared with `kandinsky`) does the first-use setup (uv venv + packages, then a resumable download of the fp16 files from Hugging Face) as one `download` job in the Log (bytes, speed, ETA); the generation that asked for it shows the same progress and waits for it |
+| `kandinsky` | – | ✓ | – | `.venv-kandinsky`, `.models/kandinsky-imagesr-2.0` | Kandinsky ImageSR 2.0 (4B, bf16): upscales its one `reference` ×1 / ×2 / ×4, no words, no seed (`server/kandinskyApi.ts`, warm worker `analyze/kandinskyworker.py`, a progress line per tile). The runtime and the weights are pinned to a commit each. Same first-use setup as `sdxl` |
 | `fake` | ✓ | ✓ | ✓ | `ffmpeg` | a mock of APIMart on this machine; costs nothing |
 
 Nothing chosen yet means **fake**, so a first click spends nothing. The request count (×) is picked from a list and
@@ -40,7 +43,8 @@ checked against the live service.
 - `@name` — a card titled `@name`, the nearest one: from the selection's frame outwards, then up the pages, then the
   boards with global references ([plan.md](plan.md)). `[[Title]]` — a card of this board.
 - Cards named inside those cards' words, and cards they link to, are defined once below the prompt (`name: …`).
-- A card's pictures and clips become references. Each is given a use the model offers (reference, first frame, last
+- A card's pictures and clips become references. A footage card (`kind: 'media'`) holds only the id of its media item: whatever
+  builds a request takes the project through `withFootage` (core/plan.ts), which puts the item's file on the card. Each is given a use the model offers (reference, first frame, last
   frame, mask, video input) or *not sent*. Pictures pasted into the prompt are references too. Cards are taken in the
   order the words come to them.
 
@@ -66,6 +70,14 @@ An unknown or ambiguous `@name` (several cards of that name in the nearest place
 files, a tag for a picture that is not sent, and a `[[Title]]` no card has: **red** on the cards (`noteMarks`; hover
 for why), listed in red in the bar, and red in the preview and in a job's details (`promptMarks`, `spec.invalid`). The
 words are sent as written; nothing is blocked.
+
+### Rejected references
+
+`rejectedIn` (core/gen.ts) lists the cards with verdict `rejected` that a request uses: those that fed the words (`spec.from.used`),
+those that made a file it sends, and voices; a card whose files are all "not sent" and that has no words does not count. It
+is worked out from the boards as they are now (`gen/Rejected.tsx`), so rejecting a card marks proposals already waiting. Red lines
+and red thumbnails in the bar, the preview, the review and on proposal cards; nothing is blocked. Agents are refused
+(`use_unapproved`), and told in the request's description. On boards the same names are red and in `checkBoards` (design/plan.md).
 
 **Preview** shows the message as expanded, the prompt as written, every reference with the request field it goes in,
 the parameters (sent, or left to the API's default), size / aspect / length, the exact request body (files as
@@ -150,17 +162,30 @@ media scan).
   counted). Size is measured from the file (`server/mediaInfo.ts`, ffprobe); ≈ marks what was only asked for or quoted.
   **Other jobs** are on their own tab (`_phantasma/jobs-history.jsonl`, from now on).
 
-## Accept / reject
+## Approve / reject, and the footage
 
-A generated card with pictures or clips has **Accept** and **Reject** under them (`gen/verdict.ts`).
+A generated card with pictures or clips has **Approve**, **Reject** and **To footage** under them (`gen/VerdictBar.tsx`,
+`gen/verdict.ts`).
 
-- **Accept** makes its files footage: `<media folder>/generated/`, a hard link of the file in `ideas/` (a copy where
-  the disk can't), then a media scan. The card keeps pointing at `ideas/` and notes what became what in
-  `takes: [{ src, media }]`; deleting that footage brings the buttons back. Not undoable (it is a file).
-- **Reject** tags the card `#rejected` and fades it; undoable, and the button takes it back. Accepting clears it.
-- Right-click: **Add to timeline at playhead** (several selected: back to back), **Place on the timeline…** (opens
-  the editor with the clip on the pointer), **Accept**, **Reject**. Adding to the timeline accepts first. The two
-  timeline entries take the picture clicked on, else the one the card is showing.
+- The verdict is `BoardItem.verdict` (`approved` / `rejected`), not a tag; undoable. Older projects had the tags `#approved` /
+  `#rejected`: `verdictsFromTags` (core/gen.ts) turns them into the field once (`plan.verdicts`). Judged, the two buttons go
+  and an icon in the corner shows it. The side panel filters by it (`PlanUI.verdicts`). Agents read it, never set it.
+  Any card, frame or group can have one (`canJudge`; Ctrl+A / Ctrl+J on the board, `toggleVerdict`: the selected items, not what
+  a frame holds); only generated ones ask for it. A grid can be judged shot by shot, and cut cards take over the verdict of their source
+  ([plan.md](plan.md): `shots`, `derived`, `passOn`).
+- `roles` from an agent must match: a path that is not in the request, or a use the model does not take, is an error that lists the
+  right ones (`badRoles`, core/gen.ts).
+- **To footage** (`gen/FootagePop.tsx`) asks for a folder and a name, then hard-links the file into the media folders (a copy
+  where the disk can't: `server/mediaFolders.ts`) and scans. The card notes what became what in `takes: [{ src, media }]`.
+  Not undoable (it is a file). It starts at the board's folder: `PlanBoard.mediaDir` / `Plan.mainMediaDir`, inherited by pages
+  (`boardMediaDir`).
+- Where a result came from: the request says which cards its words name (`GenSpec.from.named`), the result card keeps them
+  (`source.from`), and footage keeps the whole of it in media.json (`made`, written by `/api/media/made`, kept by the scan).
+  `gen/origin.ts` goes back from either to the prompt card.
+- A request can name its file (`GenSpec.name`, `mediaName` cleans it, `server/genFiles.ts` finds a free name).
+- Right-click: **Add to timeline at playhead** (several selected: back to back), **Place on the timeline…** (opens the editor
+  with the clip on the pointer), **Approve**, **Reject**, **Add to footage…**. The timeline entries add to the footage first
+  and take the picture clicked on, else the one the card is showing.
 
 ## Open / next
 

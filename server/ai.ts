@@ -4,29 +4,107 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import type { AiLog } from './aiLog';
+import { env } from './env';
+import { setting } from './settings';
 
 export type LLMProvider = 'claude' | 'openai';
 
-/** OPENAI_MODELS=a,b,c — the first is the default, all are offered in the model picker (MV_OPENAI_MODEL still works) */
+/** Settings → AI → Models (else OPENAI_MODELS=a,b,c in .env): the first is the default, all are offered in the model picker */
 export const openaiModels = (): string[] => {
-  const l = (process.env.OPENAI_MODELS || process.env.MV_OPENAI_MODEL || '').split(',').map((m) => m.trim()).filter(Boolean);
+  const l = setting('ai.openaiModels').map((m) => m.trim()).filter(Boolean);
   return l.length ? [...new Set(l)] : ['gpt-5'];
 };
 export const defaultModel = (p: LLMProvider) =>
-  p === 'openai' ? openaiModels()[0] : process.env.MV_CLAUDE_MODEL || 'claude-opus-5-5';
+  p === 'openai' ? openaiModels()[0] : setting('ai.claudeModel').trim() || 'claude-opus-5-5';
 
 export function llmStatus() {
   return {
-    claude: { available: !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN), model: defaultModel('claude'), models: [defaultModel('claude')], why: 'set ANTHROPIC_API_KEY (or run `ant auth login`)' },
-    openai: { available: !!process.env.OPENAI_API_KEY, model: defaultModel('openai'), models: openaiModels(), why: 'set OPENAI_API_KEY' },
+    claude: { available: !!(env('ANTHROPIC_API_KEY') || env('ANTHROPIC_AUTH_TOKEN')), model: defaultModel('claude'), models: [defaultModel('claude')], why: 'set ANTHROPIC_API_KEY (or run `ant auth login`)' },
+    openai: { available: !!env('OPENAI_API_KEY'), model: defaultModel('openai'), models: openaiModels(), why: 'set OPENAI_API_KEY' },
   };
 }
 
-let anthropic: Anthropic | null = null;
-let openai: OpenAI | null = null;
-/** Shared SDK clients — every LLM caller (Plan cards, lyrics chat, analysis, board) goes through these. */
-export const getAnthropic = () => (anthropic ??= new Anthropic());
-export const getOpenAI = () => (openai ??= new OpenAI());
+// the account's Claude models (ids, newest first), by credentials, cached an hour; kept across vite's re-imports
+const G = globalThis as { __mvClaudeModels?: Map<string, { at: number; ids: string[] }> };
+const listed = (G.__mvClaudeModels ??= new Map());
+async function claudeModelIds(): Promise<string[]> {
+  const id = JSON.stringify([env('ANTHROPIC_API_KEY'), env('ANTHROPIC_AUTH_TOKEN'), env('ANTHROPIC_BASE_URL')]);
+  const c = listed.get(id);
+  if (c && Date.now() - c.at < 3_600_000) return c.ids;
+  const ids: string[] = [];
+  try {
+    for await (const m of getAnthropic().models.list({ limit: 100 })) if ((m as { lifecycle?: string }).lifecycle !== 'retired') ids.push(m.id);
+  } catch (e) {
+    listed.set(id, { at: Date.now() - 3_300_000, ids: [] }); // not asked again for 5 minutes (every status would wait on it)
+    throw e;
+  }
+  listed.set(id, { at: Date.now(), ids });
+  return ids;
+}
+
+/** llmStatus() with the account's real Claude models (the model pickers, Settings → AI → Models); the default alone when listing fails */
+export async function llmStatusWithModels() {
+  const st = llmStatus();
+  if (st.claude.available) {
+    try {
+      const ids = await claudeModelIds();
+      const def = st.claude.model;
+      if (ids.length) st.claude.models = [def, ...ids.filter((m) => m !== def)];
+    } catch { /* the default alone */ }
+  }
+  return st;
+}
+
+// ---- what every call is sent (Settings → AI → Models, and the project's house style) ---------------------------
+
+/** Claude's effort (Settings → AI → Models → Thinking effort) */
+export const claudeEffort = (): 'low' | 'medium' | 'high' => setting('ai.effort');
+/**
+ * OpenAI's reasoning effort for the same setting. Medium = left out (the model's own default, as before). `light`
+ * calls (the ideas chat) sit one step lower: low → low, medium → low (as before), high → medium.
+ */
+export function openaiEffort(light = false): 'low' | 'medium' | 'high' | undefined {
+  const e = setting('ai.effort');
+  if (light) return e === 'high' ? 'medium' : 'low';
+  return e === 'medium' ? undefined : e;
+}
+/**
+ * The longest answer (Settings → AI → Models → Longest answer): calls written for long output (card tools, the lyric
+ * chat) take the setting; calls with their own smaller limit (`site`: the agent's 32 000, the ideas chat's) keep it,
+ * capped by the setting.
+ */
+export const maxTokens = (site?: number): number => {
+  const m = setting('ai.maxTokens');
+  return site === undefined ? m : Math.min(site, m);
+};
+/** server-side fallback: Anthropic reroutes a classifier decline to another model instead of refusing */
+export const claudeFallback = () => ({ betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const });
+
+const HOUSE = 'Project house style (the person’s standing instructions for everything in this project):';
+/** a system prompt with the project's house style (Settings → Project → Generation) after it, when there is one (once) */
+export function withHouseStyle(system: string): string {
+  const style = String(setting('gen.houseStyle') ?? '').trim();
+  return style && !system.includes(HOUSE) ? `${system}\n\n${HOUSE}\n${style}` : system;
+}
+
+/** Shared SDK clients — every LLM caller (Plan cards, lyrics chat, analysis, board) goes through these. One per set of
+ *  credentials: a project's .env can carry its own keys (server/env.ts), so the client is the current project's. */
+const clients = new Map<string, Anthropic | OpenAI>();
+const given = (o: Record<string, string | undefined>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
+export const getAnthropic = (): Anthropic => {
+  const o = given({ apiKey: env('ANTHROPIC_API_KEY'), authToken: env('ANTHROPIC_AUTH_TOKEN'), baseURL: env('ANTHROPIC_BASE_URL') });
+  const id = `anthropic ${JSON.stringify(o)}`;
+  let c = clients.get(id) as Anthropic | undefined;
+  if (!c) clients.set(id, (c = new Anthropic(o)));
+  return c;
+};
+export const getOpenAI = (): OpenAI => {
+  const o = given({ apiKey: env('OPENAI_API_KEY'), baseURL: env('OPENAI_BASE_URL') });
+  const id = `openai ${JSON.stringify(o)}`;
+  let c = clients.get(id) as OpenAI | undefined;
+  if (!c) clients.set(id, (c = new OpenAI(o)));
+  return c;
+};
 
 const LABEL: Record<LLMProvider, string> = { claude: 'Claude', openai: 'OpenAI' };
 
@@ -41,7 +119,7 @@ export function resolveLLM(requested?: string, model?: string): { provider: LLMP
   if (st[want].available) return { provider: want, model: model || defaultModel(want), fellBack: false };
   const other: LLMProvider = want === 'claude' ? 'openai' : 'claude';
   if (st[other].available) return { provider: other, model: defaultModel(other), fellBack: true };
-  throw new Error(`No AI provider is configured — set ${st.claude.why.replace(/^set /, '')} or ${st.openai.why.replace(/^set /, '')} in phantasma/.env, then restart phantasma (npm start)`);
+  throw new Error(`No AI provider is configured — set ${st.claude.why.replace(/^set /, '')} or ${st.openai.why.replace(/^set /, '')} in phantasma/.env or the project’s .env`);
 }
 
 interface JsonCall {
@@ -56,7 +134,8 @@ interface JsonCall {
 
 export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data: T; model: string; provider: LLMProvider; runId: string }> {
   const { provider, model } = resolveLLM(c.provider, c.model);
-  const run = log.start(c.name, provider, model, c.system, c.user);
+  const system = withHouseStyle(c.system);
+  const run = log.start(c.name, provider, model, system, c.user);
   // live progress: throttled "N chars, M items" lines + thinking summary sentences as they complete
   let lastTick = 0, thinkCut = 0;
   const items = (s: string) => (s.match(/"description"\s*:|"text"\s*:/g) ?? []).length;
@@ -82,8 +161,9 @@ export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data
         model,
         stream: true,
         stream_options: { include_usage: true },
-        messages: [{ role: 'system', content: c.system }, { role: 'user', content: c.user }],
+        messages: [{ role: 'system', content: system }, { role: 'user', content: c.user }],
         response_format: { type: 'json_schema', json_schema: { name: c.name, schema: c.schema, strict: true } },
+        ...(openaiEffort() ? { reasoning_effort: openaiEffort() } : {}),
       });
       let refusal = '', finish = '';
       for await (const ch of stream) {
@@ -101,16 +181,16 @@ export async function jsonCompletion<T>(c: JsonCall, log: AiLog): Promise<{ data
       if (!run.text) throw new Error(`OpenAI returned no content (finish_reason ${finish})`);
     } else {
       const anthropic = getAnthropic();
-      log.event(run, 'request sent (streaming, adaptive thinking, effort medium)');
+      const effort = claudeEffort();
+      log.event(run, `request sent (streaming, adaptive thinking, effort ${effort})`);
       // Streaming: a full-song shot list is long output. Server-side fallback reroutes a classifier decline.
       const stream = anthropic.beta.messages.stream({
         model,
-        max_tokens: 64000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
+        max_tokens: maxTokens(),
+        ...claudeFallback(),
         thinking: { type: 'adaptive', display: 'summarized' },
-        output_config: { effort: 'medium', format: { type: 'json_schema', schema: c.schema } },
-        system: c.system,
+        output_config: { effort, format: { type: 'json_schema', schema: c.schema } },
+        system,
         messages: [{ role: 'user', content: c.user }],
       });
       stream.on('thinking', (d) => { if (!run.thinking) log.event(run, 'thinking…'); run.thinking += d; flushThinking(); });

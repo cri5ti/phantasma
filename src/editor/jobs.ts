@@ -2,8 +2,10 @@
 // and the other background jobs (server/jobs.ts: flow interpolation, picture analysis, renders, media scans).
 // Polls fast while something runs, slowly otherwise (jobs started by another tab / script show up too).
 import { isGenActive, isUnread, type GenRow } from '../core/gen';
+import { reloadScreen } from '../gen/screenData';
 import { reloadTrack } from '../gen/trackData';
 import { chime } from './chime';
+import { screenProgress } from './screenActions';
 import { trackProgress } from './trackProgress';
 import { reloadMedia } from './mediaActions';
 import { store } from './store';
@@ -42,6 +44,8 @@ async function poll() {
     // a motion track is running: show its file growing; finished: read it
     for (const j of jobs) if (j.kind === 'track') trackProgress(j);
     for (const j of jobs) if (j.kind === 'track' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done' && typeof j.meta.key === 'string') reloadTrack(j.meta.key);
+    for (const j of jobs) if (j.kind === 'screen') screenProgress(j);
+    for (const j of jobs) if (j.kind === 'screen' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done' && typeof j.meta.key === 'string') reloadScreen(j.meta.key);
     if (jobs.some((j) => j.kind === 'flow' && j.state === 'done' && before.find((b) => b.id === j.id)?.state !== 'done')) void reloadMedia();
   }
   chimeForNew(jobs, gens);

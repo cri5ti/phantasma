@@ -5,7 +5,7 @@ import * as L from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { imageUrl } from '../../core/plan';
 import { peaksOf } from '../daw/background';
-import { fmtTime } from '../store';
+import { fmtSecs } from '../store'; // the card's own sound: seconds, whatever the time format
 
 /** the outline of a file: per column the highest and lowest sample (−1…1) */
 interface Waveform { duration: number; hi: number[]; lo: number[] }
@@ -93,7 +93,7 @@ export const CardAudio: React.FC<{ src: string; label?: string }> = ({ src, labe
           onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); toggle(); }}>{on ? <L.Pause /> : <L.Play />}</button>
         <span className="bc-audio-name" title={name}>{name}</span>
-        {seconds !== undefined ? <time dateTime={`PT${seconds}S`} title="Audio duration">{fmtTime(seconds)}</time> : null}
+        {seconds !== undefined ? <time dateTime={`PT${seconds}S`} title="Audio duration">{fmtSecs(seconds)}</time> : null}
       </span>
       <span className="bc-audio-wave" title="move across to see the time · click to play from there"
         onMouseMove={(e) => setFrac(fracOf(e, e.currentTarget))} onMouseLeave={() => setFrac(null)}
@@ -110,7 +110,7 @@ export const CardAudio: React.FC<{ src: string; label?: string }> = ({ src, labe
         </svg>
         {on || pos > 0 ? <i className="bc-audio-pos" style={{ left: `${pos * 100}%` }} /> : null}
         <i className="bc-audio-line" style={{ left: `${(frac ?? 0) * 100}%`, opacity: frac == null ? 0 : 1 }} />
-        {frac != null && dur ? <b className="bc-audio-at" style={{ left: `${frac * 100}%` }}>{fmtTime(frac * dur)}</b> : null}
+        {frac != null && dur ? <b className="bc-audio-at" style={{ left: `${frac * 100}%` }}>{fmtSecs(frac * dur)}</b> : null}
       </span>
       <audio key={url} ref={el} preload="metadata" src={url} aria-label={name}
         onLoadedMetadata={(e) => { const s = e.currentTarget.duration; if (Number.isFinite(s)) setMetadata({ url, seconds: s }); }}

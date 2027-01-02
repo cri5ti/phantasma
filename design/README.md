@@ -9,5 +9,6 @@
   occlusion + reconstruction, layer hierarchy; model evaluation and phases (design).
 - [lyrics.md](lyrics.md) — the Lyrics stage: data model, editor, measurements, AI chat, library, export, song link.
 - [script.md](script.md) — the Script stage: Fountain in CodeMirror, node ids, files per scene, registry, links, versions, notes board.
+- [actions.md](actions.md) — one registry for actions, their keys and ⌘K, and the settings pages (plan).
 
 Keep these current when behaviour changes; one spec per stage, status and open questions at the bottom.

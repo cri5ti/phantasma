@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { jobs } from './jobs';
+import { MEDIA_FILE } from './layout';
+import { venvPython } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -9,7 +11,7 @@ const num = (v: unknown, lo: number, hi: number) => { const n = Number(v); retur
 
 export function trackApi(root: string, project: string) {
   const python = () => {
-    const venv = path.join(root, '.venv-flow', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    const venv = venvPython(root, 'flow'); // Settings → Machine → Python & models
     return fs.existsSync(venv) ? venv : null;
   };
 
@@ -17,7 +19,7 @@ export function trackApi(root: string, project: string) {
     if (url.pathname !== '/api/track' || req.method !== 'POST') return false;
     const b = await body();
     let items: any[] = [];
-    try { items = JSON.parse(fs.readFileSync(path.join(project, '_phantasma', 'media.json'), 'utf8')).media; } catch { /* none */ }
+    try { items = JSON.parse(fs.readFileSync(path.join(project, MEDIA_FILE), 'utf8')).media; } catch { /* none */ }
     const item = items.find((m) => m.id === b.media);
     if (!item || item.kind !== 'video' || item.remote) { send(res, 400, { error: 'the source has to be a local video clip' }); return true; }
     const py = python();

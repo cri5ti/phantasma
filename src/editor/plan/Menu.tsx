@@ -7,7 +7,7 @@ import { Slider } from '../Slider';
 export type MenuItem =
   | { sep: true }
   | { label: string; icon?: React.ReactNode; hint?: string; title?: string; disabled?: boolean; danger?: boolean; on?: boolean; run?: () => void; sub?: MenuItem[] }
-  | { input: string; icon?: React.ReactNode; onSubmit: (v: string) => void }
+  | { input: string; value?: string; icon?: React.ReactNode; onSubmit: (v: string) => void }
   | { slider: string; icon?: React.ReactNode; value: number; min: number; max: number; step: number; onChange: (v: number) => void; onReset?: () => void };
 
 export const ContextMenu: React.FC<{ x: number; y: number; items: MenuItem[]; close: () => void }> = ({ x, y, items, close }) => {
@@ -40,7 +40,7 @@ const Items: React.FC<{ items: MenuItem[]; close: () => void }> = ({ items, clos
         return (
           <div key={i} className="inp">
             {it.icon}
-            <input placeholder={it.input} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && e.currentTarget.value.trim()) { it.onSubmit(e.currentTarget.value); close(); } }} />
+            <input placeholder={it.input} defaultValue={it.value} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && e.currentTarget.value.trim()) { it.onSubmit(e.currentTarget.value); close(); } }} />
           </div>
         );
       }

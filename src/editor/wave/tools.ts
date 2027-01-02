@@ -1,6 +1,7 @@
 // The Wave stage for an AI: read the open edit, open audio, change it, shape its volume curve, bake. Names,
 // descriptions and schemas are in core/waveTools.ts (the MCP endpoint lists them too); what they do is here, in the page,
 // so every change is a store edit of its own and Ctrl+Z takes back one tool call at a time.
+import { allTracks } from '../../core/stems';
 import {
   copyRange, cropTo, curveAt, describeEdit, editLength, fadeRange, FLOOR_DB, gainRange, insertAt, MAX_DB, overwriteAt, removeRange, renderEdit, replaceRange,
   reverseRange, silenceRange, tidyCurve, peakDb, type WaveClip,
@@ -70,7 +71,7 @@ function getTool(x: Record<string, unknown>): AgentResult {
   const p = store.state.project;
   lines.push(p.audio ? `The song: ${p.audio}${p.daw?.toVideo ? ' (the video plays the DAW mix instead: edit DAW blocks)' : ''}` : 'The project has no song file.');
   if (x.blocks) {
-    const tracks = p.daw?.tracks ?? [];
+    const tracks = allTracks(p);
     lines.push(tracks.length ? `DAW tracks and blocks (timeline time):\n${tracks.map((t) => `- track "${t.name}": ${t.blocks.map((b) => `[${b.id}] ${t3(b.start)}–${t3(b.start + b.dur)}${b.src.startsWith('wave:') ? ' (edit)' : ''}`).join(', ') || 'no blocks'}`).join('\n')}` : 'The DAW has no tracks.');
   }
   return { content: lines.join('\n'), summary: e ? `read the edit “${e.name}”` : 'read the Wave stage' };
@@ -80,7 +81,7 @@ async function openTool(x: Record<string, unknown>): Promise<AgentResult> {
   const what = str(x.what);
   if (what === 'block') {
     const id = str(x.block).trim();
-    if (!(store.state.project.daw?.tracks ?? []).some((t) => t.blocks.some((b) => b.id === id))) throw new Error(`no DAW block [${id}] (wave_get_edit with blocks: true lists them)`);
+    if (!allTracks(store.state.project).some((t) => t.blocks.some((b) => b.id === id))) throw new Error(`no DAW block [${id}] (wave_get_edit with blocks: true lists them)`);
     openBlock(id);
   } else if (what === 'clip') {
     await openClip(str(x.clip).trim());

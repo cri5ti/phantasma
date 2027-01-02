@@ -1,7 +1,7 @@
 // The Plan stage: boards (side panel) · canvas · inspector, and the blocking timeline underneath.
 // Spec: design/plan.md
 import * as L from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { boardExists, boardsOf, MAIN } from '../../core/plan';
 import { Splitter, usePersistedSize } from '../Resizer';
 import { useStore } from '../store';
@@ -20,7 +20,6 @@ export const PlanScreen: React.FC = () => {
   const tl = usePlan((s) => s.timeline);
   const toast = usePlan((s) => s.toast);
   const exists = useStore((s) => boardExists(s.project, board));
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [sideW, setSideW] = usePersistedSize('plan.side', () => 210);
   const [inspW, setInspW] = usePersistedSize('plan.insp', () => 310);
   const [aiW, setAiW] = usePersistedSize('plan.ai', () => 340);
@@ -31,11 +30,10 @@ export const PlanScreen: React.FC = () => {
   // the stage owns its keys; undo / redo and history stay global (the canvas and timeline handle their own)
   return (
     <div className="planscreen">
-      <div className="plan-head" ref={setSlot} />
       <div className="plan-body">
         {side ? <><div className="plan-col" style={{ width: sideW }}><PlanSide /></div><Splitter dir="x" size={sideW} min={150} max={() => 420} sign={1} onSize={setSideW} /></> : null}
         <div className="plan-main">
-          <div className="plan-canvas-wrap"><PlanCanvas key={id} boardId={id} slot={slot} trail={(
+          <div className="plan-canvas-wrap"><PlanCanvas key={id} boardId={id} trail={(
             <span className="panel-toggles">
               <button className={side ? 'on' : ''} onClick={() => pl.set({ side: !side })} title="boards and tags"><L.PanelLeft /></button>
               <button className={tl ? 'on' : ''} onClick={() => pl.set({ timeline: !tl })} title="the blocking timeline"><L.CalendarRange /></button>

@@ -10,11 +10,16 @@ import { Tempo } from '../core/tempo';
 import { allLayers, compUses } from '../core/timeline';
 import type { Comp, MediaItem } from '../core/types';
 import { useDismiss } from './useDismiss';
-import { Splitter, usePersistedSize } from './Resizer';
-import { fmtTime, store, useStore } from './store';
-import { reloadMedia, scanFootage } from './mediaActions';
+import { Splitter, startDrag as startResize, usePersistedSize } from './Resizer';
+import { fmtLen, fmtTime, store, useStore } from './store';
+import { getSetting } from './settingsStore';
+import { mediaReveal, reloadMedia, scanFootage } from './mediaActions';
 import { TileSplit } from './TileSplit';
+import { originOf, originToCard, originToGenerator, takesOf, type Origin } from './plan/gen/origin';
 import { pasteTarget } from './pasteMedia';
+import { folderToStems } from './importer';
+import { stemDocs } from '../core/stems';
+import { openStems } from './daw/stemMix';
 import { exportTimeline, TIMELINES_CHANGED } from './timelineExport';
 import { importTimeline, listTimelines, type TimelineFile } from './timelineImport';
 import {
@@ -22,13 +27,17 @@ import {
   setDragSrc, srcKey, DND_SRC, type Src,
 } from './tracks';
 
+/** what the item is on disk: its file, or a stem audio's whole folder (core/stems.ts) */
+const homeOf = (m: MediaItem) => m.stems ?? m.src;
+const folderOf = (m: MediaItem) => { const h = homeOf(m); return h.includes('/') ? h.slice(0, h.lastIndexOf('/')) : ''; };
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
-type Kind = 'all' | 'video' | 'image';
+type Remap = [string, string][];
+type Kind = 'all' | 'video' | 'image' | 'audio';
 type View = 'grid' | 'list' | 'detail';
-type SortKey = 'name' | 'folder' | 'kind' | 'size' | 'duration' | 'fps' | 'use' | 'used';
+type SortKey = 'name' | 'folder' | 'kind' | 'size' | 'duration' | 'fps' | 'modified' | 'use' | 'used';
 
 function startDrag(e: React.DragEvent, src: Src, label: string) {
   setDragSrc(src);
@@ -66,6 +75,30 @@ async function mediaApi<T = any>(path: string, body: unknown): Promise<T | null>
 
 export type MediaMode = 'collapsed' | 'docked' | 'full';
 
+// ---- the columns of the details view: their widths can be dragged, and are kept in this browser ----
+
+/** `track` is the width nobody picked: a number in px, or a share of what is left (never under `min`) */
+const COLS: { key: SortKey; label: string; min: number; track: number | string }[] = [
+  { key: 'name', label: 'Name', min: 120, track: '2fr' }, { key: 'folder', label: 'Folder', min: 80, track: '2fr' },
+  { key: 'kind', label: 'Type', min: 32, track: 56 }, { key: 'size', label: 'Size', min: 32, track: 84 },
+  { key: 'duration', label: 'Duration', min: 32, track: 74 }, { key: 'fps', label: 'FPS', min: 32, track: 44 },
+  { key: 'modified', label: 'Modified', min: 32, track: 74 }, { key: 'use', label: 'Footage use', min: 60, track: '1.5fr' },
+  { key: 'used', label: 'Used', min: 32, track: 44 },
+];
+type ColWidths = Partial<Record<SortKey, number>>;
+const COL_MAX = 1200;
+const loadCols = (): ColWidths => {
+  try {
+    const j = JSON.parse(ls('mv.media.cols', '{}')) ?? {};
+    return Object.fromEntries(COLS.filter((c) => Number.isFinite(j[c.key])).map((c) => [c.key, Math.max(c.min, Math.min(COL_MAX, j[c.key]))]));
+  } catch { return {}; }
+};
+/** the grid's columns, and the width under which the list scrolls sideways (thumbnail 44 px, 8 px gaps, 5 px padding) */
+const colVars = (w: ColWidths) => ({
+  '--mp-cols': ['44px', ...COLS.map((c) => { const t = w[c.key] ?? c.track; return typeof t === 'number' ? `${t}px` : `minmax(${c.min}px, ${t})`; })].join(' '),
+  '--mp-cols-w': `${COLS.reduce((n, c) => n + 8 + (w[c.key] ?? (typeof c.track === 'number' ? c.track : c.min)), 44 + 10)}px`,
+});
+
 const MODES: [MediaMode, string, string][] = [
   ['collapsed', 'PanelLeftClose', 'collapsed: a rail at the side — opens as an overlay over the player'],
   ['docked', 'PanelLeft', 'docked: its own column next to the player'],
@@ -89,7 +122,26 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const [view, setViewState] = useState<View>(() => { const v = ls('mv.media.view', 'grid'); return v === 'list' || v === 'detail' ? v : 'grid'; });
   const setView = (v: View) => { setViewState(v); lsSet('mv.media.view', v); };
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>(() => ({ key: ls('mv.media.sort', 'name') as SortKey, dir: ls('mv.media.sortdir', '1') === '-1' ? -1 : 1 }));
-  const sortBy = (key: SortKey) => { const n = { key, dir: (sort.key === key ? -sort.dir : 1) as 1 | -1 }; setSort(n); lsSet('mv.media.sort', n.key); lsSet('mv.media.sortdir', String(n.dir)); };
+  /** a second click on a column turns it round; the dates start with the newest */
+  const sortBy = (key: SortKey) => { const n = { key, dir: (sort.key === key ? -sort.dir : key === 'modified' ? -1 : 1) as 1 | -1 }; setSort(n); lsSet('mv.media.sort', n.key); lsSet('mv.media.sortdir', String(n.dir)); };
+  const [cols, setColsState] = useState(loadCols);
+  const setCols = (w: ColWidths) => { setColsState(w); lsSet('mv.media.cols', JSON.stringify(w)); };
+  const rowsRef = useRef<HTMLDivElement>(null);
+  /** drag a column's right edge. The stretching columns before it keep the width they have, so the edge stays under the
+   *  pointer; the ones after it take up the difference. Set on the element while dragging: hundreds of rows need no render */
+  const colDown = (e: React.MouseEvent<HTMLElement>, i: number) => {
+    const rows = rowsRef.current;
+    if (e.button !== 0 || !rows) return;
+    const px = [...rows.querySelectorAll<HTMLElement>('.mp-dh')].map((el) => Math.round(el.getBoundingClientRect().width));
+    const base: ColWidths = { ...cols };
+    COLS.slice(0, i).forEach((c, j) => { if (typeof c.track === 'string') base[c.key] ??= px[j]; });
+    let next: ColWidths | null = null;
+    startResize(e, 'x', (d) => {
+      if (!d && !next) return;
+      next = { ...base, [COLS[i].key]: Math.max(COLS[i].min, Math.min(COL_MAX, px[i] + d)) };
+      Object.entries(colVars(next)).forEach(([k, v]) => rows.style.setProperty(k, v));
+    }, () => { if (next) setCols(next); });
+  };
   const [menu, setMenu] = useState<{ x: number; y: number; src: Src; keys: string[] } | null>(null);
   // multi-selection: keys are footage ids / "comp:<id>"; mediaSel stays the primary one (the info line, the timeline link)
   const [selSet, setSelSet] = useState<Set<string>>(() => new Set());
@@ -104,7 +156,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const setRecursive = (v: boolean) => { setRecursiveState(v); lsSet('mv.media.recursive', v ? '1' : '0'); };
   // a permanent preview panel on the right (full view) instead of the hover popup
   const [showPrev, setShowPrevState] = useState(() => ls('mv.media.preview', '0') === '1');
-  const setShowPrev = (v: boolean) => { setShowPrevState(v); lsSet('mv.media.preview', v ? '1' : '0'); };
+  const setShowPrev = (v: boolean) => { hoverEnd(); setShowPrevState(v); lsSet('mv.media.preview', v ? '1' : '0'); };
   const prevOn = showPrev && mode === 'full';
   peekOn = !prevOn;
   const [treeW, setTreeW] = usePersistedSize('media.tree', () => 220);
@@ -118,6 +170,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return () => { pasteTarget.dir = null; };
   }, [mode, dir]);
   const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   // editing-app timelines in the project folder (looked for again on returning from the other app)
   const [timelines, setTimelines] = useState<TimelineFile[]>([]);
   const [tlSel, setTlSel] = useState<string | null>(null);
@@ -131,16 +184,47 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return () => { live = false; window.removeEventListener('focus', load); window.removeEventListener(TIMELINES_CHANGED, load); };
   }, [media]);
   useEffect(() => { if (mediaSel) setTlSel(null); }, [mediaSel]);
+  useEffect(() => { if (soundId && soundId !== mediaSel) stopSound(); }, [mediaSel]); // selecting anything else stops the sound
+  useEffect(() => () => { stopSound(); hoverEnd(); }, []);
+  useEffect(() => { if (peek?.held && peek.m.id !== mediaSel) hoverEnd(); }, [mediaSel]); // … and closes a clip Space plays
+
+  // Media stage: Space plays and pauses the selected sound or video, wherever the focus is (in Edit, Space is the timeline's).
+  // A video plays in the preview panel, or without it in the hover popup, which then stays until Esc or another selection.
+  useEffect(() => {
+    if (mode !== 'full') return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (store.state.mode !== 'media' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (window as any).__mvModalKeys) return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || tiles || menu || tlMenu || document.querySelector('.fe-modal, [role="dialog"]')) return;
+      if (e.key === 'Escape' && peek?.held) { e.preventDefault(); hoverEnd(); return; }
+      if (e.key !== ' ') return;
+      const sel = store.state.mediaSel;
+      const m = sel ? store.state.media.find((x) => x.id === sel) : peek?.shown ? peek.m : undefined;
+      if (!m || m.kind === 'image') return;
+      e.preventDefault(); // also keeps a focused button from being pressed
+      if (e.repeat) return;
+      // a focused video's own controls play / pause when the key is let go: that would undo it
+      window.addEventListener('keyup', (u) => { if (u.key === ' ') u.preventDefault(); }, { capture: true, once: true });
+      if (m.kind === 'audio') { hoverEnd(); toggleSound(m); return; }
+      const pane = panelRef.current?.querySelector<HTMLVideoElement>('.mp-pv-media video');
+      if (prevOn) { if (pane) toggleVideo(pane); return; }
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-src="${CSS.escape(m.id)}"]`);
+      if (el) playPeek(m, el);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, prevOn, tiles, menu, tlMenu]);
 
   // uses per footage id / comp id, across every composition
   const uses = useMemo(() => {
     const m = new Map<string, number>();
+    const sounds = new Map(media.filter((x) => x.kind === 'audio').map((x) => [x.src, x.id])); // audio clips name their file
     for (const l of allLayers(project)) {
-      const k = l.kind === 'comp' ? `comp:${l.comp}` : l.media;
+      const k = l.kind === 'comp' ? `comp:${l.comp}` : l.kind === 'audio' ? sounds.get(l.sound?.src ?? '') : l.media;
       if (k) m.set(k, (m.get(k) ?? 0) + 1);
     }
     return m;
-  }, [project.layers, project.comps]);
+  }, [project.layers, project.comps, media]);
 
   // the usage bar of each video (list / details): which parts of the file the project shows (core/footageUse.ts) — worked
   // out a moment after the project stops changing, since it walks every frame of the timeline
@@ -158,19 +242,27 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     return () => clearTimeout(h);
   }, [view, project, media, audio]);
 
+  // which generation each generated item came from
+  const origins = useMemo(() => {
+    const takes = takesOf(project), out = new Map<string, Origin>();
+    for (const m of media) { const o = originOf(project, m, takes); if (o) out.set(m.id, o); }
+    return out;
+  }, [project.plan, media]);
+
   const needle = q.trim().toLowerCase();
   const onDisk = media;
   const usedCount = onDisk.filter((m) => uses.has(m.id)).length;
-  const inDir = (m: MediaItem) => dir === null || (recursive ? m.src.startsWith(dir + '/') : m.src.slice(0, m.src.lastIndexOf('/')) === dir);
+  const inDir = (m: MediaItem) => dir === null || (recursive ? m.src.startsWith(dir + '/') : folderOf(m) === dir);
   const footRaw = onDisk.filter((m) => inDir(m) && (kind === 'all' || m.kind === kind) && (!hideUsed || !uses.has(m.id)) && (!needle || m.id.toLowerCase().includes(needle) || m.src.toLowerCase().includes(needle)));
   const foot = view !== 'detail' ? footRaw : [...footRaw].sort((a, b) => {
     const v = (m: MediaItem): string | number => {
       switch (sort.key) {
-        case 'folder': return m.src.slice(0, m.src.lastIndexOf('/'));
+        case 'folder': return folderOf(m);
         case 'kind': return m.kind;
         case 'size': return m.width * m.height;
-        case 'duration': return m.kind === 'video' ? m.duration : 0;
+        case 'duration': return m.kind === 'image' ? 0 : m.duration;
         case 'fps': return m.kind === 'video' ? m.fps : 0;
+        case 'modified': return m.mtime ?? 0;
         case 'use': return m.kind === 'video' ? useBars.get(m.id)?.used ?? 0 : 2; // least used first (pictures last)
         case 'used': return uses.get(m.id) ?? 0;
         default: return m.id;
@@ -182,12 +274,24 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const cs = (comps ?? []).filter((c) => dir === null && (!needle || c.name.toLowerCase().includes(needle)));
   const tls = timelines.filter((t) => (dir === null || t.path.startsWith(`${dir}/`)) && (!needle || t.path.toLowerCase().includes(needle)));
 
+  // opened to show one item (showInMedia): saved filters that hide it are off for now
+  const [revealed, setRevealed] = useState(false);
+  useEffect(() => {
+    if (mode !== 'full' || store.state.mode !== 'media') return;
+    const m = media.find((x) => x.id === mediaReveal.id);
+    mediaReveal.id = null;
+    if (!m) return;
+    if (kind !== m.kind) setKind('all');
+    setHideUsed(false);
+    setRevealed(true);
+  }, []);
+
   // a clip selected in the timeline scrolls its source into view
   useEffect(() => {
     const key = mediaSel ?? linked;
     if (!key) return;
     listRef.current?.querySelector<HTMLElement>(`[data-src="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [mediaSel, linked]);
+  }, [mediaSel, linked, revealed]);
 
   const order = [...cs.map((c) => `comp:${c.id}`), ...foot.map((m) => m.id)];
   // a selection change that came from elsewhere (a timeline clip) replaces the multi-selection
@@ -255,18 +359,22 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const renameRefs = (from: string, to: string) => store.edit((p) => {
     const visit = (v: any) => {
       if (Array.isArray(v)) v.forEach(visit);
-      else if (v && typeof v === 'object') for (const k of Object.keys(v)) { if (k === 'media' && v[k] === from) v[k] = to; else visit(v[k]); }
+      else if (v && typeof v === 'object') {
+        if (v.kind === 'media' && v.media === from && v.text === from) v.text = to; // (a footage card with no note of its own)
+        for (const k of Object.keys(v)) { if (k === 'media' && v[k] === from) v[k] = to; else visit(v[k]); }
+      }
     };
     visit(p);
   }, 'media-rename');
   const renameItem = async (id: string) => {
     const m = media.find((x) => x.id === id);
     if (!m) return;
-    const file = m.src.split('/').pop()!;
-    const name = prompt('Rename file', file.replace(/\.[^.]+$/, ''));
-    if (!name || name.trim() === file.replace(/\.[^.]+$/, '')) return;
-    const r = await mediaApi<{ id: string }>('rename', { id, name: name.trim() });
+    const file = homeOf(m).split('/').pop()!, base = m.stems ? file : file.replace(/\.[^.]+$/, '');
+    const name = prompt(m.stems ? 'Rename stem audio' : 'Rename file', base);
+    if (!name || name.trim() === base) return;
+    const r = await mediaApi<{ id: string; remap?: Remap }>('rename', { id, name: name.trim() });
     if (!r) return;
+    store.followSounds(r.remap ?? []);
     if (r.id !== id) renameRefs(id, r.id);
     await store.save();
     await reloadMedia();
@@ -274,8 +382,9 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     store.set({ mediaSel: r.id });
   };
   const moveTo = async (ids: string[], to: string) => {
-    const r = await mediaApi<{ moved: number; clash: string[] }>('move', { ids, dir: to });
+    const r = await mediaApi<{ moved: number; clash: string[]; remap?: Remap }>('move', { ids, dir: to });
     if (!r) return;
+    store.followSounds(r.remap ?? []); // sound clips name their file by its path
     if (r.clash.length) alert(`Not moved — ${to}/ already has: ${r.clash.join(', ')}`);
     await reloadMedia();
   };
@@ -289,9 +398,17 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     const name = prompt('Rename folder', cur);
     if (!name?.trim() || name.trim() === cur) return;
     const to = [...path.split('/').slice(0, -1), name.trim()].join('/');
-    if (await mediaApi('rename-folder', { from: path, to })) { if (dir === path || dir?.startsWith(path + '/')) setDir(to + (dir as string).slice(path.length)); await reloadMedia(); await loadDirs(); }
+    const r = await mediaApi<{ remap?: Remap }>('rename-folder', { from: path, to });
+    if (r) {
+      store.followSounds(r.remap ?? []);
+      if (dir === path || dir?.startsWith(path + '/')) setDir(to + (dir as string).slice(path.length)); await reloadMedia(); await loadDirs(); }
   };
 
+  const makeStems = async (path: string) => {
+    try { await folderToStems(path); } catch (e: any) { alert(e?.message ?? e); return; }
+    if (dir === path || dir?.startsWith(path + '/')) setDir(path.slice(0, path.lastIndexOf('/')));
+    await loadDirs();
+  };
   const deleteFolder = async (path: string) => {
     const inside = media.filter((m) => m.src.startsWith(path + '/'));
     const usedClips = inside.reduce((n, m) => n + (uses.get(m.id) ?? 0), 0);
@@ -311,8 +428,10 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
     if (!keys.length) return;
     const usedClips = ids.reduce((n, id) => n + (uses.get(id) ?? 0), 0) + compIds.reduce((n, id) => n + (uses.get(`comp:${id}`) ?? 0), 0);
     const what = [ids.length ? `${ids.length} footage file${ids.length === 1 ? '' : 's'}` : '', compIds.length ? `${compIds.length} composition${compIds.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
-    const first = ids.length === 1 && !compIds.length ? ` (${media.find((m) => m.id === ids[0])?.src ?? ids[0]})` : '';
-    if (!confirm(`Permanently delete ${what}${first}?${ids.length ? '\n\nThe files are removed from disk — this cannot be undone.' : ''}${usedClips ? `\n\n${usedClips} clip${usedClips === 1 ? ' is' : 's are'} in the project using ${keys.length === 1 ? 'it' : 'them'}.` : ''}`)) return;
+    const one = media.find((m) => m.id === ids[0]);
+    const first = ids.length === 1 && !compIds.length ? ` (${one ? homeOf(one) + (one.stems ? '/' : '') : ids[0]})` : '';
+    const sets = ids.filter((id) => media.find((m) => m.id === id)?.stems).length;
+    if (!confirm(`Permanently delete ${what}${first}?${sets ? `\n\n${sets === 1 ? 'A stem audio is' : `${sets} stem audios are`} deleted with all the stems and the DAW session.` : ''}${ids.length ? '\n\nThe files are removed from disk — this cannot be undone.' : ''}${usedClips ? `\n\n${usedClips} clip${usedClips === 1 ? ' is' : 's are'} in the project using ${keys.length === 1 ? 'it' : 'them'}.` : ''}`)) return;
     if (ids.length) {
       const r = await fetch('api/media/delete', { method: 'POST', body: JSON.stringify({ ids }) });
       if (!r.ok) { alert('could not delete the files'); return; }
@@ -326,7 +445,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
   const selComp = mediaSel?.startsWith('comp:') ? comps?.find((c) => `comp:${c.id}` === mediaSel) : undefined;
 
   return (
-    <div className="media-panel" onKeyDown={(e) => {
+    <div className="media-panel" ref={panelRef} onKeyDown={(e) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
       if (e.key === 'Enter' && tlSel && !mediaSel) { e.preventDefault(); importTimeline(tlSel); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selSet.size) { e.preventDefault(); deleteKeys([...selSet]); return; }
@@ -380,7 +499,7 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
       {folders ? <FoldersBox close={() => setFolders(false)} /> : null}
       {scan || (busy && /scann/i.test(busy)) ? <ScanBar scan={scan} /> : null}
       <div className="mp-body">
-      {mode === 'full' ? <><FolderTree width={treeW} items={onDisk} dirs={dirs} dir={dir} recursive={recursive} setRecursive={setRecursive} setDir={setDir} onNew={newFolder} onRename={renameFolder} onDelete={deleteFolder} onDrop={moveTo} /><Splitter dir="x" size={treeW} min={120} max={() => Math.max(160, window.innerWidth * 0.5)} sign={1} onSize={setTreeW} /></> : null}
+      {mode === 'full' ? <><FolderTree width={treeW} items={onDisk} dirs={dirs} dir={dir} recursive={recursive} setRecursive={setRecursive} setDir={setDir} onNew={newFolder} onRename={renameFolder} onDelete={deleteFolder} onDrop={moveTo} onStems={makeStems} /><Splitter dir="x" size={treeW} min={120} max={() => Math.max(160, window.innerWidth * 0.5)} sign={1} onSize={setTreeW} /></> : null}
       <div className="mp-list" ref={listRef} onMouseDown={rubberDown}>
         <div className="mp-sec">
           <span>Compositions <span className="dim">{cs.length}</span></span>
@@ -422,23 +541,27 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
         <div className="mp-sec">
           <span>Footage <span className="dim">{foot.length}{foot.length !== onDisk.length ? ` / ${onDisk.length}` : ''}</span></span>
           <span className="mp-kinds">
-            {(['all', 'video', 'image'] as Kind[]).map((k) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => { setKind(k); lsSet('mv.media.kind', k); }}>{k}</button>)}
+            {(['all', 'video', 'image', 'audio'] as Kind[]).map((k) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => { setKind(k); lsSet('mv.media.kind', k); }}>{k}</button>)}
           </span>
           <button className={hideUsed ? 'on' : ''} onClick={() => { setHideUsed(!hideUsed); lsSet('mv.media.hideUsed', hideUsed ? '0' : '1'); }} title={`${hideUsed ? 'show' : 'hide'} footage already used in the project (${usedCount} used)`}>{hideUsed ? `unused only` : 'hide used'}</button>
           <button className={scan ? 'spinning' : ''} disabled={!!busy} onClick={() => scanFootage()} title="rescan the media folders (probe + thumbnails + proxies)"><L.RefreshCw /></button>
         </div>
         {!foot.length && hideUsed && onDisk.length ? <div className="hint pad">All {onDisk.length} clips are used — <button onClick={() => { setHideUsed(false); lsSet('mv.media.hideUsed', '0'); }}>show used</button></div> : null}
-        {!onDisk.length && !needle ? <div className="hint pad">No footage yet. Put files in <code>footage/</code> inside the project folder (or add folders with the folder button), then rescan.</div> : null}
-        <div className={view === 'grid' ? 'mp-grid' : 'mp-rows'}>
+        {!onDisk.length && !needle ? <div className="hint pad">No footage yet. Put videos, pictures or sounds in <code>media/</code> inside the project folder (or add folders with the folder button), then rescan.</div> : null}
+        <div ref={rowsRef} className={view === 'grid' ? 'mp-grid' : `mp-rows ${view === 'detail' ? 'mp-detail' : ''}`} style={view === 'detail' ? colVars(cols) as React.CSSProperties : undefined}>
           {view === 'detail' ? (
             <div className="mp-dhead">
               <span />
-              {([['name', 'Name'], ['folder', 'Folder'], ['kind', 'Type'], ['size', 'Size'], ['duration', 'Duration'], ['fps', 'FPS'], ['use', 'Footage use'], ['used', 'Used']] as [SortKey, string][]).map(([k, label]) => (
-                <button key={k} className={sort.key === k ? 'on' : ''} onClick={() => sortBy(k)}>{label}{sort.key === k ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}</button>
+              {COLS.map(({ key: k, label }, i) => (
+                <div key={k} className="mp-dh">
+                  <button className={sort.key === k ? 'on' : ''} onClick={() => sortBy(k)}>{label}{sort.key === k ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}</button>
+                  <i className="mp-colgrip" title="drag to resize the column · double-click to reset it" onMouseDown={(e) => colDown(e, i)}
+                    onDoubleClick={() => { const { [k]: _, ...rest } = cols; setCols(rest); }} />
+                </div>
               ))}
             </div>
           ) : null}
-          {foot.map((m) => <FootItem key={m.id} m={m} view={view} sel={selSet.has(m.id)} linked={linked === m.id} uses={uses.get(m.id) ?? 0} bar={m.kind === 'video' ? useBars.get(m.id) : undefined} onCtx={ctx} onPick={pick} onDragIds={(id) => { dragIds = selSet.has(id) ? [...selSet].filter((k) => !k.startsWith('comp:')) : [id]; }} />)}
+          {foot.map((m) => <FootItem key={m.id} m={m} view={view} sel={selSet.has(m.id)} linked={linked === m.id} uses={uses.get(m.id) ?? 0} origin={origins.get(m.id)} bar={m.kind === 'video' ? useBars.get(m.id) : undefined} onCtx={ctx} onPick={pick} onDragIds={(id) => { dragIds = selSet.has(id) ? [...selSet].filter((k) => !k.startsWith('comp:')) : [id]; }} />)}
         </div>
       </div>
       {prevOn ? <><Splitter dir="x" size={prevW} min={220} max={() => Math.max(260, window.innerWidth * 0.7)} sign={-1} onSize={setPrevW} /><PreviewPane width={prevW} m={selItem} comp={selComp} count={selSet.size} /></> : null}
@@ -446,10 +569,10 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
       <div className="mp-info">
         {selItem ? <>
           <b>{selItem.id}</b>
-          <span className="mp-path" title="path relative to the project folder — click to copy" onClick={() => navigator.clipboard?.writeText(selItem.src).catch(() => null)}>{selItem.src}</span>
-          <span className="dim">{selItem.kind} · {selItem.width}×{selItem.height}{selItem.kind === 'video' ? ` · ${selItem.duration.toFixed(2)}s · ${selItem.fps}fps` : ''} · used {uses.get(selItem.id) ?? 0}×{selItem.outside ? ' · outside the media folders (kept: it is used)' : ''}</span>
+          <span className="mp-path" title="path relative to the project folder — click to copy" onClick={() => navigator.clipboard?.writeText(homeOf(selItem)).catch(() => null)}>{homeOf(selItem)}{selItem.stems ? '/' : ''}</span>
+          <span className="dim">{selItem.kind}{selItem.kind === 'audio' ? ` · ${selItem.duration.toFixed(2)}s` : ` · ${selItem.width}×${selItem.height}`}{selItem.kind === 'video' ? ` · ${selItem.duration.toFixed(2)}s · ${selItem.fps}fps` : ''} · used {uses.get(selItem.id) ?? 0}×{selItem.outside ? ' · outside the media folders (kept: it is used)' : ''}</span>
         </>
-          : selComp ? <><b><L.SquareStack /> {selComp.name}</b><span className="dim">{fmtTime(selComp.duration)} · {selComp.tracks.length} tracks · {selComp.layers.length} clips · used {compUses(project, selComp.id).length}×</span></>
+          : selComp ? <><b><L.SquareStack /> {selComp.name}</b><span className="dim">{fmtLen(selComp.duration)} · {selComp.tracks.length} tracks · {selComp.layers.length} clips · used {compUses(project, selComp.id).length}×</span></>
             : <span className="dim">drag onto a track · between tracks = new track · Alt+drop on a clip = replace its source · files from outside: drop on the timeline, or Ctrl+V = clip at the playhead</span>}
       </div>
       {menu ? <MediaMenu {...menu} close={() => setMenu(null)} rename={(id) => setRenaming(id)} split={setTiles} del={deleteKeys} renameFile={renameItem} /> : null}
@@ -464,8 +587,8 @@ export const MediaPanel: React.FC<{ mode: MediaMode; setMode: (m: MediaMode) => 
 /** full view: a sidebar of the media folders to filter down to — also a drop target for moving footage, with new / rename */
 const FolderTree: React.FC<{
   width: number; items: MediaItem[]; dirs: string[]; dir: string | null; setDir: (d: string | null) => void; recursive: boolean; setRecursive: (v: boolean) => void;
-  onNew: (parent: string) => void; onRename: (path: string) => void; onDelete: (path: string) => void; onDrop: (ids: string[], to: string) => void;
-}> = ({ width, items, dirs, dir, setDir, recursive, setRecursive, onNew, onRename, onDelete, onDrop }) => {
+  onNew: (parent: string) => void; onRename: (path: string) => void; onDelete: (path: string) => void; onDrop: (ids: string[], to: string) => void; onStems: (path: string) => void;
+}> = ({ width, items, dirs, dir, setDir, recursive, setRecursive, onNew, onRename, onDelete, onDrop, onStems }) => {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [over, setOver] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null);
@@ -482,7 +605,7 @@ const FolderTree: React.FC<{
         path = next;
       }
     };
-    for (const m of items) { const parts = m.src.split('/'); parts.pop(); addPath(parts, true); const d = parts.join('/'); direct.set(d, (direct.get(d) ?? 0) + 1); }
+    for (const m of items) { const parts = homeOf(m).split('/'); parts.pop(); addPath(parts, true); const d = parts.join('/'); direct.set(d, (direct.get(d) ?? 0) + 1); }
     for (const d of dirs) addPath(d.split('/'), false);
     return { counts, direct, kids, tops: [...(kids.get('') ?? [])].sort() };
   }, [items, dirs]);
@@ -509,7 +632,7 @@ const FolderTree: React.FC<{
       </React.Fragment>
     );
   };
-  const target = dir || tops[0] || 'footage';
+  const target = dir || tops[0] || 'media';
   return (
     <div className="mp-tree" style={{ width }}>
       <div className="mp-tree-head">
@@ -525,6 +648,7 @@ const FolderTree: React.FC<{
           <div className="cat"><L.Folder /> {menu.path}</div>
           <button onClick={() => { const p = menu.path; setMenu(null); onNew(p); }}><L.FolderPlus /> New folder inside…</button>
           {kids.get('') && tops.includes(menu.path) ? null : <button onClick={() => { const p = menu.path; setMenu(null); onRename(p); }}><L.Pencil /> Rename…</button>}
+          {!tops.includes(menu.path) && items.some((m) => m.kind === 'audio' && !m.stems && folderOf(m) === menu.path) ? <button onClick={() => { const p = menu.path; setMenu(null); onStems(p); }} title="its sound files become the stems of one audio: one item here, one clip on the timeline, tracks in the DAW"><L.Layers /> Make it one stem audio</button> : null}
           {tops.includes(menu.path) ? null : <button className="danger" onClick={() => { const p = menu.path; setMenu(null); onDelete(p); }}><L.Trash2 /> Delete folder…</button>}
         </div>
       ) : null}
@@ -540,24 +664,66 @@ const PreviewPane: React.FC<{ width: number; m?: MediaItem; comp?: Comp; count: 
         <div className="mp-pv-media">
           {m.kind === 'video'
             ? <video key={m.id} src={enc(m.proxy ?? m.src)} poster={m.thumb ? enc(m.thumb) : undefined} controls muted loop playsInline />
-            : <img key={m.id} src={enc(m.src)} />}
+            : m.kind === 'audio'
+              ? <div className="mp-pv-sound">{m.thumb ? <img key={m.id} src={enc(m.thumb)} /> : null}<PlayBtn m={m} big /></div>
+              : <img key={m.id} src={enc(m.src)} />}
         </div>
         <div className="mp-pv-meta">
           <b>{m.id}</b>
           <span className="dim">{m.src}</span>
-          <span>{m.width}×{m.height}{m.kind === 'video' ? ` · ${m.duration.toFixed(2)}s · ${m.fps}fps` : ' · image'}</span>
+          <span>{m.kind === 'audio' ? `sound · ${m.duration.toFixed(2)}s` : <>{m.width}×{m.height}{m.kind === 'video' ? ` · ${m.duration.toFixed(2)}s · ${m.fps}fps` : ' · image'}</>}</span>
           {count > 1 ? <span className="dim">{count} selected</span> : null}
         </div>
       </>
     ) : comp ? (
-      <div className="mp-pv-meta"><b><L.SquareStack /> {comp.name}</b><span className="dim">{fmtTime(comp.duration)} · {comp.tracks.length} tracks · {comp.layers.length} clips</span></div>
+      <div className="mp-pv-meta"><b><L.SquareStack /> {comp.name}</b><span className="dim">{fmtLen(comp.duration)} · {comp.tracks.length} tracks · {comp.layers.length} clips</span></div>
     ) : <div className="mp-pv-empty dim">select an item to preview it</div>}
   </div>
 );
 
+// ---- playing a sound: one at a time, from the play button on its icon; selecting anything else stops it ----
+
+let sound: HTMLAudioElement | null = null;
+let soundId: string | null = null;
+let soundOn = false;
+const soundListeners = new Set<() => void>();
+const soundEmit = () => soundListeners.forEach((l) => l());
+const subscribeSound = (l: () => void) => { soundListeners.add(l); return () => void soundListeners.delete(l); };
+const getSoundOn = () => (soundOn ? soundId : null);
+function stopSound() {
+  if (!sound && !soundId) return;
+  sound?.pause();
+  sound = null; soundId = null; soundOn = false;
+  soundEmit();
+}
+function toggleSound(m: MediaItem) {
+  if (sound && soundId === m.id) { if (sound.paused) void sound.play().catch(stopSound); else sound.pause(); return; }
+  stopSound();
+  const a = new Audio(enc(m.src));
+  sound = a; soundId = m.id;
+  a.onplay = () => { soundOn = true; soundEmit(); };
+  a.onpause = () => { soundOn = false; soundEmit(); };
+  a.onended = () => { a.currentTime = 0; soundOn = false; soundEmit(); };
+  a.onerror = stopSound;
+  void a.play().catch(stopSound);
+}
+
+/** play / pause on a sound's icon (a play icon that turns into pause while it sounds) */
+const PlayBtn: React.FC<{ m: MediaItem; big?: boolean; onSelect?: () => void }> = ({ m, big, onSelect }) => {
+  const on = useSyncExternalStore(subscribeSound, getSoundOn) === m.id;
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <button className={`mp-play ${big ? 'big' : ''} ${on ? 'on' : ''}`} draggable={false} title={on ? 'pause' : 'play'} onMouseDown={stop} onDoubleClick={stop} onMouseMove={stop}
+      onClick={(e) => { e.stopPropagation(); onSelect?.(); toggleSound(m); }}>
+      {on ? <L.Pause /> : <L.Play />}
+    </button>
+  );
+};
+
 // ---- hover preview: a big popup next to the hovered footage; moving across the thumb scrubs, holding still plays ----
 
-interface Peek { m: MediaItem; rect: DOMRect; frac: number; shown: boolean }
+/** `held`: Space plays it, so the pointer neither scrubs nor closes it */
+interface Peek { m: MediaItem; rect: DOMRect; frac: number; shown: boolean; held?: boolean }
 let peek: Peek | null = null;
 let peekTimer: ReturnType<typeof setTimeout> | null = null;
 const peekListeners = new Set<() => void>();
@@ -567,7 +733,9 @@ const getPeek = () => peek;
 
 let peekOn = true; // off while the preview panel is showing
 function hoverMove(e: React.MouseEvent<HTMLElement>, m: MediaItem) {
-  if (!peekOn) return;
+  if (!peekOn || m.kind === 'audio') return; // a sound has nothing to scrub: the preview panel plays it
+  if (!getSetting('ui.mediaHover')) return; // Settings → General → Interface
+  if (peek?.held && (peek.m.id === m.id || !peekVideo?.paused)) return;
   const el = e.currentTarget;
   const rect = el.getBoundingClientRect();
   const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
@@ -576,11 +744,21 @@ function hoverMove(e: React.MouseEvent<HTMLElement>, m: MediaItem) {
   // a new item: show it after a short hover (not while sweeping across the grid)
   if (peekTimer) clearTimeout(peekTimer);
   setPeek({ m, rect, frac, shown: false });
-  peekTimer = setTimeout(() => { if (peek?.m.id === m.id) setPeek({ ...peek, shown: true }); }, 280);
+  peekTimer = setTimeout(() => { if (peek?.m.id === m.id) setPeek({ ...peek, shown: true }); }, getSetting('ui.mediaHoverDelay'));
 }
 function hoverEnd() {
   if (peekTimer) clearTimeout(peekTimer);
   if (peek) setPeek(null);
+}
+const hoverLeave = () => { if (!peek?.held) hoverEnd(); };
+
+const toggleVideo = (v: HTMLVideoElement) => { if (v.paused) v.play().catch(() => null); else v.pause(); };
+let peekVideo: HTMLVideoElement | null = null; // the popup's, while it shows one
+/** Space on a video: play / pause it in the popup, opening it beside its item when it is not there */
+function playPeek(m: MediaItem, el: HTMLElement) {
+  if (peekTimer) clearTimeout(peekTimer);
+  if (peek?.shown && peek.m.id === m.id && peekVideo) { setPeek({ ...peek, held: true }); toggleVideo(peekVideo); return; }
+  setPeek({ m, rect: el.getBoundingClientRect(), frac: 0, shown: true, held: true });
 }
 
 const PEEK_W = 520;
@@ -601,7 +779,8 @@ export const MediaPeek: React.FC = () => {
     if (Math.abs(v.currentTime - at) > 0.02) v.currentTime = at;
     setT(at);
     if (playTimer.current) clearTimeout(playTimer.current);
-    playTimer.current = setTimeout(() => { vref.current?.play().catch(() => null); }, 450);
+    if (p.held) { v.play().catch(() => null); return; }
+    playTimer.current = setTimeout(() => { if (!peek?.held) vref.current?.play().catch(() => null); }, 450);
     return () => { if (playTimer.current) clearTimeout(playTimer.current); };
   }, [p?.frac, p?.shown, m?.id]);
   if (!p?.shown || !m) return null;
@@ -617,7 +796,7 @@ export const MediaPeek: React.FC = () => {
     <div className="mp-peek" style={{ left, top, width: ww }}>
       <div className="mp-peek-media" style={{ height: h }}>
         {m.thumb ? <img src={enc(m.thumb)} /> : null}
-        {video ? <video key={m.id} ref={vref} src={src} muted loop playsInline preload="auto" onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} />
+        {video ? <video key={m.id} ref={(v) => { vref.current = v; peekVideo = v; }} src={src} muted loop playsInline preload="auto" onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} />
           : <img src={src} />}
       </div>
       {video ? <div className="mp-peek-bar"><span style={{ width: `${(t / Math.max(0.01, m.duration)) * 100}%` }} /></div> : null}
@@ -630,7 +809,20 @@ export const MediaPeek: React.FC = () => {
   );
 };
 
-const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boolean; uses: number; bar?: { bg: string; tip: string }; onCtx: (e: React.MouseEvent, s: Src) => void; onPick: (s: Src, e: React.MouseEvent) => void; onDragIds: (id: string) => void }> = ({ m, view, sel, linked, uses, bar, onCtx, onPick, onDragIds }) => {
+/** a date as short as it can be read: today by its time, this year without the year */
+const modified = (t: number) => {
+  const d = new Date(t), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+};
+
+/** on generated footage: to the card on the Plan board its prompt is on */
+const OriginBtn: React.FC<{ o: Origin }> = ({ o }) => (
+  <button className="mp-origin" title={`generated with ${o.model}${o.prompt ? `: “${o.prompt.slice(0, 120)}${o.prompt.length > 120 ? '…' : ''}”` : ''} — click to go to the card it was generated from`} draggable={false}
+    onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); hoverEnd(); originToGenerator(o); }}><L.Sparkles /></button>
+);
+
+const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boolean; uses: number; origin?: Origin; bar?: { bg: string; tip: string }; onCtx: (e: React.MouseEvent, s: Src) => void; onPick: (s: Src, e?: React.MouseEvent) => void; onDragIds: (id: string) => void }> = ({ m, view, sel, linked, uses, origin, bar, onCtx, onPick, onDragIds }) => {
   const src: Src = { kind: 'media', id: m.id };
   const common = {
     'data-src': m.id,
@@ -638,27 +830,36 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     onDragStart: (e: React.DragEvent) => { hoverEnd(); onDragIds(m.id); startDrag(e, src, m.id); if ((dragIds?.length ?? 0) > 1) multiDragImage(e, dragIds!.length); },
     onDragEnd: endDrag,
     onClick: (e: React.MouseEvent) => onPick(src, e),
-    onDoubleClick: () => { hoverEnd(); store.set({ placing: src, mode: 'edit' }); }, // → place it on the timeline (Esc cancels)
+    // → place it on the timeline (Esc cancels) · a stem audio opens in the DAW
+    onDoubleClick: () => {
+      hoverEnd();
+      const doc = m.stems ? stemDocs(store.state.project).find((d) => d.dir === m.stems) : undefined;
+      if (doc) openStems(doc.id);
+      else store.set({ placing: src, mode: 'edit' });
+    },
     onContextMenu: (e: React.MouseEvent) => { hoverEnd(); onCtx(e, src); },
     onMouseMove: (e: React.MouseEvent<HTMLDivElement>) => hoverMove(e, m),
-    onMouseLeave: hoverEnd,
+    onMouseLeave: hoverLeave,
     onMouseDown: hoverEnd,
     title: undefined,
   };
   // which parts of the file the project shows: blue once, hotter the more often; dark = never (core/footageUse.ts)
   const useBar = m.kind === 'video' ? <span className="mp-use" title={bar?.tip ?? 'footage use: working it out…'}><i style={bar ? { background: bar.bg } : undefined} /></span> : <span className="dim mp-c">—</span>;
-  const thumb = m.thumb ? <img src={enc(m.thumb)} draggable={false} /> : <div className="noimg" />;
+  const thumb = <>{m.thumb ? <img src={enc(m.thumb)} draggable={false} /> : <div className="noimg" />}{m.kind === 'audio' ? <PlayBtn m={m} onSelect={() => onPick(src)} /> : null}</>;
+  const stems = m.stems ? <span className="mp-stems" title={`a stem audio (${m.stems}/): one sound here and on the timeline, its stems open in the DAW from the right-click menu`}><L.Layers /></span> : null;
+  const made = origin ? <OriginBtn o={origin} /> : null;
   if (view === 'detail') {
-    const dir = m.src.includes('/') ? m.src.slice(0, m.src.lastIndexOf('/')) : '';
+    const dir = folderOf(m);
     return (
       <div {...common} className={`mp-row mp-drow ${sel ? 'sel' : ''} ${linked ? 'linked' : ''}`}>
         <span className="mp-mini">{thumb}{m.kind === 'video' ? <i className="mp-scrubline" /> : null}</span>
-        <span className="mp-name" title={m.src}>{m.id}{m.outside ? <> <L.TriangleAlert /></> : null}</span>
+        <span className="mp-name" title={homeOf(m)}>{stems}{made}{m.id}{m.outside ? <> <L.TriangleAlert /></> : null}</span>
         <span className="dim mp-c" title={dir}>{dir || '—'}</span>
-        <span className="dim mp-c">{m.kind}</span>
-        <span className="dim mp-c">{m.width}×{m.height}</span>
-        <span className="dim mp-c">{m.kind === 'video' ? `${m.duration.toFixed(2)}s` : '—'}</span>
+        <span className="dim mp-c">{m.stems ? 'stems' : m.kind}</span>
+        <span className="dim mp-c">{m.kind === 'audio' ? '—' : `${m.width}×${m.height}`}</span>
+        <span className="dim mp-c">{m.kind === 'image' ? '—' : `${m.duration.toFixed(2)}s`}</span>
         <span className="dim mp-c">{m.kind === 'video' ? m.fps : '—'}</span>
+        <span className="dim mp-c" title={m.mtime ? `last modified ${new Date(m.mtime).toLocaleString()}` : undefined}>{m.mtime ? modified(m.mtime) : '—'}</span>
         {useBar}
         <span className="dim mp-c">{uses ? `${uses}×` : '—'}</span>
       </div>
@@ -668,9 +869,10 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     return (
       <div {...common} className={`mp-row ${sel ? 'sel' : ''} ${linked ? 'linked' : ''}`}>
         <span className="mp-mini">{thumb}{m.kind === 'video' ? <i className="mp-scrubline" /> : null}</span>
-        <span className="mp-name">{m.id}</span>
+        <span className="mp-name">{stems}{m.id}</span>
+        {made}
         {m.kind === 'video' ? useBar : null}
-        <span className="dim">{m.kind === 'video' ? `${m.duration.toFixed(1)}s` : 'img'}</span>
+        <span className="dim">{m.kind === 'image' ? 'img' : `${m.duration.toFixed(1)}s`}</span>
           {m.outside ? <span className="mp-out" title="outside the media folders — kept because the project uses it"><L.TriangleAlert /></span> : null}
         {uses ? <b className="used">{uses}</b> : null}
       </div>
@@ -680,8 +882,9 @@ const FootItem: React.FC<{ m: MediaItem; view: View; sel: boolean; linked: boole
     <div {...common} className={`thumb mp-thumb ${sel ? 'sel' : ''} ${linked ? 'linked' : ''}`}>
       {thumb}
       {m.kind === 'video' ? <i className="mp-scrubline" /> : null}
-      <span>{m.outside ? <><L.TriangleAlert /> </> : null}{m.kind === 'video' ? `${m.duration.toFixed(1)}s` : 'image'}</span>
+      <span>{stems}{m.outside ? <><L.TriangleAlert /> </> : null}{m.kind === 'image' ? 'image' : `${m.duration.toFixed(1)}s`}</span>
       {uses ? <b className="used">{uses}</b> : null}
+      {made}
     </div>
   );
 };
@@ -695,6 +898,8 @@ const MediaMenu: React.FC<{ x: number; y: number; src: Src; keys: string[]; clos
   const ok = canPlace(src);
   const comp: Comp | undefined = src.kind === 'comp' ? s.project.comps?.find((c) => c.id === src.id) : undefined;
   const m = src.kind === 'media' ? s.media.find((x) => x.id === src.id) : undefined;
+  const doc = m?.stems ? stemDocs(s.project).find((d) => d.dir === m.stems) : undefined;
+  const origin = m && originOf(s.project, m);
   const n = src.kind === 'comp' ? compUses(s.project, src.id).length : 0;
   const act = (fn: () => void) => () => { fn(); close(); };
   const pos = { left: Math.min(x, window.innerWidth - 260), top: Math.max(8, Math.min(y, window.innerHeight - 280)), bottom: 'auto' as const };
@@ -720,9 +925,14 @@ const MediaMenu: React.FC<{ x: number; y: number; src: Src; keys: string[]; clos
           <button className="danger" onClick={act(() => { if (!n || confirm(`Delete composition “${comp.name}” and the ${n} clip(s) that use it?`)) deleteComp(comp.id); })}>Delete{n ? ` (+ ${n} clip${n === 1 ? '' : 's'})` : ''}</button>
         </>
       ) : null}
+      {doc ? <button onClick={act(() => openStems(doc.id))} title="its tracks, blocks, mixer and effects; every clip of it plays the new mix a moment after you leave the DAW"><L.AudioWaveform /> Open the stems in the DAW</button> : null}
+      {origin ? <>
+        <button onClick={act(() => originToGenerator(origin))} title="the card on the Plan board its prompt is on"><L.Sparkles /> Go to the card it was generated from</button>
+        <button onClick={act(() => originToCard(origin))} title="the card on the Plan board that shows it"><L.StickyNote /> Go to the generated card</button>
+      </> : null}
       {m?.kind === 'image' ? <button onClick={act(() => split(m))} title="cut a sheet / grid of pictures into new pictures (cols × rows), next to it"><L.Grid3x3 /> Split into tiles…</button> : null}
       {m ? <button onClick={act(() => renameFile(m.id))}><L.Pencil /> Rename… {store.state.mode === 'media' ? <i>F2</i> : null}</button> : null}
-      {m ? <button className="danger" onClick={act(() => del([m.id]))}><L.Trash2 /> Delete file… <i>Del</i></button> : null}
+      {m ? <button className="danger" onClick={act(() => del([m.id]))}><L.Trash2 /> {m.stems ? 'Delete it and its stems…' : 'Delete file…'} <i>Del</i></button> : null}
       {m ? <button onClick={act(() => store.set({ footMenu: { x, y, media: m.id } }))}><L.Lightbulb /> Plan board…</button> : null}
     </div>
   );
@@ -743,8 +953,8 @@ const TimelineMenu: React.FC<{ x: number; y: number; file: TimelineFile; close: 
 
 interface FolderInfo { folders: string[]; configured: boolean; stock: string; defaults: string[]; exists: Record<string, boolean>; dirs: { dir: string; files: number }[] }
 
-/** Media folders: where footage is picked from (saved in the project; changing them rescans). */
-const FoldersBox: React.FC<{ close: () => void }> = ({ close }) => {
+/** Media folders: where footage is picked from (saved in the project; changing them rescans). Also on Settings → Project → Storage (no `close`). */
+export const FoldersBox: React.FC<{ close?: () => void }> = ({ close }) => {
   const [info, setInfo] = useState<FolderInfo | null>(null);
   const [add, setAdd] = useState('');
   const [err, setErr] = useState('');
@@ -753,7 +963,7 @@ const FoldersBox: React.FC<{ close: () => void }> = ({ close }) => {
   useEffect(() => { load(); }, []);
   const apply = async (list: string[]) => {
     setErr('');
-    store.edit((p) => { p.mediaFolders = [...new Set(list.map((x) => x.trim().replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '')).filter(Boolean))]; });
+    store.edit((p) => { p.mediaFolders = [...new Set(list.map((x) => x.trim().replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '')).filter(Boolean))]; }, { label: 'Media folders' });
     await store.save(); // the scan reads the folders from the project file
     try { await scanFootage(); } catch (e: any) { setErr(String(e?.message ?? e)); }
     await reloadMedia();
@@ -763,7 +973,7 @@ const FoldersBox: React.FC<{ close: () => void }> = ({ close }) => {
   const addOne = (f: string) => { if (f && !info.folders.includes(f)) apply([...info.folders, f]); setAdd(''); };
   return (
     <div className="mp-folders">
-      <div className="mp-fh"><b>Media folders</b><span className="dim">{info.configured ? 'saved in the project' : 'not set yet — using what earlier scans found'}</span><button onClick={close}><L.X /></button></div>
+      <div className="mp-fh"><b>Media folders</b><span className="dim">{info.configured ? 'saved in the project' : 'not set yet — using what earlier scans found'}</span>{close ? <button onClick={close}><L.X /></button> : null}</div>
       {info.folders.map((f) => (
         <div key={f} className="mp-frow">
           <code>{f}/</code>

@@ -4,15 +4,17 @@
 // Spec: design/script.md · .ideas/scripts2.md
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
-import { EditorState, Prec } from '@codemirror/state';
+import { EditorState, Prec, type StateEffect } from '@codemirror/state';
 import { drawSelection, EditorView, keymap } from '@codemirror/view';
 import * as L from 'lucide-react';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { classify, detect, parseHeading } from '../../core/fountain';
 import { uid } from '../../core/project';
-import { clock, shortClock, cleanPace, DEFAULT_PACE, PACE_LIMITS, type Layout, type Mark, type Pace } from '../../core/storyboard';
+import { clock, shortClock, DEFAULT_PACE, PACE_LIMITS, type Layout, type Mark, type Pace } from '../../core/storyboard';
 import { layoutFromComp } from '../../core/storyboardComp';
-import { parseTime, setDurationAt, setTimeAt } from '../../core/storyboardOps';
+import { combine } from '../../core/storyboardScenes';
+import { clearItemTime, parseTime, setDurationAt, setItemDuration } from '../../core/storyboardOps';
 import {
   dataFromText, entityColor, entityNamed, moveBefore, nodeId, quoteOf, register, renameEdits, renameEntity, usage, entityAt,
   type Entity, type EntityKind, type ScriptLink,
@@ -25,19 +27,26 @@ import * as doc from './doc';
 import { ChipMenu, InlineEdit, TimeInput } from './InlineEdit';
 import { addPlaced, dropPlaced, linkField, links, movePlaced, setPlaced } from './links';
 import { nameColor, placeColor, scriptLook, setColors, type Colors } from './look';
+import { setLive } from './live';
 import { moveBlock, moveNode, nodeAt, nodeField, spans, withNodes } from './nodes';
+import { chapterFocus, edgeBars, focusField, setFocus, visibleRange, type Focus } from './focus';
+import { IndexView } from './IndexView';
+import { Drop } from './Drop';
+import { around, rowsOfState, SCOPES, sectionOf, type Scope, type Section, type Unit } from './sections';
 import { addNote, ensureBoard } from './notes';
+import { dropIfEmpty, hold, release, sweep } from './boards';
+import { takeWanted } from './goto';
 import { HelpDialog } from './HelpDialog';
 import { LinksList, NotesPane } from './NotesPane';
 import { slashMenu } from './slash';
 import { estimateOf, showLayout, timeColumn } from './time';
 import * as sb from './sbSync';
-import { handOver, PreviewDock, Storyboard } from './Storyboard';
+import { PreviewDock, Storyboard, useStoryboardOpen } from './Storyboard';
 import { Outline, type Row } from './Outline';
 import { PageView } from './PageView';
-import { addPage, removePage, type PageRef } from './pages';
+import { addPage, pageData, removePage, type PageRef } from './pages';
 import { store, useStore } from '../store';
-import { showComp } from '../tracks';
+import { useSetting } from '../settingsStore';
 import { VersionsPanel } from './VersionsPanel';
 import * as vs from './versions';
 import './script.css';
@@ -56,20 +65,9 @@ const lsGet = (k: string) => { try { return localStorage.getItem(k); } catch { r
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
 function infoOf(state: EditorState): Info {
-  const all = spans(state);
   const head = state.selection.main.head;
   const text = state.doc.toString();
-  const rows: Row[] = all.map((s) => {
-    const l = s.line;
-    const kind = l.kind === 'chapter' ? 'chapter' : l.kind === 'heading' ? 'scene' : 'preface';
-    const first = state.sliceDoc(s.from, s.to).split('\n').find((x) => x.trim()) ?? '';
-    return {
-      id: s.id, kind, level: l.level ?? 0, len: s.to - s.from, heading: kind === 'preface' ? '' : l.title ?? '',
-      title: kind === 'chapter' ? l.title || '(untitled chapter)' : kind === 'scene' ? l.title ?? '' : first.slice(0, 40) || '(start of the text)',
-      place: kind === 'scene' ? l.place ?? '' : undefined,
-    };
-  });
-  return { rows, active: nodeAt(state, head)?.id ?? '', merged: Object.keys(state.field(nodeField).merged).length, words: (text.match(/\S+/g) ?? []).length, text };
+  return { rows: rowsOfState(state), active: nodeAt(state, head)?.id ?? '', merged: Object.keys(state.field(nodeField).merged).length, words: (text.match(/\S+/g) ?? []).length, text };
 }
 
 /** the registry's colours by written name (aliases included) */
@@ -79,24 +77,21 @@ function colorsOf(reg: Entity[]): Colors {
   return c;
 }
 
+/** what the editor is told to show for a section: its first node and the one after it, and the titles on the bars at its edges */
+function focusOf(rows: Row[], s: Section): Focus {
+  const n = around(rows, s);
+  return { from: s.first, until: s.until, prev: n.prev?.title, next: n.next?.title };
+}
+const sameFocus = (a: Focus | null, b: Focus | null) => (a === b) || (!!a && !!b && a.from === b.from && a.until === b.until && a.prev === b.prev && a.next === b.next);
+
+/** the edits that come letter by letter */
+const TYPED = ['input.type', 'delete', 'undo', 'redo'];
+
 interface Wire { id: string; d: string }
 
-const DropPanel: React.FC<{ close: () => void; opener: Element | null; className?: string; children: React.ReactNode }> = ({ close, opener, className, children }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  useDismiss(ref, close, opener);
-  return <div className={`sc-drop ${className ?? ''}`} ref={ref}>{children}</div>;
-};
-/** a tiny icon button that opens a small panel under it */
-const Drop: React.FC<{ icon: React.ReactNode; title: string; className?: string; children: (close: () => void) => React.ReactNode }> = ({ icon, title, className, children }) => {
-  const [open, setOpen] = useState(false);
-  const btn = useRef<HTMLButtonElement>(null);
-  return (
-    <span className="sc-drop-wrap">
-      <button ref={btn} className={`sc-tiny ${open ? 'on' : ''}`} onClick={() => setOpen(!open)} title={title} aria-label={title}>{icon}<L.ChevronDown className="sc-caret" /></button>
-      {open ? <DropPanel close={() => setOpen(false)} opener={btn.current} className={className}>{children(() => setOpen(false))}</DropPanel> : null}
-    </span>
-  );
-};
+/** where you were when the stage was left (another stage opened, not a script replaced under the editor): the caret, how far down
+ *  the screen the line it is on sat, the index of the story or the character / place page that was open — put back on return */
+let left: { head: number; anchor: number; off: number; indexOn: boolean; page: PageRef | null } | null = null;
 
 const Z_MIN = 0.6, Z_MAX = 2.6;
 const clampZ = (z: number) => Math.max(Z_MIN, Math.min(Z_MAX, z));
@@ -155,14 +150,24 @@ export const ScriptScreen: React.FC = () => {
   }, [zoom]);
   useZoomTarget(status === 'ready', { label: 'script', value: zoom, min: Z_MIN, max: Z_MAX, set: (z) => setZoom(z), fit: () => setZoom(1) });
   const [panel, setPanel] = useState<'' | 'versions' | 'links' | 'help'>('');
+  // how much is laid out in the text and drawn in the storyboard: the full script, the current chapter or the current scene (focus.ts, sections.ts)
+  const [scope, setScopeState] = useState<Scope>(() => { const v = lsGet('mv.script.scope'); return v === 'script' || v === 'chapter' || v === 'scene' ? v : lsGet('mv.script.one') === '0' ? 'script' : 'chapter'; });
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const [chapterId, setChapterIdState] = useState(() => lsGet('mv.script.chapter') ?? '');
+  const setChapterId = (id: string) => { setChapterIdState(id); lsSet('mv.script.chapter', id); };
+  /** the index of the story (every chapter and scene with its timing) covers the text */
+  const [indexOn, setIndexOn] = useState(() => !!left?.indexOn);
   // the estimated time column (read only): where each scene, line and paragraph would start at this pace (core/storyboard.ts)
   const [timeOn, setTimeOnState] = useState(() => lsGet('mv.script.time') === '1');
   const setTimeOn = (v: boolean) => { setTimeOnState(v); lsSet('mv.script.time', v ? '1' : '0'); };
-  const [pace, setPaceState] = useState<Pace>(() => { try { return cleanPace(JSON.parse(lsGet('mv.script.pace') ?? 'null')); } catch { return DEFAULT_PACE; } });
-  const setPace = (p: Partial<Pace>) => { const n = cleanPace({ ...pace, ...p }); setPaceState(n); lsSet('mv.script.pace', JSON.stringify(n)); };
+  // the project's pace and timing (Settings → Project → Lyrics; the pace button below writes them)
+  const paceKeys = [useSetting('script.paceSpeech'), useSetting('script.paceReading'), useSetting('script.gapSame'), useSetting('script.gapOther'), useSetting('script.gapLine'), useSetting('script.minLine'), useSetting('script.minAction'), useSetting('script.emptyScene')];
+  const pace = useMemo<Pace>(() => sb.scriptPace(), paceKeys); // eslint-disable-line react-hooks/exhaustive-deps
+  const setPace = sb.setScriptPace;
   const [paceOpen, setPaceOpen] = useState(false);
   // the storyboard: a comp of the project that follows the script (core/storyboardComp.ts)
-  const sbComp = useStore((s) => s.project.comps?.find((c) => c.kind === 'storyboard'));
+  const sbComp = useStore((s) => combine(s.project.comps));
   const sbId = sbComp?.id;
   const [sbOn, setSbOnState] = useState(() => lsGet('mv.script.sb') === '1');
   const setSbOn = (v: boolean) => { setSbOnState(v); lsSet('mv.script.sb', v ? '1' : '0'); };
@@ -177,26 +182,29 @@ export const ScriptScreen: React.FC = () => {
   const [pvOn, setPvOnState] = useState(() => lsGet('mv.script.sb.pv') === '1');
   const setPvOn = (v: boolean) => { setPvOnState(v); lsSet('mv.script.sb.pv', v ? '1' : '0'); };
   /** a character's, a place's or a note's page, open over the text */
-  const [openPage, setOpenPageState] = useState<PageRef | null>(null);
+  const [openPage, setOpenPageState] = useState<PageRef | null>(() => (left?.page && pageData(left.page) ? left.page : null));
+  const here = useRef({ indexOn: false, page: null as PageRef | null });
+  here.current = { indexOn, page: openPage };
   const setOpenPage = (r: PageRef | null) => { if (r) (document.activeElement as HTMLElement | null)?.blur?.(); setOpenPageState(r); if (!r) requestAnimationFrame(() => view.current?.requestMeasure()); };
   const pushRef = useRef<() => void>(() => {});
+  const pushNow = useCallback(() => pushRef.current(), []);
+  /** the storyboard follows the text now, not when the typing rests (Enter, the text left, the storyboard touched) */
+  const settle = useCallback(() => {
+    const v = view.current;
+    if (!v) return;
+    if (doc.current().text !== v.state.doc.toString()) pushRef.current();
+    sb.syncPending();
+  }, []);
   /** a click on a time of the Time column: the input over it (Time column, `time.ts`) */
   const [timeEdit, setTimeEdit] = useState<{ m: Mark; box: DOMRect } | null>(null);
   const pickTime = useRef<(m: Mark, box: DOMRect) => void>(() => {});
   pickTime.current = (m, box) => setTimeEdit({ m, box });
   const sbFollow = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => (status === 'ready' && sbId ? sb.startSync() : undefined), [status, sbId, replaced]);
+  /** the caret was put outside the chapter in view (an undo, a link): show the chapter it is in */
+  const strayCaret = useRef<(v: EditorView) => void>(() => {});
+  useEffect(() => (status === 'ready' && sbId ? sb.startSync(sb.TYPING_REST) : undefined), [status, sbId, replaced]);
   // the preview plays the open composition: while it shows, the storyboard is the open one (and what was open comes back after)
-  useEffect(() => {
-    if (!pvOn || !sbId) return;
-    handOver.on = false;
-    const before = store.state.comp;
-    if (before !== sbId) showComp(sbId);
-    return () => {
-      if (handOver.on) { handOver.on = false; return; }
-      if (store.state.comp === sbId && before !== sbId) showComp(before);
-    };
-  }, [pvOn, sbId]);
+  useStoryboardOpen(pvOn, sbId);
   const [times, setTimes] = useState<Layout | null>(null);
   const timeRef = useRef<{ on: boolean; pace: Pace }>({ on: timeOn, pace });
   timeRef.current = { on: timeOn, pace };
@@ -224,7 +232,7 @@ export const ScriptScreen: React.FC = () => {
   const [chip, setChip] = useState<{ kind: 'ie' | 'tod'; from: number; to: number; x: number; y: number; current: string } | null>(null);
   const [note, setNote] = useState('');
   const noteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const say = (m: string) => { setNote(m); clearTimeout(noteTimer.current); noteTimer.current = setTimeout(() => setNote(''), 5000); };
+  const say = useCallback((m: string) => { setNote(m); clearTimeout(noteTimer.current); noteTimer.current = setTimeout(() => setNote(''), 5000); }, []);
   const [wires, setWires] = useState<Wire[]>([]);
   const [orphans, setOrphans] = useState<Set<string>>(new Set());
   const [notesBoard, setNotesBoard] = useState('');
@@ -260,6 +268,8 @@ export const ScriptScreen: React.FC = () => {
     const cur = doc.current();
     let pushT: ReturnType<typeof setTimeout> | undefined;
     let regT: ReturnType<typeof setTimeout> | undefined;
+    let settleT: ReturnType<typeof setTimeout> | undefined;
+    const settleSoon = () => { clearTimeout(settleT); settleT = setTimeout(settle, 30); };
     const push = () => {
       clearTimeout(pushT);
       const st = v.state, f = st.field(nodeField);
@@ -330,18 +340,24 @@ export const ScriptScreen: React.FC = () => {
         doc: cur.text,
         extensions: [
           withNodes(cur.marks.length ? cur.marks : [{ id: nodeId(), from: 0 }], cur.merged),
-          links, history(), drawSelection(), EditorView.lineWrapping, search({ top: true }), slashMenu, scriptLook, timeColumn((m, box) => pickTime.current(m, box)),
+          chapterFocus, links, history(), drawSelection(), EditorView.lineWrapping, search({ top: true }), slashMenu, scriptLook, timeColumn((m, box) => pickTime.current(m, box)),
           Prec.high(keymap.of([
             { key: 'Alt-Shift-ArrowUp', run: moveSel(-1) }, { key: 'Alt-Shift-ArrowDown', run: moveSel(1) }, { key: 'F2', run: openRename },
             { key: 'ArrowUp', run: reveal }, { key: 'ArrowDown', run: reveal },
             { key: 'Alt-Enter', run: () => { newNote(); return true; } }, { key: 'Alt-l', run: () => { tieSelected(); return true; } },
           ])),
-          EditorView.domEventHandlers({ dblclick: openChip, click: (e) => clickLink(e), drop: dropCard }),
+          EditorView.domEventHandlers({ blur: () => { settleSoon(); }, dblclick: openChip, click: (e) => clickLink(e), drop: dropCard }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
           EditorView.contentAttributes.of({ spellcheck: 'true', autocapitalize: 'off' }),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged || u.selectionSet) { setInfo(infoOf(u.state)); sbFollow.current?.(); }
-            if (u.docChanged) { clearTimeout(pushT); pushT = setTimeout(push, 250); if (timeRef.current.on) refreshTimes(true); }
+            if (u.docChanged || u.selectionSet) { setInfo(infoOf(u.state)); sbFollow.current?.(); strayCaret.current(u.view); }
+            if (u.docChanged) {
+              clearTimeout(pushT); pushT = setTimeout(push, 250);
+              // the estimate follows the typing; a storyboard's times come with its sync (`onSync`)
+              if (timeRef.current.on && !sb.storyboard()) refreshTimes(true);
+              // letters wait for the typing to rest; anything else (Enter, a paste, a rename, a move) is a finished change
+              if (!u.transactions.every((t) => !t.docChanged || TYPED.some((e) => t.isUserEvent(e)))) settleSoon();
+            }
             // a name is registered when the caret has left its line (a moment after: a line crossed on the way is not "left")
             if (u.docChanged || u.selectionSet) { clearTimeout(regT); regT = setTimeout(() => autoRegister(true), 500); }
           }),
@@ -350,18 +366,35 @@ export const ScriptScreen: React.FC = () => {
     });
     view.current = v;
     pushRef.current = push;
+    setLive({ view: v, push, replaced });
     (window as any).__scriptView = v; // for the headless checks
     v.dispatch({ effects: [setPlaced.of(cur.placed), setColors.of(colorsOf(cur.index.registry))] });
     setInfo(infoOf(v.state));
     autoRegister(false);
     refreshTimes();
+    // coming back to the stage: the caret where it was, the line it is on at the same height of the screen
+    const back = left;
+    left = null; // once: a script replaced under the editor opens at the top as before
+    if (back) {
+      const n = v.state.doc.length;
+      const anchor = Math.min(back.anchor, n), head = Math.min(back.head, n);
+      v.dispatch({ selection: { anchor, head } });
+      // the chapter in view is applied by the effects below: scroll once it is, and again when the layout has settled
+      const place = () => { if (view.current === v) v.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'start', yMargin: back.off }) }); };
+      requestAnimationFrame(() => { place(); requestAnimationFrame(place); });
+    }
     const mine = replaced;
     return () => {
-      clearTimeout(pushT); clearTimeout(regT); clearTimeout(timeT.current);
-      // leaving the stage (not being rebuilt from a replaced script): hand the text over and save it
-      if (doc.docUI().replaced === mine) { push(); void doc.flush(); }
+      clearTimeout(pushT); clearTimeout(regT); clearTimeout(settleT); clearTimeout(timeT.current);
+      // leaving the stage (not being rebuilt from a replaced script): hand the text over and save it, and note where we were
+      if (doc.docUI().replaced === mine) {
+        push(); void doc.flush();
+        const sel = v.state.selection.main, c = v.coordsAtPos(sel.head), r = v.scrollDOM.getBoundingClientRect();
+        left = { head: sel.head, anchor: sel.anchor, off: c && r.height ? Math.max(0, Math.min(r.height - 40, c.top - r.top)) : 120, indexOn: here.current.indexOn, page: here.current.page };
+      }
       v.destroy();
       view.current = null;
+      setLive(null);
       if ((window as any).__scriptView === v) delete (window as any).__scriptView;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -370,6 +403,9 @@ export const ScriptScreen: React.FC = () => {
   // the time column on / off, at another pace, or the storyboard's times changed (a drag there, a time typed, the sync)
   useEffect(() => { if (status === 'ready') refreshTimes(); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeOn, pace, status, sbComp]);
+
+  // …and after a sync that changed no time: the lines may stand elsewhere
+  useEffect(() => sb.onSync(() => { if (timeRef.current.on) refreshTimes(); }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the registry's colours reach the text
   useEffect(() => { view.current?.dispatch({ effects: setColors.of(colorsOf(registry)) }); }, [registry, replaced, status]);
@@ -395,10 +431,22 @@ export const ScriptScreen: React.FC = () => {
     if (!showNotes || status !== 'ready') return;
     const b = ensureBoard();
     setNotesBoard(b);
+    hold(b);
     const prev = pl.get().board;
     pl.open(b);
-    return () => { pl.open(prev); };
+    return () => { pl.open(prev); release(b); dropIfEmpty(b); }; // no note on it: no board
   }, [showNotes, status]);
+
+  // boards of items that were left empty (a crash, an editor closed with a page open) go; and a click in the Plan on the
+  // script icon of a board opens that item here
+  useEffect(() => {
+    if (status !== 'ready') return;
+    sweep();
+    const w = takeWanted();
+    if (w && w.t !== 'notes' && pageData(w)) setOpenPage(w);
+    else if (w?.t === 'notes') setShowNotes(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
 
   /** the words to tie: the selection (cut at the end of its node), else the word at the caret */
   const wordsNow = () => {
@@ -516,18 +564,43 @@ export const ScriptScreen: React.FC = () => {
   const places = registry.filter((e) => e.kind === 'place');
   const colorOfPlace = (n: string) => { const e = entityNamed(registry, 'place', n); return e ? entityColor(e) : placeColor(n); };
 
+  /** the effects that bring the chapter holding `pos` into view (none when it is in view already, or all of the script shows) */
+  const reveal = (v: EditorView, pos: number): StateEffect<unknown>[] => {
+    if (scopeRef.current === 'script') return [];
+    const r = visibleRange(v.state);
+    if (r && pos >= r.from && pos <= r.to) return [];
+    const rows = infoOf(v.state).rows;
+    const id = nodeAt(v.state, pos)?.id;
+    const sec = id ? sectionOf(rows, id, scopeRef.current as Unit) : null;
+    if (!sec) return [];
+    setChapterId(sec.first);
+    return [setFocus.of(focusOf(rows, sec))];
+  };
   const go = (from: number) => {
     const v = view.current;
     if (!v) return;
-    v.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 60 }) });
+    v.dispatch({ selection: { anchor: from }, effects: [...reveal(v, from), EditorView.scrollIntoView(from, { y: 'start', yMargin: 60 })] });
     v.focus();
   };
-  const startOf = (id: string) => view.current ? spans(view.current.state).find((s) => s.id === id)?.from ?? 0 : 0;
-  const move = (id: string, dir: -1 | 1) => {
-    const v = view.current;
-    const tr = v && moveNode(v.state, id, dir);
-    if (v && tr) v.dispatch(tr);
+  strayCaret.current = (v) => {
+    if (scopeRef.current === 'script') return;
+    const r = visibleRange(v.state), head = v.state.selection.main.head;
+    if (!r || (head >= r.from && head <= r.to)) return;
+    setTimeout(() => {
+      const w = view.current;
+      if (w && w === v) w.dispatch({ effects: [...reveal(w, w.state.selection.main.head), EditorView.scrollIntoView(w.state.selection.main.head, { y: 'center' })] });
+    }, 0);
   };
+  const setScope = (sc: Scope) => {
+    setScopeState(sc);
+    scopeRef.current = sc;
+    lsSet('mv.script.scope', sc);
+    const v = view.current;
+    const id = v && nodeAt(v.state, v.state.selection.main.head)?.id;
+    const sec = sc !== 'script' && v && id ? sectionOf(infoOf(v.state).rows, id, sc) : null;
+    if (sec) setChapterId(sec.first); // the one the caret is in
+  };
+  const startOf = (id: string) => view.current ? spans(view.current.state).find((s) => s.id === id)?.from ?? 0 : 0;
   /** dropped in the outline: a chapter with its scenes (or a scene) moves before another; the text, ids and links go along as one undo step */
   const reorderNodes = (ids: string[], before: string | null) => {
     const v = view.current;
@@ -540,7 +613,88 @@ export const ScriptScreen: React.FC = () => {
   });
   const reorderPage = (id: string, before: string | null) => doc.edit((i) => ({ ...i, pages: moveBefore(i.pages ?? [], id, before) }));
   const total = Math.max(1, info.rows.reduce((a, r) => a + r.len, 0));
+  // ---- the outline's own scope: the script, or one chapter (its first row's id) -------------------------------------------
+  const [outScope, setOutScopeState] = useState(() => lsGet('mv.script.outscope') ?? '');
+  const setOutScope = (id: string) => { setOutScopeState(id); lsSet('mv.script.outscope', id); };
+  const outOptions = useMemo(() => {
+    const rows = info.rows;
+    const o: { id: string; title: string; level: number }[] = [];
+    if (rows[0] && rows[0].kind !== 'chapter' && rows.some((r) => r.kind === 'chapter')) o.push({ id: rows[0].id, title: 'Opening', level: 0 });
+    const base = Math.min(...rows.filter((r) => r.kind === 'chapter').map((r) => r.level));
+    for (const r of rows) if (r.kind === 'chapter') o.push({ id: r.id, title: r.title || r.heading || '(chapter)', level: Math.max(0, r.level - base) });
+    return o;
+  }, [info.rows]);
+  const outSec = useMemo(() => (outScope ? sectionOf(info.rows, outScope) : null), [outScope, info.rows]);
+  const outUse = useMemo(() => {
+    if (!outSec) return null;
+    let from = 0;
+    for (let i = 0; i < outSec.a; i++) from += info.rows[i].len;
+    let to = from;
+    for (let i = outSec.a; i < outSec.b; i++) to += info.rows[i].len;
+    return usage(registry, info.text.slice(from, to));
+  }, [outSec, registry, info.text, info.rows]);
+  // the outline follows the caret into another chapter
+  useEffect(() => {
+    if (!outSec || outSec.ids.includes(info.active)) return;
+    const to = sectionOf(info.rows, info.active);
+    if (to) setOutScope(to.first);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [info.active]);
   const refocus = () => view.current?.focus();
+
+  // ---- how much is shown -------------------------------------------------------------------------------------------
+  /** the chapter or scene in view: the one remembered, else the one the caret is in, else the first (null: all shows — the full script, or no chapters) */
+  const section = useMemo(() => {
+    if (scope === 'script') return null;
+    const rows = info.rows;
+    return sectionOf(rows, chapterId, scope) ?? sectionOf(rows, info.active, scope) ?? (rows[0] ? sectionOf(rows, rows[0].id, scope) : null);
+  }, [scope, info.rows, info.active, chapterId]);
+  // the same object while the section is the same (the rows are new at every key): Storyboard is memoised
+  const sbKey = section ? JSON.stringify([section.title, section.ids]) : '';
+  const sbScope = useMemo(() => (section ? { title: section.title, ids: section.ids } : null), [sbKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wanted = useMemo(() => (section ? focusOf(info.rows, section) : null), [section, info.rows]);
+  // the editor is told which chapter to show (and the caret goes there when it is outside)
+  useEffect(() => {
+    const v = view.current;
+    if (status !== 'ready' || !v || (!wanted && !v.state.field(focusField))) return;
+    if (!sameFocus(v.state.field(focusField), wanted)) v.dispatch({ effects: setFocus.of(wanted) });
+    const r = visibleRange(v.state), head = v.state.selection.main.head;
+    if (r && (head < r.from || head > r.to)) v.dispatch({ selection: { anchor: r.from }, effects: EditorView.scrollIntoView(r.from, { y: 'start' }) });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted?.from, wanted?.until, wanted?.prev, wanted?.next, status, replaced]);
+  // the bars at the edges of the chapter go to its neighbours
+  useEffect(() => {
+    edgeBars.go = (dir) => {
+      const v = view.current, f = v?.state.field(focusField);
+      const cur = v && f ? sectionOf(infoOf(v.state).rows, f.from, scopeRef.current as Unit) : null;
+      const to = v && cur ? around(infoOf(v.state).rows, cur)[dir] : null;
+      if (to) go(startOf(to.first));
+    };
+    return () => { edgeBars.go = () => {}; };
+  });
+
+  // ---- the index of the story: the timings of every chapter and scene (the storyboard's, else the estimate)
+  const [ixRev, setIxRev] = useState(0);
+  useEffect(() => {
+    if (!indexOn) return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const off = doc.onChange(() => { clearTimeout(t); t = setTimeout(() => setIxRev((r) => r + 1), 200); });
+    return () => { off(); clearTimeout(t); };
+  }, [indexOn]);
+  const ixTimes = useMemo(() => {
+    if (!indexOn) return null;
+    const c = sb.storyboard();
+    const nodes = doc.toData().nodes;
+    return { layout: c ? layoutFromComp(c, nodes) : estimateOf(nodes, pace), estimated: !c };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [indexOn, ixRev, info.rows, pace, sbComp]);
+  /** leave the index (it covers the text) and then do `fn`: the text is laid out again first */
+  const leaveIndex = (fn?: () => void) => {
+    if (!indexOn) { fn?.(); return; }
+    setIndexOn(false);
+    requestAnimationFrame(() => { view.current?.requestMeasure(); fn?.(); });
+  };
+  const openIndex = () => { pushRef.current(); setOpenPage(null); setIndexOn(true); };
 
   /** rename a character or a place everywhere it is written: the registry and the words, one undo step (a name that is already used merges the two) */
   const renameById = (id: string, to: string) => {
@@ -622,13 +776,15 @@ export const ScriptScreen: React.FC = () => {
     pushRef.current();
     const c = sb.storyboard();
     if (!c) return;
-    const span = m.kind === 'scene' || m.kind === 'chapter'; // what is typed there is how long it lasts; where it starts is calculated
-    const t = parseTime(text, span ? m.dur : m.set ? m.t : 0);
-    if (t === null) { say('A time like 6 s, 1:05 or 1:05.5 (+3 / -2 from now)'); return; }
+    const span = m.kind === 'scene' || m.kind === 'chapter'; // what is typed anywhere in the column is how long it lasts
+    // nothing, 0 or a dash takes the time off a paragraph: its block leaves the storyboard
+    const clear = !span && /^\s*(-|—|0(\.0*)?\s*s?)?\s*$/i.test(text);
+    const t = clear ? 0 : parseTime(text, m.set ? m.dur : 0);
+    if (t === null) { say('A length like 6 s, 1:05 or 1:05.5 (+3 / -2 from now)'); return; }
     const nodes = doc.toData().nodes;
-    const r = span ? setDurationAt(c, nodes, m.node, Math.max(0, t), sb.sbOpts()) : setTimeAt(c, nodes, { node: m.node, index: m.index }, Math.max(0, t), { on: c.storyboard?.ripple !== false }, sb.sbOpts());
+    const r = clear ? clearItemTime(c, { node: m.node, index: m.index }, sb.sbOpts()) : span ? setDurationAt(c, nodes, m.node, Math.max(0, t), sb.sbOpts()) : setItemDuration(c, nodes, { node: m.node, index: m.index }, Math.max(0, t), { on: c.storyboard?.ripple !== false }, sb.sbOpts());
     if (r.say) say(r.say);
-    if (r.comp !== c) store.edit((d) => { const i = d.comps?.findIndex((x) => x.id === c.id) ?? -1; if (i >= 0) d.comps![i] = r.comp; }, { label: 'Storyboard · time' });
+    if (r.comp !== c) sb.commitSb(r.comp, 'Storyboard · time');
     refreshTimes();
     requestAnimationFrame(() => v.focus());
   };
@@ -649,7 +805,7 @@ export const ScriptScreen: React.FC = () => {
   );
 
   return (
-    <div className={`scriptscreen sc-look-${look} ${timeOn ? 'sc-time-on' : ''}`} style={{ ['--z' as string]: zoom }}>
+    <div className={`scriptscreen sc-look-${look} ${timeOn ? 'sc-time-on' : ''}`} style={{ ['--z' as string]: zoom }} onClick={(e) => { const b = (e.target as HTMLElement).closest('button'); if (b) (b as HTMLElement).blur(); }}>
       <div className="sc-head">
         <button className={`sc-tiny ${panel === 'help' ? 'on' : ''}`} onClick={() => setPanel(panel === 'help' ? '' : 'help')} title="help: the syntax, the shortcuts, and example scenes" aria-label="help"><L.CircleHelp /></button>
         <span className="sc-seg sc-views">
@@ -661,6 +817,11 @@ export const ScriptScreen: React.FC = () => {
           <button className={sbComp && pvOn ? 'on' : ''} title="preview the storyboard: the pictures and the lines as subtitles, word by word, silent. Click a clip or the timeline to put the playhead there; Space plays."
             onClick={() => { if (sbComp && pvOn) setPvOn(false); else if (needStoryboard()) setPvOn(true); }}><L.MonitorPlay /><span>Preview</span></button>
         </span>
+        <Drop icon={scope === 'script' ? <L.ScrollText /> : scope === 'chapter' ? <L.BookOpen /> : <L.Clapperboard />} label={SCOPES.find((x) => x.id === scope)!.label} title="how much to show in the text and the storyboard: the full script, the current chapter, or the current scene" className="sc-scope-panel">{(close) => (
+          <>
+            {SCOPES.map((x) => <button key={x.id} className={`sc-drop-i ${scope === x.id ? 'on' : ''}`} onClick={() => { setScope(x.id); close(); }} title={x.tip}><L.Check className="sc-chk" />{x.label}</button>)}
+          </>
+        )}</Drop>
         {timeOn ? (
           <span className="sc-pace-wrap">
             <button className={`sc-hb ${paceOpen ? 'on' : ''}`} onClick={() => setPaceOpen(!paceOpen)} title="the pace the estimate is made at"><L.Gauge /> {pace.speech.toFixed(1)} w/s</button>
@@ -720,22 +881,25 @@ export const ScriptScreen: React.FC = () => {
           <>
             <aside className="sc-outline" style={{ width: outW }}>
               <Outline rows={info.rows} active={info.active} total={total} timeOn={timeOn} times={times} registry={registry} use={use} pages={index.pages ?? []}
-                open={openPage} openPage={setOpenPage} addPage={() => setOpenPage({ t: 'page', id: addPage() })} colorOfPlace={colorOfPlace}
-                editing={editing} setEditing={setEditing} done={done} renameNode={renameNode} go={(from) => { setOpenPage(null); go(from); }} startOf={startOf} move={move}
+                open={openPage} openPage={(r) => { setIndexOn(false); setOpenPage(r); }} addPage={() => { setIndexOn(false); setOpenPage({ t: 'page', id: addPage() }); }} colorOfPlace={colorOfPlace}
+                editing={editing} setEditing={setEditing} done={done} renameNode={renameNode} go={(from) => { setOpenPage(null); leaveIndex(() => go(from)); }} startOf={startOf}
+                indexOn={indexOn && !openPage} openIndex={openIndex} shown={section?.ids ?? []}
+                scope={{ value: outSec ? outScope : '', options: outOptions, ids: outSec?.ids ?? null, use: outUse,
+                  set: (id) => { setOutScope(id); if (id) { setOpenPage(null); leaveIndex(() => go(startOf(id))); } } }}
                 removeEntity={(id) => { closePageOf(id); removeEntity(id); }} reorderNodes={reorderNodes} reorderEntity={reorderEntity} reorderPage={reorderPage} linksCount={index.links.length} onLinks={() => setPanel(panel === 'links' ? '' : 'links')} />
             </aside>
             <Splitter dir="x" size={outW} min={170} max={() => 420} sign={1} onSize={setOutW} />
           </>
         ) : null}
-        <div className="sc-work" style={openPage ? { display: 'none' } : undefined}>
+        <div className="sc-work" style={openPage || indexOn ? { display: 'none' } : undefined}>
           <div className="sc-canvas" ref={host} />
           {sbComp && (sbOn || pvOn) ? (
             <>
               <Splitter dir="x" size={sbW} min={300} max={() => Math.max(340, window.innerWidth - 600)} sign={-1} onSize={setSbW} />
-              <div className="sc-sb-wrap" style={{ width: sbW }}>
+              <div className="sc-sb-wrap" style={{ width: sbW }} onPointerDownCapture={() => flushSync(settle)}>
                 {pvOn ? <PreviewDock tools={pvSlot} height={sbOn ? pvH : undefined} /> : null}
                 {pvOn && sbOn ? <Splitter dir="y" size={pvH} min={90} max={() => Math.max(120, window.innerHeight - 320)} sign={1} onSize={setPvH} /> : null}
-                {sbOn ? <Storyboard comp={sbComp} view={view} push={() => pushRef.current()} follow={sbFollow} replaced={replaced} pvOn={pvOn} tools={sbSlot} say={say} /> : null}
+                {sbOn ? <Storyboard comp={sbComp} view={view} push={pushNow} follow={sbFollow} replaced={replaced} pvOn={pvOn} tools={sbSlot} say={say} scope={sbScope} /> : null}
               </div>
             </>
           ) : null}
@@ -754,6 +918,10 @@ export const ScriptScreen: React.FC = () => {
             </>
           ) : null}
         </div>
+        {indexOn && !openPage && ixTimes ? (
+          <IndexView rows={info.rows} layout={ixTimes.layout} estimated={ixTimes.estimated} colorOfPlace={colorOfPlace} onClose={() => leaveIndex()}
+            open={(id) => leaveIndex(() => go(startOf(id)))} />
+        ) : null}
         {openPage ? (
           <PageView key={`${openPage.t}:${openPage.id}`} pageRef={openPage} onClose={() => setOpenPage(null)} rename={renameById} used={openPage.t === 'entity' ? use.get(openPage.id) ?? 0 : 0}
             onDelete={openPage.t === 'page' ? () => { const id = openPage.id; setOpenPage(null); removePage(id); } : undefined} />
@@ -763,7 +931,7 @@ export const ScriptScreen: React.FC = () => {
         </svg>
       </div>
       {timeEdit ? (
-        <TimeInput box={timeEdit.box} value={timeEdit.m.kind === 'scene' || timeEdit.m.kind === 'chapter' ? shortClock(timeEdit.m.dur) : timeEdit.m.set ? shortClock(timeEdit.m.t) : ''} hint={timeEdit.m.set ? undefined : 'a paragraph with a time becomes a block in the storyboard'}
+        <TimeInput box={timeEdit.box} value={timeEdit.m.set ? shortClock(timeEdit.m.dur) : ''} hint={timeEdit.m.set ? (timeEdit.m.kind === 'action' ? '0, - or nothing: take the time off' : undefined) : 'a paragraph with a length becomes a block in the storyboard'}
           onCommit={(t) => applyTime(timeEdit.m, t)} onCancel={() => { setTimeEdit(null); view.current?.focus(); }} />
       ) : null}
       {panel === 'help' ? <HelpDialog onClose={() => { setPanel(''); refocus(); }} onInsert={insertText} /> : null}

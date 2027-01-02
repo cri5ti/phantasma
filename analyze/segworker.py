@@ -33,9 +33,12 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-SAM_ID = "facebook/sam2.1-hiera-large"
-MATTE_ID = "hustvl/vitmatte-base-composition-1k"
-LAMA = os.path.join(os.path.expanduser("~"), ".cache", "mvgen", "big-lama.pt")
+from mvsettings import cache_dir, device as pick_device, setting  # noqa: E402
+
+# the sizes: Settings → Machine → Python & models
+SAM_ID = "facebook/sam2.1-hiera-%s" % (setting("models.sam", "large") if setting("models.sam", "large") in ("large", "base-plus", "small", "tiny") else "large")
+MATTE_ID = "hustvl/vitmatte-%s-composition-1k" % ("small" if setting("models.matte", "base") == "small" else "base")
+LAMA = os.path.join(cache_dir(), "big-lama.pt")
 
 _torch = None
 _models = {}
@@ -54,8 +57,7 @@ def torch():
 
 
 def device():
-    t = torch()
-    return "mps" if t.backends.mps.is_available() else ("cuda" if t.cuda.is_available() else "cpu")
+    return pick_device(torch())
 
 
 def model(name):

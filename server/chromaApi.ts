@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AUDIO_EXT, WORK_DIR } from './projectApi';
+import { childEnv, tool } from './settings';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -44,7 +45,7 @@ export function chromaApi(root: string, project: string) {
         if (!job) {
           fs.mkdirSync(dir, { recursive: true });
           job = new Promise<string>((ok, fail) => {
-            const p = spawn('python', [path.join(root, 'analyze', 'chroma.py'), file, out], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+            const p = spawn(tool('python'), [path.join(root, 'analyze', 'chroma.py'), file, out], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
             let err = '';
             p.stderr.on('data', (d: Buffer) => { err = (err + d.toString()).slice(-2000); });
             p.on('error', (e) => fail(e));

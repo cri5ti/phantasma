@@ -1,9 +1,11 @@
 // Export files: the editor (or the render page) encodes a video in the browser and streams it here as it grows —
 // open a file in out/, write chunks at their byte offsets (the MP4 muxer comes back to patch its headers), close it.
-// Until it is closed it is a .part file; an abort removes it.
+// Until it is closed it is a .part file; an abort removes it. Into out/, or (dest 'precomps') into <media folder>/precomps/.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { firstMediaDir } from './mediaFolders';
+import { PRECOMP_SUBDIR } from '../src/core/precomp';
 
 type Send = (res: any, code: number, body: unknown) => void;
 
@@ -36,10 +38,12 @@ export function exportApi(project: string) {
     if (p === '/api/export/open' && req.method === 'POST') {
       const b = await json();
       const name = path.basename(String(b.name ?? '')).replace(/[^\w.\- ]+/g, '_');
-      if (!name || !/\.(mp4|mov|png|webm)$/i.test(name)) { send(res, 400, { error: 'a file name ending in .mp4 / .png is needed' }); return true; }
-      fs.mkdirSync(OUT, { recursive: true });
+      if (!name || !/\.(mp4|mov|png|webm|wav)$/i.test(name)) { send(res, 400, { error: 'a file name ending in .mp4 / .png / .wav is needed' }); return true; }
+      // dest 'precomps': a prerendered composition goes into the first media folder (media/precomps/), not out/
+      const dir = b.dest === 'precomps' ? path.join(project, firstMediaDir(project), PRECOMP_SUBDIR) : OUT;
+      fs.mkdirSync(dir, { recursive: true });
       const id = randomUUID();
-      const file = path.join(OUT, name);
+      const file = path.join(dir, name);
       const tmp = file + `.${id.slice(0, 8)}.part`;
       open.set(id, { fd: fs.openSync(tmp, 'w'), tmp, file, rel: path.relative(project, file).split(path.sep).join('/'), at: Date.now() });
       send(res, 200, { id, path: path.relative(project, file).split(path.sep).join('/') });

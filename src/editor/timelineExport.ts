@@ -2,6 +2,7 @@
 // project folder, where the Media panel lists it too (so it can be imported back).
 import { exportFcpxml } from '../core/fcpxmlExport';
 import { store } from './store';
+import { getSetting } from './settingsStore';
 import { task } from './mediaActions';
 
 /** the Media panel looks for timeline files again */
@@ -18,7 +19,7 @@ export async function exportTimeline(compId: string | null) {
     const done = await task(`Exporting ${label}`, async () => {
       const listing = await (await fetch('api/timelines')).json();
       if (typeof listing.root !== 'string') throw new Error('the server did not say where the project folder is');
-      const out = exportFcpxml(project, compId, media, listing.root);
+      const out = exportFcpxml(project, compId, media, listing.root, { version: getSetting('render.fcpxmlVersion'), audioRate: getSetting('audio.sampleRate') });
       if (!out.clips) throw new Error(['nothing to export', ...out.notes].join(' · '));
       const r = await fetch('api/timelines/write', { method: 'POST', body: JSON.stringify({ name: out.name, xml: out.xml }) });
       const j = await r.json().catch(() => ({}));

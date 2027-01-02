@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NAME</title>
+<!-- the design size and frame rate of the animation, and its length (leave duration out: the longest CSS animation) -->
+<meta name="mv" content="width=1920 height=1080 fps=30 duration=6">
+<script src="mv.js"></script>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #10131c; color: #eef1f8; font: 500 64px/1.2 system-ui, sans-serif; }
+  .card { position: absolute; left: 50%; top: 50%; width: 900px; margin: -140px 0 0 -450px; padding: 60px; border-radius: 28px; background: #1b2130; border: 2px solid #2d3650;
+          opacity: 0; animation: in 1s .3s cubic-bezier(.2, .8, .2, 1) both; }
+  @keyframes in { from { opacity: 0; transform: translateY(40px); } to { opacity: 1; } }
+  .bar { height: 14px; border-radius: 7px; background: #2d3650; margin-top: 36px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: #6ab0ff; }
+</style>
+</head>
+<body>
+  <!-- CSS animations and element.animate() follow the timeline by themselves; GSAP too, when you load it -->
+  <div class="card"><div id="text"></div><div class="bar"><i id="fill"></i></div></div>
+<script>
+  // Anything else: write it as a function of t (seconds). It is called at every seek, in any order, so keep no state between calls.
+  mv.draw((t) => {
+    document.getElementById('text').textContent = mv.typed('Hello, timeline.', t, 1.2, 10);
+    document.getElementById('fill').style.width = mv.ease('inOutCubic', mv.range(t, 1.5, 5)) * 100 + '%';
+  });
+</script>
+</body>
+</html>

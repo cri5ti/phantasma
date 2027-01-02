@@ -13,28 +13,33 @@ import { allGenerators, getGen } from '../gen/registry';
 import { isShaderId } from '../gen/userShaders';
 import { EffectsPanel, ShaderStatus } from './EffectsPanel';
 import { isRigId, loadRig, rigError, rigFile, rigInfo } from '../gen/rig';
+import { htmlError, htmlFileOf, htmlInfo, HTML_LIB, isHtmlId, loadHtml } from '../gen/htmlGen';
 import { isScriptId, loadScript, scriptDataError, scriptError, scriptFile, scriptInfo, SCRIPT_LIB } from '../gen/scriptGen';
 import { isLayerSrc, LAYER_SRC } from '../gen/mesh';
 import { addRect, addShape, editMask, editShape, removeShape, setMaskEdit, setMaskSpace, setPathEase, togglePathKey } from './maskEdit';
 import { autoMesh, clearMesh, keyRest, meshCtx, precompose } from './meshEdit';
+import { openRender, usePrerender } from './RenderScreen';
 import { isAnimated, keyAt, sortedKeys } from '../core/params';
 import { pathKey } from '../core/maskPath';
 import { easeLabel, EasePicker } from './Easing';
-import { useTempo } from './store';
+import { useTempo, outNow, viewNow } from './store';
 import { ParamField } from './ParamField';
 import { insp, useFiltering, useInsp } from './insp';
-import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, keyBeside, neighbour } from './Props';
+import { BoolProp, EditName, InspShell, NumProp, PickScope, PlainProp, Prop, Section, SelectProp, keyBeside, neighbour, useLocked } from './Props';
 import { fmtTime, store, useStore, useTime } from './store';
+import { useSetting } from './settingsStore';
 import { TempoPanel } from './TempoPanel';
 import { cancelJob } from './jobs';
-import { computeFlow, FLOW_DEFAULTS, flowFactor, type FlowOpts } from './flowActions';
+import { computeFlow, FLOW_DEFAULTS, FLOW_FIELDS, FLOW_PRESETS, FLOW_RAFT, flowFactor, flowFieldShown, flowOptsOf, setFlowOpts, type FlowOpts } from './flowActions';
 import { editGroup, groupSpan, setMembersEnabled, ungroup } from './groups';
 import { MediaPick, footageOpts } from './MediaPick';
 import { TransitionPanel, TransSummary } from './TransitionPanel';
 import { mergeAudio, setSound, setSoundGain, splitAudio, splitOf } from './clipSoundActions';
-import { AudioClipInspector, AudioTrackInspector } from './AudioInspector';
+import { AudioClipInspector, AudioTrackInspector, ClipFx, LevelAuto } from './AudioInspector';
 import { openClip } from './wave/state';
+import { TemplateBar, TemplateButton, TemplateLock } from './Templates';
 import { canPlace, cur, editComp, exitComp, openComp, renameComp, replaceSource, showComp, srcKey, type Src } from './tracks';
+import { compOutput } from '../core/output';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
@@ -58,7 +63,7 @@ export const Inspector: React.FC = () => {
     sel.section !== undefined && !comp ? ['tempo', String(sel.section), <TempoPanel index={sel.section} />]
       : sel.groupId ? ['group', sel.groupId, <GroupPanel id={sel.groupId} />]
         : sel.trans ? ['trans', sel.trans, <TransitionPanel id={sel.trans} />]
-          : layer?.kind === 'audio' ? ['audio', layer.id, <AudioClipInspector layer={layer} />]
+          : layer?.kind === 'audio' ? ['audio', layer.id, <PickScope.Provider value={layer.id}><AudioClipInspector layer={layer} /></PickScope.Provider>]
           : layer ? ['layer', layer.id, <PickScope.Provider value={layer.id}><LayerInspector layer={layer} /></PickScope.Provider>]
             : audioTrack ? ['track', audioTrack, <AudioTrackInspector id={audioTrack} />]
             : comp ? ['comp', comp, <CompPanel id={comp} />]
@@ -111,23 +116,33 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
 
   const num = (key: 'start' | 'end' | 'fadeIn' | 'fadeOut', label: string) => {
     // a clip keeps at least a frame; values step (and land) on frames
-    const frame = 1 / store.state.project.fps;
-    const { minStart, maxEnd } = trimLimits(layer, store.state.project, store.state.media);
+    const frame = 1 / outNow().fps;
+    const { minStart, maxEnd } = trimLimits(layer, viewNow(), store.state.media);
     const lo = key === 'end' ? layer.start + frame : key === 'start' ? Math.max(0, minStart) : 0;
     const hi = key === 'start' ? layer.end - frame : key === 'end' && maxEnd < Infinity ? maxEnd : undefined;
     return <NumProp id={`l.${key}`} label={label} value={layer[key]} step={frame} min={lo} max={hi}
       onChange={(v) => editLayer(layer.id, (l) => { l[key] = Math.max(0, key === 'start' || key === 'end' ? Math.min(hi ?? Infinity, Math.max(lo, v)) : v); }, `${layer.id}.${key}`)} />;
   };
+  const row = (d: ParamDef) => (
+    <React.Fragment key={rowIds.get(d)}>
+      <ParamField id={rowIds.get(d)!} def={d} raw={layer.params[d.key]} onChange={setParam(d.key)} mergeKey={`${layer.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
+      {d.key === 'flow' && layer.kind === 'video' && layer.params.flow === true ? <FlowBox layer={layer} /> : null}
+      {d.key === 'prerender' && layer.kind === 'comp' && layer.comp ? <PrerenderRow compId={layer.comp} on={layer.params.prerender === true} /> : null}
+    </React.Fragment>
+  );
   const rename = (v: string) => editLayer(layer.id, (l) => { l.name = v; }, `${layer.id}.name`);
 
   return (
     <div className="inspector">
-      {layer.kind !== 'gen' ? <SourcePanel layer={layer} name={<EditName key={layer.id} value={layer.name} onChange={rename} />} /> : (
+      {layer.kind !== 'gen' ? <SourcePanel layer={layer} name={<><EditName key={layer.id} value={layer.name} onChange={rename} /><TemplateButton layer={layer} /></>} /> : (
         <div className="ititle">
           <EditName key={layer.id} value={layer.name} onChange={rename} />
+          <TemplateButton layer={layer} />
           <span className="tag">{gen?.name}</span>
         </div>
       )}
+      <TemplateBar layer={layer} />
+      <TemplateLock layer={layer}>
       {isShaderId(layer.gen) ? (
         <Section title="Shader" key={assetVer}>
           <ShaderStatus id={layer.gen} />
@@ -142,6 +157,17 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
           </div>
           {scriptError(layer.gen) ?? scriptDataError(layer.gen, layer.params) ? <pre className="scene-error">{scriptError(layer.gen) ?? scriptDataError(layer.gen, layer.params)}</pre> : null}
           <div className="hint">Edit the .js file, save, and the clip redraws. Header lines <code>// @param</code>, <code>// @data</code> and <code>// @image</code> define the controls below; the file's <code>draw(g)</code> draws each frame.{scriptInfo(layer.gen)?.desc ? ` ${scriptInfo(layer.gen)!.desc}` : ''}</div>
+        </Section>
+      ) : null}
+      {isHtmlId(layer.gen) ? (
+        <Section title="HTML animation" key={`html${assetVer}`}>
+          <div className="shader-row">
+            <span className="scene-file" title={`edit ${htmlFileOf(layer.gen).startsWith(HTML_LIB) ? 'the file in mvgen/html (every project uses it)' : 'the file in your code editor'} — the clip redraws on save`}>{htmlFileOf(layer.gen).replace(HTML_LIB, 'mvgen/html/')}</span>
+            <a className="button" href={`api/html/site/${htmlFileOf(layer.gen).startsWith(HTML_LIB) ? `lib/${htmlFileOf(layer.gen).slice(HTML_LIB.length)}` : `p/${htmlFileOf(layer.gen)}`}`} target="_blank" rel="noreferrer" title="open the animation in its own player: timeline, frame step, and a frame tool that reads the rectangle to crop"><L.ExternalLink /></a>
+            <button onClick={() => void loadHtml(htmlFileOf(layer.gen!), true)} title="read the page again"><L.RefreshCw /></button>
+          </div>
+          {htmlError(layer.gen) ? <pre className="scene-error">{htmlError(layer.gen)}</pre> : htmlInfo(layer.gen)?.errors.length ? <pre className="scene-error">{htmlInfo(layer.gen)!.errors.join('\n')}</pre> : null}
+          {htmlInfo(layer.gen) ? <div className="hint">The page is {htmlInfo(layer.gen)!.width}×{htmlInfo(layer.gen)!.height} px, {htmlInfo(layer.gen)!.duration.toFixed(2)} s{htmlInfo(layer.gen)!.inferred ? ' (the longest animation in it)' : ''}. Framing is in its pixels: x y w h pick the rectangle, a smaller one is a close-up drawn at a higher density.</div> : null}
         </Section>
       ) : null}
       {isRigId(layer.gen) ? (
@@ -182,27 +208,21 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         </Section>
       ) : null}
       <Section title="Timing">
+        <BoolProp id="l.enabled" label="Enabled" hint="clip on / off (the track's eye hides the whole track)" value={layer.enabled}
+          onChange={(v) => editLayer(layer.id, (l) => { l.enabled = v; })} />
         {num('start', 'Start')}
         {num('end', 'End')}
         {num('fadeIn', 'Fade in')}
         {num('fadeOut', 'Fade out')}
-        <BoolProp id="l.clipBelow" label="Clip to below" hint="only show where the layer directly below has pixels (Photoshop clipping mask)" value={!!layer.clipBelow}
-          onChange={(v) => editLayer(layer.id, (l) => { l.clipBelow = v; })} />
-        <BoolProp id="l.enabled" label="Enabled" hint="clip on / off (the track's eye hides the whole track)" value={layer.enabled}
-          onChange={(v) => editLayer(layer.id, (l) => { l.enabled = v; })} />
-        <TrackPick layer={layer} />
+        {groups.filter(([g]) => g === TIME_GROUP).flatMap(([, defs]) => defs).map(row)}
+        {groups.flatMap(([, defs]) => defs).filter((d) => d.key === 'flow').map(row)}
         <TransSummary layer={layer} />
       </Section>
       {layer.kind === 'video' ? <SoundPanel layer={layer} /> : null}
       <EffectsPanel layer={layer} />
-      {groups.map(([g, defs]) => (
+      {groups.filter(([g]) => g !== TIME_GROUP).map(([g, defs]) => (
         <Section key={g} title={g} defaultOpen={g !== 'Look' && g !== 'Tint' && g !== '3D' && !g.startsWith('Bone')}>
-          {defs.map((d) => (
-            <React.Fragment key={rowIds.get(d)}>
-              <ParamField id={rowIds.get(d)!} def={d} raw={layer.params[d.key]} onChange={setParam(d.key)} mergeKey={`${layer.id}.${d.key}`} layerStart={layer.start} layerEnd={layer.end} />
-              {d.key === 'flow' && layer.kind === 'video' ? <FlowBox layer={layer} /> : null}
-            </React.Fragment>
-          ))}
+          {defs.filter((d) => d.key !== 'flow').map(row)}
           {g === 'Layer' ? (
             <SelectProp id="l.blend" label="Blend" value={layer.blend} options={BLEND_MODES.map((b) => [b, b])}
               onChange={(v) => editLayer(layer.id, (l) => { l.blend = v as any; })} />
@@ -210,6 +230,7 @@ const LayerInspector: React.FC<{ layer: Layer }> = ({ layer }) => {
         </Section>
       ))}
       <MasksPanel layer={layer} />
+      </TemplateLock>
     </div>
   );
 };
@@ -237,6 +258,7 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
     );
   }
   return (
+    <>
     <Section title="Sound" defaultOpen={on}>
       <BoolProp id="l.sound" label="Play its sound" hint="the video's own audio, mixed with the song (the preview and the render); extracted to a WAV the first time"
         value={on} onChange={(v) => { setBusy(true); void setSound(ids(), v).finally(() => setBusy(false)); }} />
@@ -251,6 +273,7 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
         <>
           <NumProp id="l.soundGain" label="Level (dB)" hint="on top of the clip's fades" value={s.gain ?? 0} step={0.1} min={-36} max={12} slider
             onChange={(v) => setSoundGain(layer.id, v)} />
+          <LevelAuto layer={layer} />
           <div className="row">
             <button onClick={() => void openClip(layer.id)} title="cuts, copy / paste, levels on a curve, down to the sample — the clip plays the edit until you bake it"><L.AudioLines /> Edit in Wave{edited ? ' (edited)' : ''}</button>
           </div>
@@ -259,6 +282,8 @@ const SoundPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
         </>
       ) : null}
     </Section>
+    {s ? <ClipFx layer={layer} /> : null}
+    </>
   );
 };
 
@@ -329,6 +354,7 @@ const opOptions = () => OP_NAMES.map(([v, t]) => [v, t] as [string, string]);
 
 const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
   const [adding, setAdding] = useState(false);
+  const locked = useLocked('m0.');
   const pick = (m: Mask) => store.set({ sel: { layerId: layer.id, maskId: m.id } });
   return (
     <Section
@@ -336,7 +362,7 @@ const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
       title={`Masks (${layer.masks.length})`}
       right={
         <span className="addmask">
-          <button onClick={() => { const m = newPathMask(); editLayer(layer.id, (l) => { l.masks.push(m); }); pick(m); setMaskEdit(true); }} title="a mask drawn by hand on the player: shapes of corner and curve points"><L.PenTool /> path</button>
+          <button disabled={locked} onClick={() => { const m = newPathMask(); editLayer(layer.id, (l) => { l.masks.push(m); }); pick(m); setMaskEdit(true); }} title="a mask drawn by hand on the player: shapes of corner and curve points"><L.PenTool /> path</button>
           {adding ? (
             <select autoFocus onBlur={() => setAdding(false)} defaultValue="" onChange={(e) => {
               const m = newMask(e.target.value);
@@ -347,31 +373,37 @@ const MasksPanel: React.FC<{ layer: Layer }> = ({ layer }) => {
               <option value="" disabled>mask from…</option>
               {maskGens().map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
-          ) : <button onClick={() => setAdding(true)} title="a mask made by a generator (shape, text, gradient, a visualizer…), as alpha or luminance">+ layer mask</button>}
+          ) : <button disabled={locked} onClick={() => setAdding(true)} title="a mask made by a generator (shape, text, gradient, a visualizer…), as alpha or luminance">+ layer mask</button>}
         </span>
       }
     >
+      <BoolProp id="l.clipBelow" label="Clip to below" hint="only show where the layer directly below has pixels (Photoshop clipping mask)" value={!!layer.clipBelow}
+        onChange={(v) => editLayer(layer.id, (l) => { l.clipBelow = v; })} />
       {layer.masks.length === 0 ? <div className="hint">A <b>path</b> mask is shapes you draw on the player; a <b>layer</b> mask uses any generator (shape, text, gradient, even a visualizer) as alpha or luminance. Masks combine top to bottom: include / exclude / intersect.</div> : null}
       {layer.masks.map((m, i) => (isPathMask(m) ? <PathMaskEditor key={m.id} layer={layer} mask={m} index={i} /> : <MaskEditor key={m.id} layer={layer} mask={m} index={i} />))}
     </Section>
   );
 };
 
+/** a mask or a shape was selected: Ctrl+C is about it, not about the property row used last */
+const dropRow = () => insp.set({ current: null, pick: null });
+
 /** the bar of a mask: on / off, name, how it combines with the masks above, move, delete */
 const MaskHead: React.FC<{ layer: Layer; mask: Mask; index: number; open: boolean; picked: boolean; name: string; extra?: React.ReactNode }> = ({ layer, mask, index, open, picked, name, extra }) => {
   const em = (fn: (m: Draft<Mask>) => void) => editLayer(layer.id, (l) => { const m = l.masks.find((x) => x.id === mask.id); if (m) fn(m); });
+  const locked = useLocked(`m${index}.`);
   return (
     <div className="mask-h">
-      <input type="checkbox" checked={mask.enabled} onChange={(e) => em((m) => { m.enabled = e.target.checked; })} title="enabled" />
-      <span className="mname" onClick={() => store.set({ sel: { layerId: layer.id, maskId: picked ? undefined : mask.id } })}>
+      <input type="checkbox" checked={mask.enabled} disabled={locked} onChange={(e) => em((m) => { m.enabled = e.target.checked; })} title="enabled" />
+      <span className="mname" onClick={() => { dropRow(); store.set({ sel: { layerId: layer.id, maskId: picked ? undefined : mask.id } }); }}>
         {open ? <L.ChevronDown /> : <L.ChevronRight />} {index + 1}. {name}
       </span>
       {extra}
-      <select value={mask.op} onChange={(e) => em((m) => { m.op = e.target.value as Mask['op']; })} title="how this mask combines with the masks above it">
+      <select value={mask.op} disabled={locked} onChange={(e) => em((m) => { m.op = e.target.value as Mask['op']; })} title="how this mask combines with the masks above it">
         {OP_NAMES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
       </select>
-      <button title="move up" disabled={index === 0} onClick={() => editLayer(layer.id, (l) => { const [x] = l.masks.splice(index, 1); l.masks.splice(index - 1, 0, x); })}><L.ArrowUp /></button>
-      <button title="delete" onClick={() => { editLayer(layer.id, (l) => { l.masks.splice(index, 1); }); if (picked) store.set({ sel: { layerId: layer.id }, maskDraw: null }); }}><L.X /></button>
+      <button title="move up" disabled={locked || index === 0} onClick={() => editLayer(layer.id, (l) => { const [x] = l.masks.splice(index, 1); l.masks.splice(index - 1, 0, x); })}><L.ArrowUp /></button>
+      <button title="delete" disabled={locked} onClick={() => { editLayer(layer.id, (l) => { l.masks.splice(index, 1); }); if (picked) store.set({ sel: { layerId: layer.id }, maskDraw: null }); }}><L.X /></button>
     </div>
   );
 };
@@ -447,9 +479,10 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
   const filtering = useFiltering();
   const open = picked || filtering;
   const shapes = Array.isArray(mask.shapes) ? mask.shapes : [];
+  const locked = useLocked(`m${index}.`);
   const em = (fn: (m: Draft<Mask>) => void, merge?: string) => editMask(layer.id, mask.id, fn as (m: Mask) => void, merge);
   const pen = (
-    <button className={editing && picked ? 'on' : ''} title="show / hide the mask controls on the player" onClick={(e) => {
+    <button disabled={locked} className={editing && picked ? 'on' : ''} title="show / hide the mask controls on the player" onClick={(e) => {
       e.stopPropagation();
       if (!picked) store.set({ sel: { layerId: layer.id, maskId: mask.id } });
       setMaskEdit(!(editing && picked));
@@ -459,7 +492,7 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
     <div className={`mask path ${open ? 'open' : ''}`}>
       <MaskHead layer={layer} mask={mask} index={index} open={open} picked={picked} name={`Path · ${shapes.length} ${shapes.length === 1 ? 'shape' : 'shapes'}`} extra={pen} />
       {open ? (
-        <div className="mask-b">
+        <div className={`mask-b ${locked ? 'ro' : ''}`}>
           <SelectProp id={`m${index}.$space`} label="Positioning" hint="Clip: the mask moves, scales and turns with the clip. Canvas: it stays where it is in the frame whatever the clip does. Switching keeps the mask where it is at the playhead."
             value={mask.space ?? 'clip'} options={[['clip', 'Clip'], ['canvas', 'Canvas']]} onChange={(v) => setMaskSpace(layer.id, mask.id, v as 'clip' | 'canvas')} />
           <div className="btns">
@@ -472,7 +505,7 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
             const es = (fn: (x: MaskShape) => void, merge?: string) => editShape(layer.id, mask.id, s.id, fn, merge);
             return (
               <div key={s.id} className={`mshape-row ${sel ? 'sel' : ''} ${s.enabled ? '' : 'off'}`}>
-                <div className="mshape-h" onClick={() => { store.set({ sel: { layerId: layer.id, maskId: mask.id, shapeId: sel ? undefined : s.id } }); if (!sel) setMaskEdit(true); }}>
+                <div className="mshape-h" onClick={() => { dropRow(); store.set({ sel: { layerId: layer.id, maskId: mask.id, shapeId: sel ? undefined : s.id } }); if (!sel) setMaskEdit(true); }}>
                   <input type="checkbox" checked={s.enabled} onClick={(e) => e.stopPropagation()} onChange={(e) => es((x) => { x.enabled = e.target.checked; })} title="enabled" />
                   <span className={`mdot ${s.op}`} />
                   <span className="mname">Shape {si + 1} <span className="dim">{drawing === s.id ? 'drawing…' : `${s.pts.length} pts`}</span>{pathKeyed(mask, s.id) ? <L.Diamond className="mkeyed" /> : null}</span>
@@ -502,17 +535,34 @@ const PathMaskEditor: React.FC<{ layer: Layer; mask: Mask; index: number }> = ({
   );
 };
 
+/** the size choices (Settings → General → New projects): `WxH` entries, junk skipped; the project's own size always there */
+function sizeChoices(list: string[], p: Pick<Project, 'width' | 'height'>): string[] {
+  const out = list.flatMap((s) => {
+    const m = /^\s*(\d+)\s*[x×]\s*(\d+)\s*$/i.exec(s);
+    const w = m ? Number(m[1]) : 0, h = m ? Number(m[2]) : 0;
+    return w > 0 && h > 0 && w <= 16384 && h <= 16384 ? [`${w}x${h}`] : [];
+  });
+  return [...new Set([...out, `${p.width}x${p.height}`])];
+}
+/** the frame-rate choices, the same way */
+function fpsChoices(list: string[], p: Pick<Project, 'fps'>): string[] {
+  const out = list.flatMap((s) => { const f = Number(s.trim()); return s.trim() && f > 0 && f <= 240 ? [String(f)] : []; });
+  return [...new Set([...out, String(p.fps)])];
+}
+
 const ProjectPanel: React.FC = () => {
   const p = useStore((s) => s.project);
+  const sizePresets = useSetting('new.sizePresets');
+  const fpsPresets = useSetting('new.fpsPresets');
   const t = useTime();
   const ep = (fn: (d: Draft<Project>) => void, merge?: string) => store.edit(fn, merge);
   return (
     <div className="inspector">
       <div className="ititle"><EditName value={p.name} onChange={(v) => ep((d) => { d.name = v; }, 'name')} /><span className="tag">project</span></div>
       <Section title="Output">
-        <SelectProp id="out.size" label="Size" value={`${p.width}x${p.height}`} options={['1920x1080', '3840x2160', '1080x1920', '1080x1080', '1280x720'].map((s) => [s, s])}
-          onChange={(v) => { const [w, h] = v.split('x').map(Number); ep((d) => { d.width = w; d.height = h; }); }} />
-        <SelectProp id="out.fps" label="FPS" value={String(p.fps)} options={[24, 25, 30, 50, 60].map((f) => [String(f), String(f)])} onChange={(v) => ep((d) => { d.fps = Number(v); })} />
+        <SelectProp id="out.size" label="Size" value={`${p.width}x${p.height}`} options={sizeChoices(sizePresets, p).map((s) => [s, s])}
+          onChange={(v) => { const [w, h] = v.split('x').map(Number); if (w > 0 && h > 0) ep((d) => { d.width = w; d.height = h; }); }} />
+        <SelectProp id="out.fps" label="FPS" value={String(p.fps)} options={fpsChoices(fpsPresets, p).map((f) => [f, f])} onChange={(v) => { if (Number(v) > 0) ep((d) => { d.fps = Number(v); }); }} />
         <SelectProp id="out.resample" label="Scaling" hint={RESAMPLE_HINT} value={p.resample ?? 'bicubic'} options={RESAMPLE_MODES}
           onChange={(v) => ep((d) => { d.resample = v as Resample; })} />
         <NumProp id="out.duration" label="Duration" value={p.duration} step={1 / p.fps} min={0.1} onChange={(v) => ep((d) => { d.duration = v; }, 'dur')} />
@@ -658,11 +708,22 @@ const SourcePanel: React.FC<{ layer: Layer; name: React.ReactNode }> = ({ layer,
   );
 };
 
-/** move a clip to another track of its composition */
-const TrackPick: React.FC<{ layer: Layer }> = ({ layer }) => {
-  const tracks = useStore((s) => containerOf(s.project, s.comp).tracks);
-  return <SelectProp id="l.track" label="Track" value={layer.track ?? ''} options={[...tracks].reverse().map((t) => [t.id, `${t.name}${t.hidden ? ' (hidden)' : ''}`])}
-    onChange={(v) => editLayer(layer.id, (l) => { l.track = v; })} />;
+/** Under the Prerender tickbox: the button (opens Render on that composition), and the file it made with when. */
+const PrerenderRow: React.FC<{ compId: string; on: boolean }> = ({ compId, on }) => {
+  const { file, rendering } = usePrerender(compId);
+  return (
+    <>
+    <div className="prerender">
+      <button disabled={!!rendering} onClick={() => openRender({ prerender: compId })} title="render this composition on its own, whole, into media/precomps/ (the next prerender replaces the file). Tick Prerender to play it in this clip instead of the live composition"><L.Layers /> Prerender</button>
+      {rendering ? <span className="dim">rendering {Math.round((rendering.progress ?? 0) * 100)}%</span>
+        : file ? <>
+          <a href={file.rel.split('/').map(encodeURIComponent).join('/')} target="_blank" rel="noreferrer" title={`${file.rel} · ${(file.size / 1048576).toFixed(1)} MB — open in a new tab`}>{file.name}</a>
+          <span className="dim" title={new Date(file.mtime).toLocaleString()}>{new Date(file.mtime).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+        </> : <span className="dim">not prerendered yet</span>}
+    </div>
+    {on && !file && !rendering ? <div className="hint">Prerender is on, but there is no file yet: the clip draws the live composition.</div> : null}
+    </>
+  );
 };
 
 /** settings of the open composition (nothing selected while a comp is open) */
@@ -670,18 +731,33 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
   const c = useStore((s) => s.project.comps?.find((x) => x.id === id));
   const project = useStore((s) => s.project);
   const canBack = useStore((s) => s.compTrail.length > 0);
+  const sizePresets = useSetting('new.sizePresets');
+  const fpsPresets = useSetting('new.fpsPresets');
   if (!c) return <ProjectPanel />;
   const uses = compUses(project, id);
   const aud = auditionOf(project, id);
   const ec = (fn: (d: Draft<Comp>) => void, merge?: string) => editComp(id, fn, merge);
+  const out = compOutput(project, c);
+  const ownSize = !!(c.width || c.height);
   return (
     <div className="inspector">
       <div className="ititle">
         <EditName key={id} value={c.name} onChange={(v) => renameComp(id, v)} />
         <span className="tag">composition</span>
       </div>
+      <Section title="Output">
+        <SelectProp id="c.size" label="Size" hint="this composition's own picture size: a vertical short, a square cut… Unset: the project's. Placed in a timeline of another shape, its clip's Fit and Focus say what shows."
+          value={ownSize ? `${out.width}x${out.height}` : ''} options={[['', `Project's (${project.width}x${project.height})`], ...sizeChoices(sizePresets, out).map((s): [string, string] => [s, s])]}
+          onChange={(v) => { const [w, h] = v.split('x').map(Number); ec((d) => { if (w > 0 && h > 0) { d.width = w; d.height = h; } else { delete d.width; delete d.height; } }); }} />
+        <SelectProp id="c.fps" label="FPS" hint="this composition's own frame rate. Unset: the project's. Placed in a timeline, it is drawn at that timeline's rate."
+          value={c.fps ? String(c.fps) : ''} options={[['', `Project's (${project.fps})`], ...fpsChoices(fpsPresets, out).map((f): [string, string] => [f, f])]}
+          onChange={(v) => ec((d) => { if (Number(v) > 0) d.fps = Number(v); else delete d.fps; })} />
+      </Section>
       <Section title="Composition">
-        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / store.state.project.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); }, `${id}.dur`)} />
+        <NumProp id="c.duration" label="Duration" value={c.duration} step={1 / out.fps} min={0.1} onChange={(v) => ec((d) => { d.duration = Math.max(0.1, v); delete d.autoDuration; }, `${id}.dur`)}
+          more={<label className="dim" title="the duration follows the end of the last clip in this composition" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <input type="checkbox" checked={!!c.autoDuration} onChange={(e) => ec((d) => { if (e.target.checked) { d.autoDuration = true; if (d.layers.length) d.duration = Math.max(0.1, d.layers.reduce((m, l) => Math.max(m, l.end), 0)); } else delete d.autoDuration; })} /> auto
+          </label>} />
         <Prop id="c.background" label="Background" hint="fill behind the comp's clips; off = transparent (what's below shows through)" wide
           nudge={(dir) => { if (!!c.background !== dir > 0) ec((d) => { if (dir > 0) d.background = '#000000'; else delete d.background; }); }}>
           <span className="btns">
@@ -712,28 +788,23 @@ const CompPanel: React.FC<{ id: string }> = ({ id }) => {
   );
 };
 
-/** Optical flow for a video clip: status of its interpolated copy, compute / recompute (under the Optical flow tickbox).
- *  Only the source seconds the timeline uses are computed (every flow-enabled clip of this footage, + handles). */
-const FLOW_PRESETS: Record<string, Partial<FlowOpts>> = {
-  Fast: { flowSide: 480, iters: 6, median: 0, sym: 0, warp: 'bilinear' },
-  Balanced: { flowSide: 640, iters: 10, median: 0, sym: 0, warp: 'bilinear' },
-  Fine: { flowSide: 960, iters: 20, median: 3, sym: 0.5, warp: 'bicubic' },
-  Max: { flowSide: 1280, iters: 32, median: 3, sym: 0.5, warp: 'bicubic' },
-};
-const loadFlowOpts = (): FlowOpts => { try { return { ...FLOW_DEFAULTS, ...JSON.parse(localStorage.getItem('mv.flow.opts') ?? '{}') }; } catch { return { ...FLOW_DEFAULTS }; } };
+/** the param group whose rows (time remap, Time curve, loop, hold) are shown inside the Timing section, with Optical flow */
+const TIME_GROUP = 'Time remap';
 
-/** the interpolation settings (analyze/flow.py), kept between sessions; "test" computes only the first seconds of the range */
+/** the interpolation settings (analyze/flow.py), kept as Settings → Stages → Tracking's; "test" computes only the first seconds of the range */
 const FlowSettings: React.FC<{ opts: FlowOpts; set: (o: FlowOpts) => void; test: number; setTest: (n: number) => void }> = ({ opts, set, test, setTest }) => {
   const open = useInsp((s) => s.open.flowSettings ?? false);
   const filtering = useFiltering();
   const up = <K extends keyof FlowOpts>(k: K, v: FlowOpts[K]) => set({ ...opts, [k]: v });
-  const sel = <K extends keyof FlowOpts>(k: K, label: string, hint: string, vals: [FlowOpts[K], string][]) => (
-    <SelectProp id={`flow.${k}`} label={label} hint={hint} search="optical flow" value={String(opts[k])} options={vals.map(([v, t]) => [String(v), t])}
-      onChange={(v) => up(k, (typeof opts[k] === 'number' ? Number(v) : v) as FlowOpts[K])} />
-  );
-  const rng = (k: 'sym' | 'occ' | 'beta' | 'iters' | 'crf', label: string, hint: string, min: number, max: number, step: number) => (
-    <NumProp id={`flow.${k}`} label={label} hint={hint} search="optical flow" slider value={opts[k]} min={min} max={max} step={step} onChange={(v) => up(k, v)} />
-  );
+  // one option's control, from FLOW_FIELDS (flowActions.ts)
+  const field = (k: keyof FlowOpts) => {
+    const f = FLOW_FIELDS[k];
+    if (!flowFieldShown(k, opts)) return null;
+    return f.kind === 'select'
+      ? <SelectProp key={k} id={`flow.${k}`} label={f.label} hint={f.hint} search="optical flow" value={String(opts[k])} options={f.options.map(([v, t]) => [String(v), t])}
+        onChange={(v) => up(k, (typeof opts[k] === 'number' ? Number(v) : v) as FlowOpts[typeof k])} />
+      : <NumProp key={k} id={`flow.${k}`} label={f.label} hint={f.hint} search="optical flow" slider value={opts[k] as number} min={f.min} max={f.max} step={f.step} onChange={(v) => up(k, v as FlowOpts[typeof k])} />;
+  };
   return (
     <div className="flow-set">
       <div className="flow-sum" data-anchor="s:flowSettings" onClick={() => insp.setOpen('flowSettings', !open)}>
@@ -741,12 +812,12 @@ const FlowSettings: React.FC<{ opts: FlowOpts; set: (o: FlowOpts) => void; test:
       </div>
       {open || filtering ? (
         <>
-          {sel('engine', 'Engine', 'Apple: macOS\'s own frame-rate conversion (VideoToolbox, GPU / Neural Engine) — about 50× faster than RAFT and as good or better on our footage; its only setting is Mode · RAFT: optical flow + our in-between builder, every setting below', [['apple', 'Apple (fast)'], ['raft', 'RAFT']])}
+          {field('engine')}
           {opts.engine === 'apple' ? <>
-            {sel('appleQuality', 'Mode', 'normal or quality-first processing in Apple\'s frame-rate conversion (quality is a little slower)', [['normal', 'normal'], ['quality', 'quality']])}
+            {field('appleQuality')}
             <SelectProp id="flow.test" label="Test" hint="compute only the first seconds of the range, to try settings quickly (the copy then covers only that part — compute again for the whole range)" search="optical flow"
               value={String(test)} options={[['0', 'whole range'], ['2', 'first 2 s'], ['4', 'first 4 s'], ['8', 'first 8 s']]} onChange={(v) => setTest(Number(v))} />
-            {rng('crf', 'Quality', 'x264 CRF of the final copy: lower = bigger file, fewer artefacts (16 default)', 8, 28, 1)}
+            {field('crf')}
           </> : <>
           <div className="flow-presets">
             {Object.keys(FLOW_PRESETS).map((k) => <button key={k} onClick={() => set({ ...opts, ...FLOW_PRESETS[k] })} title={JSON.stringify(FLOW_PRESETS[k])}>{k}</button>)}
@@ -754,17 +825,7 @@ const FlowSettings: React.FC<{ opts: FlowOpts; set: (o: FlowOpts) => void; test:
           </div>
           <SelectProp id="flow.test" label="Test" hint="compute only the first seconds of the range, to try settings quickly (the copy then covers only that part — compute again for the whole range)" search="optical flow"
             value={String(test)} options={[['0', 'whole range'], ['2', 'first 2 s'], ['4', 'first 4 s'], ['8', 'first 8 s']]} onChange={(v) => setTest(Number(v))} />
-          {sel('flowSide', 'Flow size', 'the longest side RAFT works at: bigger sees finer motion (hair, fingers) but is slower and needs much more memory', [[384, '384'], [480, '480'], [640, '640'], [800, '800'], [960, '960'], [1280, '1280'], [1600, '1600']])}
-          {rng('iters', 'Iterations', 'RAFT refinement steps: more = finer and slower (≈10 default, 20–32 for hard footage)', 2, 48, 1)}
-          {sel('model', 'Model', 'large: the full RAFT · small: faster, rougher', [['large', 'large'], ['small', 'small (fast)']])}
-          {sel('weights', 'Weights', 'large model\'s training. SKHT_V2: fine-tuned on Sintel / KITTI / HD1K / TartanAir (sharp edges). C_T_V2: Chairs + Things only (more general, softer). Others download on first use', [['SKHT_V2', 'SKHT v2 (default)'], ['C_T_V2', 'Chairs+Things v2'], ['SKHT_V1', 'SKHT v1'], ['C_T_V1', 'Chairs+Things v1']])}
-          {sel('median', 'Median', 'median filter over the flow field: removes outlier vectors, keeps edges', [[0, 'off'], [3, '3×3'], [5, '5×5']])}
-          {rng('sym', 'Symmetry', 'where forward and backward flow agree, average them (less noise)', 0, 1, 0.05)}
-          {sel('interp', 'Build', 'splat: the in-between\'s motion comes from where pixels really land at that time, overlaps decided by brightness match (clean edges) · ss: Super-SloMo linear approximation (smooth, smears edges)', [['splat', 'splat (sharp edges)'], ['ss', 'Super-SloMo (old)']])}
-          {opts.interp === 'splat' ? rng('beta', 'Overlap', 'splat: how hard the better brightness match wins where two surfaces overlap', 0, 80, 1) : null}
-          {rng('occ', 'Occlusion', 'tolerance of the forward/backward check: below 1 more pixels count as hidden and are taken from the frame that sees them; above 1 fewer', 0.2, 4, 0.1)}
-          {sel('warp', 'Resample', 'how frames are sampled when warped: bicubic is a little sharper, slower', [['bilinear', 'bilinear'], ['bicubic', 'bicubic']])}
-          {rng('crf', 'Quality', 'x264 CRF of the final copy: lower = bigger file, fewer artefacts (16 default)', 8, 28, 1)}
+          {FLOW_RAFT.map(field)}
           </>}
         </>
       ) : null}
@@ -772,17 +833,19 @@ const FlowSettings: React.FC<{ opts: FlowOpts; set: (o: FlowOpts) => void; test:
   );
 };
 
+/** Optical flow for a video clip: status of its interpolated copy, compute / recompute (under the Optical flow tickbox).
+ *  Only the source seconds the timeline uses are computed (every flow-enabled clip of this footage, + handles). */
 const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
-  const [opts, setOptsS] = useState<FlowOpts>(loadFlowOpts);
+  const opts = flowOptsOf(useSetting('flow.defaults')); // Settings → Stages → Tracking
   const [test, setTest] = useState(0);
-  const setOpts = (o: FlowOpts) => { setOptsS(o); try { localStorage.setItem('mv.flow.opts', JSON.stringify(o)); } catch { /* ignore */ } };
+  const setOpts = setFlowOpts;
   const item = useStore((s) => s.media.find((m) => m.id === layer.media));
   const jobs = useStore((s) => s.jobs);
   const project = useStore((s) => s.project);
   const [err, setErr] = useState('');
   if (!item || item.kind !== 'video') return null;
   const on = layer.params.flow === true;
-  const fps = project.fps;
+  const fps = outNow().fps;
   const remapped = isRemapped(layer);
   const around = nestRate(project, store.state.comp); // remapped comp clips showing this composition slow it further
   const speed = +((remapped ? remapSlowest(layer, fps) : typeof layer.params.speed === 'number' ? layer.params.speed : 1) * around).toFixed(3);
@@ -829,7 +892,6 @@ const FlowBox: React.FC<{ layer: Layer }> = ({ layer }) => {
             {[2, 4, 8].filter((f) => f !== want).map((f) => <button key={f} onClick={() => go(f)} title={`compute ×${f} instead (same range)`}>×{f}</button>)}
           </div>
           <FlowSettings opts={opts} set={setOpts} test={test} setTest={setTest} />
-          {!on && have ? <div className="hint">Tick <b>Optical flow</b> to play the interpolated copy.</div> : null}
           {on && !covered ? <div className="hint">Plays the original frames until the flow covers what this clip shows.</div> : null}
         </>
       )}

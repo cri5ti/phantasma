@@ -4,11 +4,11 @@ import * as L from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { maskCode, mdBlocks, mdInline } from '../../core/cardMarkdown';
-import { generatedFiles, isApproved, isRejected, noteMarks, unresolvedRefs } from '../../core/gen';
-import { cardLabel } from '../../core/lyricBoard';
-import { boardCards, cardFiles, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isAudioSrc, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, stillOf, wOf } from '../../core/plan';
+import { generatedFiles, isApproved, isRejected, noteMarks, unresolvedRefs, verdictOf } from '../../core/gen';
+import { hasLabel, labelRejected, type Labels } from '../../core/boardCheck';
+import { boardCards, cardFiles, cardImages, cardsAsText, GROUP_W, handleOf, imageUrl, isAudioSrc, isVideoSrc, inlineTags, mentionSplit, packFromHtml, pictureOnly, plainText, segments, showsText, statusOf, stillOf, wOf } from '../../core/plan';
 import { namesOf, type Found, type Handle, type Names, type Place } from '../../core/planNames';
-import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, isBuiltin } from '../../core/skills';
+import { BUILTIN_HINT, BUILTINS, cardAsk, findSkill, invocationOf, skillWord } from '../../core/skills';
 import type { BoardItem, MediaItem, Project } from '../../core/types';
 import { pasteDawBlocks } from '../daw/clipboard';
 import { store, useStore } from '../store';
@@ -17,8 +17,12 @@ import { CardAudio } from './CardAudio';
 import { pl, usePlan } from './state';
 import { BadRefChip } from './RenameRef';
 import { PendingBody, ProposalBody } from './gen/PendingCard';
-import { VerdictBar } from './gen/VerdictBar';
+import { wordsIn } from '../../core/boardFold';
+import type { CardNews } from '../../core/boardNews';
+import { NewsFields, NewsStrip, NewsText } from './NewsView';
+import { CardMarks, VerdictBar, VerdictMark } from './gen/VerdictBar';
 import { useAdding } from './gen/verdict';
+import { StatusMark } from './Status';
 import type { Asset } from './blocks';
 import { AskBody, SkillFooter } from './skills/CardParts';
 import { useCompletion, type AtOption } from './skills/complete';
@@ -132,8 +136,9 @@ const swallow = (e: React.SyntheticEvent) => e.stopPropagation();
 const AtRef: React.FC<{ written: string; h: Handle; from?: string; onImage?: (src: string) => void; onLoad?: () => void }> = ({ written, h, from, onImage, onLoad }) => {
   const pic = stillOf(h.card);
   const { peek, rest, hide } = usePeek(pic);
+  const rejected = isRejected(h.card);
   return (
-    <span className="bc-at" onMouseEnter={rest} onMouseLeave={hide} title={pic || !from ? undefined : `on ${from}`}>
+    <span className={`bc-at ${rejected ? 'rejected' : ''}`} onMouseEnter={rest} onMouseLeave={hide} title={rejected ? `@${h.name} was rejected` : pic || !from ? undefined : `on ${from}`}>
       {pic ? <Pic className="bc-at-pic" src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} onMouseDown={swallow} onDoubleClick={swallow} onClick={(e) => { e.stopPropagation(); hide(); onImage?.(pic); }} /> : cardFiles(h.card).some(isAudioSrc) ? <L.AudioLines /> : null}
       @{written}
       {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={from} /> : null}
@@ -170,20 +175,19 @@ const RefChip: React.FC<{ f: Found; names: Names; onLoad?: () => void }> = ({ f,
   const page = f.here ? undefined : names.pageName(h.board);
   const { peek, rest, hide } = usePeek(pic);
   const turn = useRef(0);
+  const rejected = !!f.hit && isRejected(h.card);
   return (
-    <button className={`bc-refchip ${f.clash ? 'amb' : ''}`} onMouseEnter={rest} onMouseLeave={hide} onMouseDown={swallow} onDoubleClick={swallow}
-      title={f.clash ? `${names.why(f)}\nclick to visit them in turn` : `@${f.name}${page ? ` — on ${page}` : ''}\nclick to go to the card`}
+    <button className={`bc-refchip ${f.clash ? 'amb' : rejected ? 'rejected' : ''}`} onMouseEnter={rest} onMouseLeave={hide} onMouseDown={swallow} onDoubleClick={swallow}
+      title={f.clash ? `${names.why(f)}\nclick to visit them in turn` : `@${f.name}${page ? ` — on ${page}` : ''}${rejected ? ' — was rejected' : ''}\nclick to go to the card`}
       onClick={(e) => { e.stopPropagation(); hide(); goTo(f.clash ? f.clash[turn.current++ % f.clash.length] : h); }}>
       {f.clash ? <L.TriangleAlert /> : pic ? <Pic src={imageUrl(pic)} alt="" draggable={false} onLoad={onLoad} /> : cardFiles(h.card).some(isAudioSrc) ? <L.AudioLines /> : <L.AtSign />}
       <b>{f.name}</b>
       {f.clash ? <i>×{f.clash.length}</i> : page ? <i>{page}</i> : null}
+      {rejected ? <L.ThumbsDown className="end" /> : null}
       {peek && pic ? <RefPeek at={peek} src={imageUrl(pic)} name={h.name} from={page} /> : null}
     </button>
   );
 };
-
-/** in a request to a skill, `@card` and the song's built-ins stand for something */
-const skillWord = (name: string, calls: boolean) => calls && (isBuiltin(name) || name.toLowerCase() === 'card');
 
 /** the cards a card's words name, each once, listed at the top of the card; then the @words that stand for nothing */
 const RefList: React.FC<{ text: string; pics: string[]; place: Place; onLoad?: () => void }> = ({ text, pics, place, onLoad }) => {
@@ -223,14 +227,12 @@ const RefPeek: React.FC<{ at: DOMRect; src: string; name: string; from?: string 
   );
 };
 
-const labelKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 /** what a `[[mention]]` can point at on a board; without it (outside a board) mentions are not checked */
-export const CardLabels = React.createContext<Set<string> | null>(null);
-export const labelsOf = (cards: BoardItem[]) => new Set(cards.map((c) => labelKey(cardLabel(c))));
+export const CardLabels = React.createContext<Labels | null>(null);
 
 const NO_PICS: string[] = [];
 /** a card's text: the basic markdown (headings, bold, lists, code), #tags as chips (click filters the board), @names and [[mentions]]
- *  marked (in red when they point nowhere; `@Image1` is the card's own first picture) and, unless hidden, its images */
+ *  marked (in red when they point nowhere, or at a rejected card; `@Image1` is the card's own first picture) and, unless hidden, its images */
 export const RichText: React.FC<{ text: string; pics?: string[]; onLoad?: () => void; onImage?: (src: string) => void; hideImages?: boolean }> = ({ text, pics = NO_PICS, onLoad, onImage, hideImages }) => {
   const names = useNames();
   const place = usePlace();
@@ -272,7 +274,8 @@ export const RichText: React.FC<{ text: string; pics?: string[]; onLoad?: () => 
     s.t === 'text' ? <React.Fragment key={i}>{slashed(s.v)}</React.Fragment>
       : s.t === 'img' ? (hideImages ? null : isAudioSrc(s.src) ? <CardAudio key={i} src={s.src} label={s.alt} /> : <Img key={i} className="bc-img" src={imageUrl(s.src)} alt={s.alt} title={s.alt || undefined} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => onImage?.(s.src)} />)
         : s.t === 'tag' ? <span key={i} className={`bc-tag ${pl.get().tags.includes(s.v.toLowerCase()) ? 'on' : ''}`} onClick={(e) => { e.stopPropagation(); const t = s.v.toLowerCase(); const cur = pl.get().tags; pl.set({ tags: cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t] }); }}>#{s.v}</span>
-          : !labels || labels.has(labelKey(s.v)) ? <span key={i} className="bc-ref">{s.v}</span> : <span key={i} className="bc-bad" title={`no card on this board is called “${s.v}”`}>[[{s.v}]]</span>);
+          : labels && labelRejected(labels, s.v) ? <span key={i} className="bc-bad" title={`“${s.v}” was rejected`}>{s.v}</span>
+          : !labels || hasLabel(labels, s.v) ? <span key={i} className="bc-ref">{s.v}</span> : <span key={i} className="bc-bad" title={`no card on this board is called “${s.v}”`}>[[{s.v}]]</span>);
   const inline = (v: string): React.ReactNode => mdInline(v).map((p, i) =>
     p.t === 'bold' ? <b key={i}>{inline(p.v)}</b> : p.t === 'code' ? <code key={i} className="bc-ic">{p.v}</code> : <React.Fragment key={i}>{runs(p.v)}</React.Fragment>);
   // a line that held only pictures that are shown elsewhere leaves no gap; blank lines at either end go too
@@ -646,6 +649,12 @@ export interface CardProps {
   judge?: { board: string; id: string };
   /** in a block: its pictures / clips, which of them are on the editor timeline there, and the switch for one */
   main?: BlockAssets;
+  /** what an AI did to it that the person has not looked at yet (news.ts) */
+  news?: CardNews;
+  /** its words are shown in short (a used prompt: two lines; a long text: more), or could be and are open */
+  short?: 'prompt' | 'long' | 'open';
+  /** shows all of the words, or the short of them again */
+  onShort?: () => void;
 }
 
 export interface BlockAssets { assets: Asset[]; on: Set<string>; color?: string; toggle: (a: Asset) => void }
@@ -669,9 +678,22 @@ const MainButton: React.FC<{ main: BlockAssets; asset?: Asset }> = ({ main, asse
 /** ask a card to show one of its pictures (after "make main") */
 export const showImage = (id: string, src: string) => window.dispatchEvent(new CustomEvent('mv-card-pick', { detail: { id, src } }));
 
+/** Footage that is a video, on a card: it plays like any clip there (its light proxy; the file itself while there is none yet) */
+const FootageClip: React.FC<{ m: MediaItem; at?: number; onAt: (f: number) => void; onLoad: () => void; onOpen: () => void }> = ({ m, at, onAt, onLoad, onOpen }) => {
+  const [bad, setBad] = useState<string>(); // the proxy that did not load
+  const src = m.proxy && m.proxy !== bad ? m.proxy : m.src;
+  return (
+    <div className="bc-foot">
+      <Img key={src} className="bc-img main" src={imageUrl(src)} at={at} onAt={onAt} onLoad={onLoad} onClick={onOpen} onError={() => { if (src === m.proxy) setBad(src); }} />
+      <span className="bc-foot-name">{m.id}</span>
+    </div>
+  );
+};
+
 /** A card is a title (optional), text and pictures: the first picture big, the rest as thumbnails to switch between. A card with nothing but pictures is just the picture. Everything else is in the right-click menu. */
-const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge, main }) => {
-  const thumb = media?.thumb ? media.thumb.split('/').map(encodeURIComponent).join('/') : null;
+const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, allTags, inGroup, isRef, onDown, onEdit, onPatch, onResize, onContext, onImageMenu, onLoad, onImage, onPatchOwn, page, header, judge, main, news, short, onShort }) => {
+  const clip = media?.kind === 'video' ? media : undefined;
+  const thumb = !clip && media?.thumb ? media.thumb.split('/').map(encodeURIComponent).join('/') : null;
   const imgs = cardImages(b);
   const files = cardFiles(b);
   const audioLabels = new Map(segments(b.text ?? '').flatMap((s) => s.t === 'img' && isAudioSrc(s.src) ? [[s.src, s.alt] as const] : []));
@@ -694,17 +716,19 @@ const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, a
   const textual = showsText(b);
   const fixed = textual && typeof b.h === 'number' && b.h > 0;
   const open = usePlan((s) => s.board);
+  const wordsWere = news?.was?.text !== undefined && !editing; // (the words are shown as they were changed: all of them matter)
+  const brief = !editing && !wordsWere && (short === 'prompt' || short === 'long') ? short : undefined;
   const place = useMemo((): Place => ({ board: judge?.board ?? open, card: judge?.id ?? b.id }), [judge?.board, judge?.id, open, b.id]);
   return (
     <NameScope.Provider value={place}>
     <div
       data-id={b.id}
       data-pic={cur}
-      className={`bcard ${b.kind === 'media' ? 'k-media' : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : isApproved(b) ? 'approved' : ''} ${main?.on.size ? 'main-on' : ''}`}
+      className={`bcard ${b.kind === 'media' ? 'k-media' : ''} ${dim ? 'dim' : ''} ${selected ? 'sel' : ''} ${inGroup ? 'in-group' : ''} ${imageOnly ? 'img-only' : ''} ${isRef ? 'ref-card' : ''} ${fixed ? 'fixed-h' : ''} ${typeof b.textSize === 'number' ? 'sized' : ''} ${page ? 'pg-paged' : ''} ${news ? 'is-new' : ''} ${header ? 'pg-head' : ''} ${isRejected(b) ? 'rejected' : isApproved(b) ? 'approved' : ''} ${statusOf(b) === 'done' ? 'st-done' : ''} ${main?.on.size ? 'main-on' : ''}`}
       style={{ left: inGroup ? undefined : b.x, top: inGroup ? undefined : b.y, width: wOf(b), '--cw': `${wOf(b)}px`, height: fixed ? b.h : undefined, borderTopColor: b.color, '--bc-fs': typeof b.textSize === 'number' ? `${b.textSize}px` : undefined, '--blk': main?.color } as React.CSSProperties}
       onMouseDown={(e) => { wasSel.current = selected; onDown(e); }}
       onContextMenu={onContext}
-      onDoubleClick={(e) => { e.stopPropagation(); if (!waiting && !(e.target as HTMLElement).closest('img, button, .bc-tag')) onEdit(true); }}
+      onDoubleClick={(e) => { e.stopPropagation(); if (!waiting && !(e.target as HTMLElement).closest('img, button, .bc-tag, .bc-foot')) onEdit(true); }}
     >
       {cur ? <Img at={b.frames?.[cur]} onAt={(f) => (onPatchOwn ?? onPatch)((x) => { (x.frames ??= {})[cur] = f; })} className="bc-img main" src={imageUrl(cur)} alt={b.title ?? ''} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onClick={() => { if (wasSel.current) onImage(cur); }} onContextMenu={(e) => onImageMenu(e, cur)} /> : null}
       {imgs.length > 1 ? (
@@ -712,20 +736,26 @@ const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, a
           {imgs.map((src, i) => <Img key={src + i} className={`${src === cur ? 'on' : ''} ${main?.on.has(src) ? 'tl' : ''}`} src={imageUrl(src)} alt="" loading="lazy" draggable={false} onLoad={onLoad} onClick={() => setPickSrc(src)} onContextMenu={(e) => onImageMenu(e, src)} />)}
         </div>
       ) : null}
+      {clip ? <FootageClip m={clip} at={b.frames?.[clip.src]} onAt={(f) => (onPatchOwn ?? onPatch)((x) => { (x.frames ??= {})[clip.src] = f; })} onLoad={onLoad} onOpen={() => { if (wasSel.current) onImage(clip.src); }} /> : null}
       {thumb ? <div className="thumb"><img src={thumb} /><span>{media!.id}</span></div> : null}
+      {news && !editing ? <NewsStrip n={news} over={!!cur || !!clip || !!thumb} /> : null}
       {b.title && !editing ? <div className={`bc-title ${handleOf(b.title) ? 'named' : ''}`}>{b.title}</div> : null}
       {!editing ? audio.map((src, i) => <CardAudio key={`${src}-${i}`} src={src} label={audioLabels.get(src)} />) : null}
       {editing ? (
         <CardEditor b={b} allTags={allTags} onPatch={onPatch} onEdit={onEdit} />
       ) : (
         <>
-          {(words || inlineTags(b.text).length) && b.kind !== 'media' ? <div className="bc-fit" onMouseDown={keepScrollbar} onDoubleClick={(e) => { if (onScrollbar(e)) e.stopPropagation(); }}><RichText text={b.text!} pics={files} onLoad={onLoad} onImage={onImage} hideImages /></div> : null}
+          {news?.was ? <NewsFields n={news} b={b} /> : null}
+          {(words || inlineTags(b.text).length) && b.kind !== 'media' && !(brief === 'prompt' && b.title) ? <div className={`bc-fit ${brief ? `brief ${brief}` : ''}`} onMouseDown={keepScrollbar} onDoubleClick={(e) => { if (onScrollbar(e)) e.stopPropagation(); }}>
+            {wordsWere ? <NewsText n={news!} b={b}><RichText text={b.text!} pics={files} onLoad={onLoad} onImage={onImage} hideImages /></NewsText> : <RichText text={b.text!} pics={files} onLoad={onLoad} onImage={onImage} hideImages />}
+          </div> : null}
+          {short && !wordsWere && onShort ? <button className="bc-more" title={brief ? 'show all of the text' : 'show it in short'} onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onShort(); }}>{brief ? <><L.ChevronRight />{brief === 'prompt' ? 'prompt' : 'the rest'} · {wordsIn(b)} words</> : <><L.ChevronDown />in short</>}</button> : null}
           {extraTags.length ? <div className="bc-tags-row">{extraTags.map((t) => <span key={t} className="bc-tag" onClick={(e) => { e.stopPropagation(); const f = pl.get().tags; pl.set({ tags: f.includes(t) ? f.filter((x) => x !== t) : [...f, t] }); }}>#{t}</span>)}</div> : null}
           {b.proposal ? <ProposalBody b={b} /> : b.gen ? <PendingBody b={b} /> : asking ? (judge ? <AskBody b={b} at={judge} /> : <div className="bc-text dim">waiting for answers…</div>) : !b.text && !b.title && !files.length && !thumb && b.kind !== 'media' ? <div className="bc-text dim">double-click to write…</div> : null}
         </>
       )}
       {/* the cards the text refers to, at the foot of the card */}
-      {b.text && b.kind !== 'media' ? <RefList text={b.text} pics={files} place={place} onLoad={onLoad} /> : null}
+      {b.text && b.kind !== 'media' && !brief ? <RefList text={b.text} pics={files} place={place} onLoad={onLoad} /> : null}
       {made.length && !editing ? <VerdictBar b={b} at={judge!} files={made} /> : null}
       {judge && !editing ? <SkillFooter b={b} at={judge} /> : null}
       {page ? (
@@ -733,7 +763,13 @@ const CardViewBase: React.FC<CardProps> = ({ b, media, selected, dim, editing, a
           <L.Layers /> {page.count}
         </button>
       ) : null}
-      {editing ? null : <CopyCard b={b} at={judge} current={cur} />}
+      {editing ? null : (
+        <div className={`bc-corner ${cur || clip ? 'on-pic' : ''}`}>
+          <CopyCard b={b} at={judge} current={cur} />
+          {judge ? <CardMarks b={b} at={judge} /> : null}
+          {judge ? <StatusMark b={b} at={judge} /> : null}
+        </div>
+      )}
       {main && !editing ? <MainButton main={main} asset={main.assets.find((a) => a.src === cur) ?? (b.kind === 'media' ? main.assets[0] : undefined)} /> : null}
       {header ? null : <Handles sides={Object.keys(EDGES)} title={textual ? 'drag any edge to resize; taller than the text = automatic height' : 'drag any edge to resize'} onResize={onResize} />}
     </div>
@@ -773,6 +809,8 @@ export const RefDot: React.FC<{ b: BoardItem; no: number; missing: boolean; titl
 /** A group: a border (and optional label) around cards that are laid out for you — vertical, horizontal, or a mosaic packed inside its width. */
 export const GroupView: React.FC<{
   b: BoardItem;
+  /** the board it is on */
+  board: string;
   selected: boolean;
   editing: boolean;
   over: boolean;
@@ -786,7 +824,8 @@ export const GroupView: React.FC<{
   onLayout?: () => void;
   /** placed by the auto layout of the board or frame it is in (not by its own x / y) */
   placed?: boolean;
-}> = ({ b, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onLayout, placed }) => {
+}> = ({ b, board, selected, editing, over, children, onDown, onEdit, onPatch, onResize, onContext, onLayout, placed }) => {
+  const status = statusOf(b), verdict = verdictOf(b);
   const layout = b.layout === 'h' || b.layout === 'wrap' ? b.layout : 'v';
   const body = useRef<HTMLDivElement>(null);
   const last = useRef('');
@@ -834,7 +873,7 @@ export const GroupView: React.FC<{
   return (
     <div
       data-id={b.id}
-      className={`bgroup l-${layout} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${placed ? 'placed' : ''}`}
+      className={`bgroup l-${layout} ${selected ? 'sel' : ''} ${over ? 'over' : ''} ${placed ? 'placed' : ''} ${status === 'done' ? 'st-done' : ''} ${verdict ?? ''}`}
       style={{ left: placed ? undefined : b.x, top: placed ? undefined : b.y, width: layout === 'wrap' ? b.w ?? GROUP_W : undefined }}
       onMouseDown={(e) => { if (own(e)) onDown(e); }}
       onContextMenu={(e) => { if (own(e)) onContext(e); }}
@@ -844,7 +883,7 @@ export const GroupView: React.FC<{
         <input className="bg-label" autoFocus placeholder="label (optional)" defaultValue={b.title ?? ''}
           onBlur={(e) => { onPatch((x) => { x.title = e.target.value.trim() || undefined; }); onEdit(false); }}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur(); }} />
-      ) : b.title ? <div className="bg-label">{b.title}</div> : null}
+      ) : b.title || status || verdict ? <div className="bg-label"><VerdictMark b={b} at={{ board, id: b.id }} /><StatusMark b={b} at={{ board, id: b.id }} />{b.title}</div> : null}
       <div className="bg-body" ref={body}>{children}</div>
       {!React.Children.count(children) ? <div className="bg-empty dim">empty — drag cards in</div> : null}
       {layout === 'wrap' ? <Handles sides={['w', 'e', 'se']} title="drag to change the width" onResize={onResize} /> : null}

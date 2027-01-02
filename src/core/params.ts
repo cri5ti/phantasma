@@ -22,8 +22,12 @@ export interface ParamDef {
   media?: 'image' | 'video' | 'any';
   /** edited by a dedicated UI (e.g. the mesh overlay), not listed in the generic inspector groups */
   hidden?: boolean;
+  /** the slider moves by ratios, not amounts (frequencies, times): needs min > 0 */
+  log?: boolean;
   /** no audio / beat modulation (the value must be known from the keys alone) */
   noMod?: boolean;
+  /** a rate: evalParams also gives `<key>Phase`, its keys added up from time 0 (so that changing it doesn't jump the motion) */
+  integrate?: boolean;
   /** a new key takes the easing of the stretch it lands in (else linear), so adding one leaves the curve as it was */
   inheritEase?: boolean;
 }
@@ -224,8 +228,23 @@ export type Values = Record<string, any>;
 
 export function evalParams(map: ParamMap, defs: ParamDef[], ctx: EvalCtx): Values {
   const out: Values = {};
-  for (const d of defs) out[d.key] = evalParam(map[d.key], d, ctx);
+  for (const d of defs) {
+    out[d.key] = evalParam(map[d.key], d, ctx);
+    if (d.integrate) out[`${d.key}Phase`] = integralAt(map[d.key], ctx.t, Number(d.default) || 0);
+  }
   return out;
+}
+
+/** the area under a number's keys from 0 to t (a still value: value × t). Midpoints: exact on holds and linear stretches */
+export function integralAt(raw: ParamValue | undefined, t: number, fallback: number): number {
+  if (!isAnimated(raw) || !raw.$k?.length) return Number(baseAt(raw, t, fallback)) * t;
+  const cuts = [0, ...sortedKeys(raw).map((k) => k.t).filter((k) => k > 0 && k < t), t];
+  let sum = 0;
+  for (let c = 1; c < cuts.length; c++) {
+    const a = cuts[c - 1], h = (cuts[c] - a) / 32;
+    for (let i = 0; i < 32; i++) sum += Number(baseAt(raw, a + (i + 0.5) * h, fallback)) * h;
+  }
+  return sum;
 }
 
 export function defaults(defs: ParamDef[]): ParamMap {

@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import type { OutputInfo } from '../src/core/gen';
+import { tool } from './settings';
 
 /** by file, size and time: the history asks about the same ones again and again */
 const known = new Map<string, Promise<OutputInfo>>();
@@ -17,7 +18,7 @@ export async function measure(file: string): Promise<OutputInfo | undefined> {
 
 function probe(file: string, bytes: number): Promise<OutputInfo> {
   return new Promise((ok) => {
-    execFile('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', file], { timeout: 15_000 }, (err, out) => {
+    execFile(tool('ffprobe'), ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', file], { timeout: 15_000 }, (err, out) => {
       if (err) return ok({ bytes });
       try {
         const j = JSON.parse(String(out));

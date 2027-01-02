@@ -3,18 +3,14 @@
 import * as L from 'lucide-react';
 import React from 'react';
 import { ratioOf, type ParamSpec, type Shape } from '../../../core/gen';
+import { Ratio, ShapePicker } from './ShapePicker';
 
 type Set = (name: string, value: unknown) => void;
-
-/** a little rectangle of a proportion */
-export const Ratio: React.FC<{ r: number; box?: number }> = ({ r, box = 18 }) => (
-  <i className="gb-ratio" style={{ width: r >= 1 ? box : Math.max(4, box * r), height: r >= 1 ? Math.max(4, box / r) : box }} />
-);
 
 const shapes = (p: ParamSpec) => {
   const o = p.options ?? [];
   const known = o.filter((x) => ratioOf(x)).length;
-  return (p.type === 'size' || /aspect|^size$/.test(p.key)) && known >= 2 && known >= o.length - 2 && o.length <= 16;
+  return (p.type === 'size' || /aspect|^size$/.test(p.key)) && known >= 2 && known >= o.length - 2;
 };
 
 const Control: React.FC<{ p: ParamSpec; value: unknown; set: Set }> = ({ p, value, set }) => {
@@ -33,12 +29,7 @@ const Control: React.FC<{ p: ParamSpec; value: unknown; set: Set }> = ({ p, valu
   }
   if ((p.type === 'enum' || p.type === 'size') && p.options?.length) {
     if (shapes(p)) {
-      return (
-        <span className="gb-seg shapes">
-          {p.options.map((o) => { const r = ratioOf(o); return <button key={String(o)} className={state(o)} onClick={() => pick(o)} title={String(o)}><span className="box">{r ? <Ratio r={r} /> : <L.Wand />}</span><small>{String(o)}</small></button>; })}
-          {p.custom ? typed(/aspect/.test(p.key) ? 'W:H' : 'W×H') : null}
-        </span>
-      );
+      return <ShapePicker p={p} state={state} pick={pick} typed={p.custom ? typed(/aspect/.test(p.key) ? 'W:H' : 'W×H') : null} />;
     }
     if (p.options.length <= 6 && p.options.every((o) => String(o).length <= 14)) {
       return <span className="gb-seg">{p.options.map((o) => <button key={String(o)} className={state(o)} onClick={() => pick(o)}>{String(o)}</button>)}{p.custom ? typed('other') : null}</span>;

@@ -31,8 +31,8 @@ export interface KeySpec {
   hole: number;
 }
 
-/** editor only: look at one green screen effect of a clip — what goes into it (to pick the colour) or its matte */
-export interface KeyView { id: string; fx: string; view: 'pick' | 'matte' }
+/** editor only: look at one green screen or replace colour effect of a clip — what goes into it (to pick the colour `param`) or what it selects */
+export interface KeyView { id: string; fx: string; view: 'pick' | 'matte'; param?: string }
 
 /** the same as the `out` shader's despill, for pixels coloured elsewhere (a morph layer's refined cut) */
 export function despill(r: number, g: number, b: number, s: KeySpec): [number, number, number] {

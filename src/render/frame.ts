@@ -9,6 +9,8 @@ import { morphPair, rigIdOf, drawMorph, type MorphPair } from '../gen/morph';
 import { morphKeys } from '../gen/keyedPicture';
 import { smoothCut, smoothCutAvailable, type SmoothQuality } from '../gen/smoothCut';
 import { applyTransition, shaderError, shaderInfo } from '../gen/userShaders';
+import { htmlRequest, isHtmlId } from '../gen/htmlGen';
+import { getGen } from '../gen/registry';
 import { effectsOf, isPrecomposed } from '../core/effects';
 import { evalParams, parseColor } from '../core/params';
 import { during, nearFrame } from '../core/frames';
@@ -24,6 +26,7 @@ import {
 import type { KeyView } from '../comp/chromaKey';
 import { buildMask, commonAt, drawGen, evalCtx, frameCtx, scratch, type Env } from '../comp/draw';
 import { effectPad, layerEffects, NO_SIDES, runEffects, type Step } from '../comp/effects';
+import { screenPin } from '../comp/effects/screen';
 import { CADENCE_BUDGET, cadenceEffect, cadenceSamples } from '../comp/effects/cadence';
 import { applyMotionBlur, genPlacement, mediaPlacement, MOTION_PARAMS, motionEffect, planBlur } from '../comp/effects/motion';
 import { feedbackFrame } from '../comp/feedback';
@@ -31,6 +34,7 @@ import { cssOps, gradeOps, type LookOp } from './look';
 import { setSourceFrame } from './sourceFrames';
 import { reportProblem } from './problems';
 import { sizeOf, type Buf, type Compositor, type Tex } from './gl';
+import { compOutput } from '../core/output';
 
 /** nesting deeper than this renders nothing (guards against comp loops) */
 export const MAX_DEPTH = 6;
@@ -71,7 +75,13 @@ const blendOf = (l: Layer) => l.blend ?? 'normal';
 
 // ---- what a frame needs loaded ------------------------------------------------------------------------------------
 
-export interface Need { kind: 'video' | 'image'; url: string; t: number }
+export interface Need {
+  kind: 'video' | 'image' | 'html';
+  url: string;
+  t: number;
+  /** html: what the picture is of (the generator finds it by this) */
+  key?: string;
+}
 
 /** the key a clip's decoded picture is found by */
 export const needKey = (url: string, t: number) => `${url}|${t.toFixed(5)}`;
@@ -103,7 +113,7 @@ function ranOut(l: Layer, env: Env, item: MediaItem): boolean {
 
 export const absolute = (u: string) => (typeof location !== 'undefined' ? new URL(u, location.href).href : u);
 
-type SourceOpts = { useProxies: boolean; asset: (p: string) => string };
+type SourceOpts = { useProxies: boolean; asset: (p: string) => string; /** output px per stage px of generator pictures (html clips are taken at the density it asks for) */ genScale?: number };
 const atTime = (env: Env, t: number): Env => t === env.t ? env : { ...env, t };
 const exposures = (layer: Layer, env: Env) => cadenceSamples(layer, evalCtx(env, layer), env.fps, env.cadenceBudget);
 
@@ -131,6 +141,12 @@ export function collectNeeds(c: { tracks: Comp['tracks']; layers: Layer[] }, env
       // (a precomposed composition draws its clips without the key view: drawCompLayer)
       const opts = isPrecomposed(l) ? { ...o, keyView: null } : o;
       for (const f of compExposures(l, env)) collectNeeds(f.sub, f.inner, opts, out);
+      continue;
+    }
+    if (l.kind === 'gen' && isHtmlId(l.gen)) {
+      const g = getGen(l.gen);
+      const r = g && htmlRequest(l.gen, evalParams(l.params, g.params, evalCtx(env, l)), env.t - l.start, env.W, env.H, o.genScale ?? 1);
+      if (r) out.set(r.url, { kind: 'html', url: r.url, t: 0, key: r.key });
       continue;
     }
     const item = l.media ? env.media.get(l.media) : undefined;
@@ -423,7 +439,8 @@ function drawGenLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerAr
   const tex = o.gl.upload(`gen:${layer.id}`, canvas);
   const stage = { x: 0, y: 0, w: env.W, h: env.H };
   // motion blurred: the picture is on the stage already, camera included; the look's blur is then in stage px
-  const place = blur ? ([1, 0, 0, 0, 1, 0, 0, 0, 1] as Mat3) : mul3(camOf(cam, c.depth, env.W, env.H), turnOnly(c, env.W, env.H));
+  const pin = blur ? null : screenPin(layer, ec, env);
+  const place = blur ? ([1, 0, 0, 0, 1, 0, 0, 0, 1] as Mat3) : mul3(camOf(cam, c.depth, env.W, env.H), pin ? mul3(pin, turnOnly(c, env.W, env.H)) : turnOnly(c, env.W, env.H));
   const lk = look ? NO_LOOK : lookOf(c, fx.filters, blur ? c.blur * Math.abs(c.scale) : c.blur);
   return placeOnto(acc, o, tex, stage, place, lk, { opacity, blend: look || alone ? 'normal' : blendOf(layer), slot: layer.id });
 }
@@ -516,7 +533,8 @@ function drawMediaLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: Layer
   const tex = (pic.img === src || pic.img === input) && src instanceof ImageBitmap
     ? o.gl.stillTexture(absolute(o.asset(item.src)), src)
     : o.gl.upload(`media:${layer.id}`, pic.img, pic.w > out.w * o.scale * Math.abs(c.scale) * 1.5);
-  let M = mul3(camOf(cam, c.depth, env.W, env.H), layerHomography(c as LayerXform, env.W, env.H));
+  const pin = screenPin(layer, ec, env);
+  let M = mul3(camOf(cam, c.depth, env.W, env.H), pin ? mul3(pin, layerHomography(c as LayerXform, env.W, env.H)) : layerHomography(c as LayerXform, env.W, env.H));
   // mirrored about the stage centre
   if (m.flipX) M = mul3(M, [-1, 0, env.W, 0, 1, 0, 0, 0, 1]);
   // the clip's blur is in its own units, before its scale (as the page did it)
@@ -637,8 +655,9 @@ export function compFrame(layer: Layer, env: Env, ec: ReturnType<typeof evalCtx>
     : nearFrame(into < 0 ? Math.max(0, off + into) : off + (loop ? nearFrame(into, fps) % period : into), fps);
   // the parent clock runs `dt` ahead of the comp's: song-time views shift by it
   const dt = env.t - local;
+  const size = compOutput(env.project!, sub); // (its own, else the project's; its frames are the playing timeline's)
   const inner: Env = {
-    ...env, t: local, layers: sub.layers, depth: depth + 1, camAt: undefined,
+    ...env, W: size.width, H: size.height, t: local, layers: sub.layers, depth: depth + 1, camAt: undefined,
     warp: remap ? sourceRate(layer, env.t) * (env.warp ?? 1) : env.warp,
     audio: env.audio?.shifted(dt) ?? null, tempo: env.tempo.shifted(dt), lyrics: shiftLyrics(env.lyrics, dt),
   };
@@ -657,8 +676,8 @@ function compExposures(layer: Layer, env: Env) {
 }
 
 /**
- * A composition placed as a clip: its clips drawn on the comp's local clock into a picture the size of the stage (its
- * background inside), which then gets this clip's look, transform, opacity, blend and masks. A precomposed one also
+ * A composition placed as a clip: its clips drawn on the comp's local clock into a picture of the comp's own size (its
+ * background inside), which is fitted into the stage (Fit, Focus) and then gets this clip's look, transform, opacity, blend and masks. A precomposed one also
  * goes through the clip's pixel effects and motion blur, like footage.
  */
 function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerArgs, o: DrawOpts): Buf {
@@ -678,16 +697,20 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
     return { tex: buf, owned: buf };
   })!;
   const inner = average.owned!;
+  // its picture, and where that sits on the stage
+  const own = { W: frames[0].inner.W, H: frames[0].inner.H };
   const stage = { x: 0, y: 0, w: env.W, h: env.H };
+  const rect = mediaRect(evalParams(layer.params, COMP_PARAMS, ec), own.W, own.H, env.W, env.H);
   const mask = look ? null : buildMask(layer, below, env, o.maskScale);
   const maskM = maskMatrix(cam, c.depth, env, o.scale);
   const blendMode = look || alone ? 'normal' : blendOf(layer);
-  const M = mul3(camOf(cam, c.depth, env.W, env.H), layerHomography(c as LayerXform, env.W, env.H));
+  const pin = screenPin(layer, ec, env);
+  const M = mul3(camOf(cam, c.depth, env.W, env.H), pin ? mul3(pin, layerHomography(c as LayerXform, env.W, env.H)) : layerHomography(c as LayerXform, env.W, env.H));
   const mfx = pre && !look ? motionEffect(layer) : undefined;
   const mv = mfx ? evalParams(mfx.params, MOTION_PARAMS, ec) : null;
-  const blur = mv ? planBlur({ t: env.t, fps: env.fps, v: mv, at: mediaPlacement(layer, env, cam, !!mv.camera, stage, false), W: env.W, H: env.H, k: o.genScale }) : null;
+  const blur = mv ? planBlur({ t: env.t, fps: env.fps, v: mv, at: mediaPlacement(layer, env, cam, !!mv.camera, rect, false), W: env.W, H: env.H, k: o.genScale }) : null;
   if (!pre || (!fx.pixel.length && !blur && !look)) {
-    const out = placeOnto(acc, o, inner, stage, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
+    const out = placeOnto(acc, o, inner, rect, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
     gl.release(inner);
     return out;
   }
@@ -696,7 +719,7 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
   gl.release(inner);
   const g = scratch(`${layer.id}:pre`, snap.width, snap.height);
   g.drawImage(snap, 0, 0);
-  effectsOnCanvas(g.canvas, layer, env, fx.pixel, look === 'matte');
+  effectsOnCanvas(g.canvas, layer, { ...env, ...own }, fx.pixel, look === 'matte');
   if (look) setSourceFrame(layer.id, g.canvas, g.canvas.width, g.canvas.height);
   if (blur) {
     const placed = applyMotionBlur(g.canvas, g.canvas.width, g.canvas.height, blur);
@@ -704,5 +727,5 @@ function drawCompLayer(acc: Buf, { layer, below, env, cam, tmul, alone }: LayerA
     return placeOnto(acc, o, tex, stage, [1, 0, 0, 0, 1, 0, 0, 0, 1], lookOf(c, fx.filters, c.blur * Math.abs(c.scale)), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
   }
   const tex = gl.upload(`pre:${layer.id}`, g.canvas);
-  return placeOnto(acc, o, tex, stage, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
+  return placeOnto(acc, o, tex, rect, M, look ? NO_LOOK : lookOf(c, fx.filters, c.blur), { opacity, blend: blendMode, mask, maskM, slot: layer.id });
 }

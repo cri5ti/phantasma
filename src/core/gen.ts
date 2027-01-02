@@ -2,16 +2,17 @@
 // request ("spec") the editor builds, jobs, and the prompt expansion — `@card` (the selected cards), `@name` (cards
 // titled @name) and [[Title]] are replaced by the cards' words, and their pictures become the request's references.
 // Spec: design/generate.md
-import { maskCode } from './cardMarkdown';
+import { maskCode, PIC_LINK, picLinks } from './cardMarkdown';
 import { cardLabel, outgoing } from './lyricBoard';
-import { boardCards, cardFiles, cardImages, cardTags, commonFrame, handleOf, isAudioSrc, isBox, isVideoSrc, mentionSplit, promptText, refTarget, withMembers } from './plan';
+import { boardCards, boardsOf, cardFiles, cardTags, commonFrame, handleOf, isAudioSrc, isBox, isVideoSrc, mentionSplit, ownText, promptText, refTarget, withMembers } from './plan';
 import { namesOf, type Names, type Place } from './planNames';
+import { shotsOn } from './shots';
 import type { SkillSpec } from './skills';
 import type { BoardItem, Project, SkillQuestion } from './types';
 
-export type GenWhat = 'text' | 'image' | 'video';
-export const GEN_WHATS: GenWhat[] = ['text', 'image', 'video'];
-export type GatewayId = 'openai' | 'anthropic' | 'apimart' | 'local' | 'sdxl' | 'fake';
+export type GenWhat = 'text' | 'image' | 'video' | 'audio';
+export const GEN_WHATS: GenWhat[] = ['text', 'image', 'video', 'audio'];
+export type GatewayId = 'openai' | 'anthropic' | 'apimart' | 'local' | 'sdxl' | 'kandinsky' | 'elevenlabs' | 'chatgpt' | 'fake';
 export type Media = 'image' | 'video' | 'audio';
 /** what a reference picture / clip is used as */
 export type RefRole = 'reference' | 'first_frame' | 'last_frame' | 'mask' | 'video' | 'audio' | 'off';
@@ -62,6 +63,10 @@ export interface ModelInfo {
   /** the endpoint the model is called on */
   endpoint?: string;
   note?: string;
+  /** the page that documents it */
+  docs?: string;
+  /** its parameters were entered by hand, not read from the API: the warning to show with them */
+  manual?: string;
   /** how its prompts name a reference (`@Image1` unless it says otherwise) */
   tagStyle?: TagStyle;
 }
@@ -92,6 +97,8 @@ export interface GenRef {
 export interface Cost {
   usd?: number;
   credits?: number;
+  /** ElevenLabs credits: its own unit, never added to `credits` */
+  elevenCredits?: number;
   /** the final charge may differ */
   estimated?: boolean;
   note?: string;
@@ -126,10 +133,14 @@ export interface GenSpec {
   /** a skill run (design/skills.md): `prompt` is the request and its references; the answer is cards, or questions */
   skill?: SkillSpec;
   /** the board and the cards `@card` stood for, to set them up again */
-  from?: { board: string; cards: string[] };
+  from?: { board: string; cards: string[]; /** the cards its words name (Expansion.direct) */ named?: { board: string; card: string }[]; /** every card that fed it (Expansion.usedCards) */ used?: { board: string; card: string }[] };
+  /** what to call the result's file (mediaName; taken: a few random characters are added) */
+  name?: string;
   /** references in the words that point nowhere, as written (shown in red) */
   invalid?: string[];
   tagStyle?: TagStyle;
+  /** audio: the voice id of each speaker named in the prompt, by name in capitals (`voiceCards`) */
+  voices?: Record<string, string>;
 }
 
 export interface PreviewRef extends GenRef {
@@ -268,20 +279,25 @@ export function sizeText(r: GenRow): string {
   else if (r.shape.width && r.shape.height) parts.push(`≈ ${r.shape.width}×${r.shape.height}`);
   else parts.push(...[r.shape.resolution, r.shape.aspect].filter((x): x is string => !!x));
   const secs = m?.seconds ?? (r.what === 'video' ? r.shape.duration : undefined);
-  if (r.what === 'video' && secs) parts.push(`${+secs.toFixed(1)} s`);
+  if ((r.what === 'video' || r.what === 'audio') && secs) parts.push(`${+secs.toFixed(1)} s`);
   const bytes = files.reduce((n, o) => n + (o.info?.bytes ?? 0), 0);
   if (bytes) parts.push(bytesText(bytes));
   if (files.length > 1) parts.push(`${files.length} files`);
   return parts.join(' · ');
 }
 
+export const hasPrice = (c: Cost | undefined) => c?.usd !== undefined || c?.credits !== undefined || c?.elevenCredits !== undefined;
+
 /** the price to show for a generation: what was charged, else — unless it failed — what was quoted, marked estimated */
 export function costShown(r: Pick<GenRow, 'cost' | 'estimate' | 'status'>): Cost | undefined {
-  const priced = (c: Cost | undefined) => c?.usd !== undefined || c?.credits !== undefined;
+  const priced = (c: Cost | undefined) => hasPrice(c);
   if (priced(r.cost)) return r.cost;
   if ((r.status === 'done' || isGenActive(r)) && priced(r.estimate)) return { ...r.estimate, estimated: true };
   return r.cost;
 }
+
+/** no price to miss: made on this machine, or in the person's own ChatGPT plan */
+const UNPRICED = new Set<GatewayId>(['local', 'sdxl', 'kandinsky', 'chatgpt']);
 
 /** what the listed generations are known to have been charged; the fake gateway's money is not counted */
 export function spentOn(rows: GenRow[]) {
@@ -290,7 +306,7 @@ export function spentOn(rows: GenRow[]) {
     if (r.gateway === 'fake') { fake++; continue; }
     usd += r.cost?.usd ?? 0;
     credits += r.cost?.credits ?? 0;
-    if (r.status === 'done' && r.gateway !== 'local' && r.gateway !== 'sdxl' && r.cost?.usd === undefined && r.cost?.credits === undefined) unknown++;
+    if (r.status === 'done' && !UNPRICED.has(r.gateway) && !hasPrice(r.cost)) unknown++;
   }
   return { usd, credits, unknown, fake };
 }
@@ -346,7 +362,7 @@ export function ratioOf(v: unknown): number | undefined {
 }
 
 /** the long edge a resolution name stands for, roughly */
-const LONG_EDGE: Record<string, number> = { '480p': 854, '540p': 960, '720p': 1280, '768p': 1366, '1080p': 1920, '2k': 2048, '4k': 3840, '1k': 1024, '0.5k': 512 };
+const LONG_EDGE: Record<string, number> = { '480p': 854, '540p': 960, '720p': 1280, '768p': 1366, '1080p': 1920, '2k': 2048, '4k': 3840, '8k': 7680, '1k': 1024, '0.5k': 512 };
 
 /** size, aspect, resolution and length as the parameters say them (pixels are approximate for resolution names) */
 export function shapeOf(params: Record<string, unknown>): Shape {
@@ -457,10 +473,64 @@ export const fmtCost = (c: Cost | undefined): string => {
   const parts: string[] = [];
   if (c.usd !== undefined) parts.push(`$${c.usd < 0.01 && c.usd > 0 ? c.usd.toFixed(4) : c.usd.toFixed(c.usd < 1 ? 3 : 2)}`);
   if (c.credits !== undefined) parts.push(`${+c.credits.toFixed(c.credits < 0.1 ? 4 : 2)} credits`);
+  if (c.elevenCredits !== undefined) parts.push(`${c.elevenCredits.toLocaleString('en')} ElevenLabs credits`);
   return parts.length ? `${c.estimated ? '≈ ' : ''}${parts.join(' · ')}` : c.note ?? '';
 };
 export const timesCost = (c: Cost | undefined, n: number): Cost | undefined =>
-  c && n > 1 ? { ...c, usd: c.usd === undefined ? undefined : c.usd * n, credits: c.credits === undefined ? undefined : c.credits * n } : c;
+  c && n > 1 ? { ...c, elevenCredits: c.elevenCredits === undefined ? undefined : c.elevenCredits * n, usd: c.usd === undefined ? undefined : c.usd * n, credits: c.credits === undefined ? undefined : c.credits * n } : c;
+
+// ---- spoken lines (audio) -------------------------------------------------------------------------------------------
+// A dialogue is written one turn a line, `NAME: [tag] words`. A speaker's voice is the `voice_id` in the metadata of
+// the card titled with that name (`@Daniel`): a `voice_id: …` line in its words, or in its metadata. A take names it
+// `@Daniel:` (or plainly `DANIEL:`); in an audio prompt a voice card only gives its name and voice, never its words.
+
+/** one person's turn: what is said, by whom, in which voice */
+export interface Turn { speaker?: string; text: string; voice?: string }
+
+const speakerKey = (s: string) => s.replace(/^@/, '').trim().toUpperCase();
+
+export const voiceIdOf = (c: Pick<BoardItem, 'meta' | 'text'>): string | undefined =>
+  /^[ \t]*voice_?id[ \t]*[:=][ \t]*([A-Za-z0-9_-]{2,})[ \t]*$/im.exec(c.text ?? '')?.[1] ?? (c.meta?.voice_id?.trim() || undefined);
+
+/** the card that gives each speaker their voice; a card on `boardId` wins over one elsewhere, and those of
+ *  other boards that are local only are left out */
+function speakerCards(project: Pick<Project, 'plan'>, boardId: string): Record<string, { id: string; board: string; card: BoardItem }> {
+  const out: Record<string, { id: string; board: string; card: BoardItem }> = {};
+  const boards = boardsOf(project).filter((b) => !b.local || b.id === boardId).map((b) => b.id).sort((a, b) => Number(b === boardId) - Number(a === boardId));
+  for (const b of boards) for (const c of boardCards(project, b) ?? []) {
+    const id = voiceIdOf(c);
+    const name = speakerKey(handleOf(c.title) ?? c.title ?? '');
+    if (id && name && !out[name]) out[name] = { id, board: b, card: c };
+  }
+  return out;
+}
+/** every voice the project's cards name, by speaker */
+export const voiceCards = (project: Pick<Project, 'plan'>, boardId: string): Record<string, string> =>
+  Object.fromEntries(Object.entries(speakerCards(project, boardId)).map(([name, v]) => [name, v.id]));
+
+/** `DANIEL:`, `**DANIEL:**`, `MARCUS (ON CALL):` */
+const SPEAKER = /^\s*(?:\*\*)?\s*@?([\p{L}][\p{L}\p{N} .'_-]{0,30}?)(?:\s*\([^)]*\))?\s*(?:\*\*)?\s*:(?:\*\*)?\s*(.*)$/u;
+
+/** a prompt as turns. A name counts as a speaker when a voice card has it, or it is written with @ or in capitals;
+ *  other lines go on with the turn before them. Headings and lines of #tags are not spoken. */
+export function dialogueTurns(prompt: string, voices: Record<string, string>): Turn[] {
+  const out: Turn[] = [];
+  for (const raw of prompt.split('\n')) {
+    const line = raw.trim();
+    if (!line || /^#{1,6}\s/.test(line) || /^(#[\p{L}\p{N}_/-]+\s*)+$/u.test(line)) continue;
+    const m = SPEAKER.exec(line);
+    const speaker = m && (voices[speakerKey(m[1])] || /^\s*(?:\*\*)?\s*@/.test(line) || m[1] === m[1].toUpperCase()) ? speakerKey(m[1]) : undefined;
+    if (speaker) out.push({ speaker, text: m![2].trim(), voice: voices[speaker] });
+    else if (out.length) out[out.length - 1].text = `${out[out.length - 1].text} ${line}`.trim();
+    else out.push({ text: line });
+  }
+  return out.filter((t) => t.text);
+}
+
+/** the voices of the speakers a prompt names: what travels with the request */
+export function voicesIn(prompt: string, all: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(dialogueTurns(prompt, all).flatMap((t) => (t.speaker && t.voice ? [[t.speaker, t.voice]] : [])));
+}
 
 // ---- references -------------------------------------------------------------------------------------------------
 
@@ -507,6 +577,16 @@ export function assignRoles(refs: { src: string; from: string }[], slots: RefSlo
     }
     return { src: r.src, from: r.from, role };
   });
+}
+
+/** what is wrong with the uses an agent asked for, by path: a path the request does not have (a picture's path changes when it is filed in
+ *  another folder), or a use the model has no place for. Undefined: nothing */
+export function badRoles(asked: (readonly [src: string, role: RefRole])[], refs: GenRef[], slots: RefSlot[], model: string): string | undefined {
+  const lost = asked.filter(([src]) => !refs.some((r) => r.src === src));
+  if (lost.length) return `roles: ${lost.map(([src, role]) => `"${src}" (${role})`).join(', ')} is not a picture or clip of this request, so it would not be used. The request has: ${refs.map((r) => `${r.src} (from ${r.from})`).join(', ') || 'no references'}. A path changes when the file is moved to another folder: use the ones listed here.`;
+  const odd = asked.filter(([src, role]) => refs.find((r) => r.src === src)!.role !== role);
+  if (!odd.length) return undefined;
+  return `roles: ${odd.map(([src, role]) => `${model} does not take ${src} as ${role} (for ${mediaOf(src)}s it takes: ${rolesFor(slots, mediaOf(src)).join(', ') || 'nothing'})`).join('; ')}`;
 }
 
 /** the roles whose files the prompt can point at by number (a frame is just “the first frame”) */
@@ -558,16 +638,16 @@ export function noteMarks(text: string, own: string[], missing = (name: string) 
 
 /** where in a card's words the @words that stand for nothing are (those `noteMarks` shows as bad): no card of the name is
  *  seen from `place`, and it is not one of the card's own `own` files by number. Code, pictures and [[links]] are left be. */
-export function unresolvedRefs(text: string, own: string[], names: Names, place: Place): { at: number; name: string }[] {
+export function unresolvedRefs(text: string, own: string[], names: Names, place: Place): { at: number; name: string; why: string }[] {
   if (!text.includes('@')) return [];
-  const masked = maskCode(text).replace(/!\[[^\]\n]*\]\([^)\s]+\)|\[\[[^\]\n]{1,80}\]\]/g, (m) => '\uE000'.repeat(m.length));
-  const out: { at: number; name: string }[] = [];
+  const masked = maskCode(text).replace(new RegExp(`${PIC_LINK}|\\[\\[[^\\]\\n]{1,80}\\]\\]`, 'g'), (m) => '\uE000'.repeat(m.length));
+  const out: { at: number; name: string; why: string }[] = [];
   let at = 0;
   for (const p of mentionSplit(masked, names.visible(place))) {
     if (p.t === 'at') { at += p.v.length + 1; continue; }
     let inner = 0;
-    for (const m of noteMarks(p.v, own)) {
-      if (m.t === 'bad') out.push({ at: at + inner, name: m.v.slice(1) });
+    for (const m of noteMarks(p.v, own, names.missing)) {
+      if (m.t === 'bad') out.push({ at: at + inner, name: m.v.slice(1), why: m.why ?? names.missing(m.v.slice(1)) });
       inner += m.v.length;
     }
     at += p.v.length;
@@ -608,6 +688,8 @@ export interface Expansion {
   used: string[];
   /** those cards, where they are */
   usedCards: { board: string; card: string }[];
+  /** the ones the words themselves name (`@card` too), not what those bring in */
+  direct: { board: string; card: string }[];
   invalid: Invalid[];
 }
 
@@ -621,6 +703,8 @@ export interface ExpandOpts {
   /** name cards and their pictures by the number each file has in this request (`@char1` → `@Image3`). Default on */
   reindex?: boolean;
   tagStyle?: TagStyle;
+  /** an audio request: a named voice card stands for its speaker only (its words are not sent) */
+  spoken?: boolean;
 }
 
 interface Used {
@@ -651,7 +735,7 @@ export function focusCards(project: ExpandOpts['project'], boardId: string, sele
 
 /** the words of a card, as a model should get them */
 const wordsOf = (c: BoardItem) => {
-  const body = promptText(c.text).trim();
+  const body = promptText(ownText(c)).trim();
   const cam = c.camera?.trim().replace(/[.\s]+$/, '');
   if (!cam) return body;
   if (!body) return `Camera: ${cam}.`;
@@ -677,6 +761,7 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
   const nowhere = (token: string, why: string) => invalid.set(`${token}\n${why}`, { token, why });
   const used: Used[] = [];
   const key = (b: string, c: BoardItem) => `${b}/${c.id}`;
+  const speaker = (c: BoardItem) => !!o.spoken && !!voiceIdOf(c);
   const scopedKey = (board: string, card: BoardItem, at: Place) => JSON.stringify([board, card.id, at.board, at.frame]);
   const seen = new Map<string, Used>();
   const use = (board: string, card: BoardItem, byName = false, whole = true, caller?: Place): Used => {
@@ -695,7 +780,7 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
 
   // images pasted into the prompt itself are references too
   const pasted: string[] = [];
-  const body = template.replace(/!\[[^\]\n]*\]\(([^)\s]+)\)/g, (_, src) => { pasted.push(src); return ''; });
+  const body = template.replace(picLinks(), (_, _alt, src) => { pasted.push(src); return ''; });
 
   // [[Title]] written in the prompt is the same as naming the card
   const hits: { board: string; card: BoardItem }[] = [];
@@ -723,10 +808,12 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
       return { t: 'text', v: `\uE040${unsure.push(`@${m.v}`) - 1}\uE041` };
     }
     const h = f.hit;
+    if (speaker(h.card)) return { t: 'text', v: m.v };
     const alone = MENTION_LINE(line, `@${m.v}`);
     return { t: 'name', u: use(h.board, h.card, true, false, place), written: m.v, alone };
   }));
 
+  const direct = used.map((u) => ({ board: u.board, card: u.card.id }));
   // the cards those point at, through their links and the @names in their own words
   for (let i = 0; i < used.length && i < 60; i++) {
     const { board, card, place: atPlace } = used[i];
@@ -744,10 +831,10 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
       const hit = linkTarget(board, m[1]);
       if (hit) found.push({ at: m.index, ...hit, named: false });
     }
-    for (const f of found.sort((a, b) => a.at - b.at)) if (f.card !== card && !isBox(f.card) && f.card.kind !== 'ref' && !f.card.gen) use(f.board, f.card, f.named, !f.named, atPlace);
+    for (const f of found.sort((a, b) => a.at - b.at)) if (f.card !== card && !speaker(f.card) && !isBox(f.card) && f.card.kind !== 'ref' && !f.card.gen) use(f.board, f.card, f.named, !f.named, atPlace);
     for (const id of outgoing(card, cards)) {
       const c = cards.find((x) => x.id === id);
-      if (c && !isBox(c) && c.kind !== 'ref' && !c.gen) use(board, c, false, true, atPlace);
+      if (c && !speaker(c) && !isBox(c) && c.kind !== 'ref' && !c.gen) use(board, c, false, true, atPlace);
     }
   }
   // cards of the same name, from different places, are told apart by number
@@ -769,6 +856,9 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
     const primary = files.find((src) => mediaOf(src) === tag[1].toLowerCase());
     return primary === undefined ? files : [primary];
   };
+
+  // footage that is no longer in the media: said, or the request would go without it unnoticed
+  for (const u of used) if (u.card.kind === 'media' && !cardFiles(u.card).length) nowhere(handleOf(u.card.title) ? `@${nameOf(u.card)}` : `[[${nameOf(u.card)}]]`, `“${u.label}”: its footage “${u.card.media}” is not in the media`);
 
   const refs: Expansion['refs'] = [];
   const sources = new Map<string, string>();
@@ -897,7 +987,7 @@ export function expandPrompt(template: string, o: ExpandOpts): Expansion {
   const body2 = out.replace(/\uE040(\d+)\uE041/g, (_, i) => unsure[Number(i)]);
   const text = [body2.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(), defs.join('\n').replace(/\uE040(\d+)\uE041/g, (_, i) => unsure[Number(i)])].filter(Boolean).join('\n\n');
   const usedCards = new Map(used.map((u) => [key(u.board, u.card), { board: u.board, card: u.card.id }]));
-  return { text, refs, used: used.map((u) => u.label), usedCards: [...usedCards.values()], invalid: [...invalid.values()] };
+  return { text, refs, used: used.map((u) => u.label), usedCards: [...usedCards.values()], direct, invalid: [...invalid.values()] };
 }
 
 /** a spec's prompt, references and what points nowhere, for a model: expand, give the references their uses, number what is sent */
@@ -909,27 +999,90 @@ export function composeRequest(template: string, o: Omit<ExpandOpts, 'roles'>, s
 }
 
 // ---- judging results: approve / reject (a verdict only), and — separately — adding them to the footage -------------
-// A verdict is a mark on the card (#approved / #rejected): "I like this" / "I don't". It changes nothing else. Making a
+// A verdict is a mark on the card (`verdict`, not a tag): "I like this" / "I don't". It changes nothing else. Making a
 // picture or clip footage (so it can be on the timeline) is its own step: `takes` below, server/mediaFolders.ts.
 
-export const REJECTED_TAG = 'rejected';
-export const APPROVED_TAG = 'approved';
 export type Verdict = 'approved' | 'rejected';
-export const isRejected = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>) => cardTags(b).includes(REJECTED_TAG);
-export const isApproved = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>) => cardTags(b).includes(APPROVED_TAG);
-export const verdictOf = (b: Pick<BoardItem, 'tags' | 'text' | 'title'>): Verdict | undefined => (isRejected(b) ? 'rejected' : isApproved(b) ? 'approved' : undefined);
+export const verdictOf = (b: Pick<BoardItem, 'verdict'>): Verdict | undefined => (b.verdict === 'approved' || b.verdict === 'rejected' ? b.verdict : undefined);
+export const isRejected = (b: Pick<BoardItem, 'verdict'>) => verdictOf(b) === 'rejected';
+export const isApproved = (b: Pick<BoardItem, 'verdict'>) => verdictOf(b) === 'approved';
+/** what the side panel filters cards by: their verdict; `open` = generated and not judged yet */
+export type VerdictFilter = Verdict | 'open';
+/** undefined: no verdict, and not a generated card, which waits for one */
+export const verdictState = (b: BoardItem): VerdictFilter | undefined => verdictOf(b) ?? (generatedFiles(b).length ? 'open' : undefined);
+/** what a verdict can go on: any card, frame or group but the ones still to become something (a request, a generation on its way) */
+export const canJudge = (b: BoardItem): boolean => b.kind !== 'ref' && !b.gen && !b.proposal;
+/** what is inside the frames and groups of a board that were rejected as a whole */
+export const inRejected = (cards: BoardItem[]): Set<string> => {
+  const boxes = cards.filter((c) => isBox(c) && isRejected(c));
+  return new Set(boxes.flatMap((c) => withMembers(c.members ?? [], cards)));
+};
 
-/** the pictures / clips of a generated card: the ones that can be judged and added to the footage (none: not generated) */
+/** a card the person rejected that a request uses */
+export interface RejectedRef { board: string; card: string; /** `@name`, or its label in quotes */ label: string; why: string; /** the files of it that are sent */ srcs: string[] }
+/** the rejected cards a request uses, as the boards are now: cards its words bring in, cards that made a file it sends,
+ *  and voices. A card whose files are all "not sent" and that has no words is not used. */
+export function rejectedIn(project: Pick<Project, 'plan'>, spec: Pick<GenSpec, 'refs' | 'from' | 'voices'>): RejectedRef[] {
+  const sent = new Map(spec.refs.filter((r) => r.role !== 'off').map((r) => [refKey(r.src), r.src]));
+  const from = spec.from?.used ?? spec.from?.named;
+  const used = new Set((Array.isArray(from) ? from : []).map((u) => `${u.board}/${u.card}`));
+  const speakers = Object.keys(spec.voices ?? {});
+  const voices = speakers.length ? speakerCards(project, spec.from?.board ?? '') : {};
+  const out: RejectedRef[] = [];
+  for (const { id: board } of boardsOf(project)) for (const c of boardCards(project, board)) {
+    if (!isRejected(c)) continue;
+    const named = used.has(`${board}/${c.id}`);
+    const files = named ? cardFiles(c) : generatedFiles(c);
+    const srcs = [...new Set(files.flatMap((f) => sent.get(refKey(f)) ?? []))];
+    const handle = handleOf(c.title);
+    const label = handle ? `@${handle}` : `“${cardLabel(c).slice(0, 40)}”`;
+    if (srcs.length || (named && (!files.length || wordsOf(c)))) out.push({ board, card: c.id, label, srcs, why: named ? `${label} was rejected` : `${label} was rejected, and a file it made is sent` });
+    else if (speakers.some((s) => voices[s]?.card === c)) out.push({ board, card: c.id, label, srcs, why: `the voice ${label} was rejected` });
+  }
+  return out;
+}
+
+/** Once per project: verdicts used to be the tags #approved / #rejected on the card; they become its `verdict`. */
+export function verdictsFromTags<P extends Pick<Project, 'plan'>>(p: P): P {
+  if (p.plan?.verdicts) return p;
+  const drop = (text: string | undefined) => text?.replace(/(^|[ \t])#(?:approved|rejected)(?![\p{L}\p{N}_/-])/giu, '$1').trim() || undefined;
+  const fix = (c: BoardItem): BoardItem => {
+    if (!c || !Array.isArray(c.tags) || !generatedFiles(c).length) return c;
+    const t = cardTags(c);
+    const verdict = t.includes('rejected') ? 'rejected' : t.includes('approved') ? 'approved' : undefined;
+    if (!verdict) return c;
+    return { ...c, verdict, tags: c.tags.filter((x) => !/^(approved|rejected)$/i.test(x)), text: drop(c.text), title: drop(c.title) };
+  };
+  const plan = { ...(p.plan ?? { boards: [] }), verdicts: 1 };
+  plan.boards = (plan.boards ?? []).map((b) => (Array.isArray(b?.board) ? { ...b, board: b.board.map(fix) } : b));
+  if (Array.isArray(plan.main?.board)) plan.main = { ...plan.main, board: plan.main.board.map(fix) };
+  return { ...p, plan };
+}
+
+/** a name given to a result, as a file name without its extension: no spaces or marks (it is written in markdown); '' = none */
+export const mediaName = (v: unknown): string =>
+  (typeof v === 'string' ? v : '').normalize('NFC').trim().replace(/\.(png|jpe?g|webp|gif|avif|mp4|m4v|mov|webm|mkv|wav|mp3|m4a|flac|ogg)$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 50).replace(/-+$/, '');
+
+/** the cards a request was made from (its prompt is on them): the ones its words name, else those that were selected for it */
+export function madeFrom(spec: Pick<GenSpec, 'from'>): { board: string; cards: string[] } | undefined {
+  const { from } = spec;
+  const named = Array.isArray(from?.named) ? from.named : [];
+  if (named.length) return { board: named[0].board, cards: [...new Set(named.filter((u) => u.board === named[0].board).map((u) => u.card))] };
+  return from?.cards?.length ? { board: from.board, cards: from.cards } : undefined;
+}
+
+/** the pictures / clips / recordings of a generated card, or of one cut out of a generated picture: the ones that can be judged and added to the footage (none: not generated) */
 export const generatedFiles = (b: BoardItem): string[] =>
-  (b.source?.job && !b.gen ? cardImages(b).filter((s) => !/^(https?:|data:|blob:)/.test(s)) : []);
+  ((b.source?.job || b.derived?.job) && !b.gen ? cardFiles(b).filter((s) => !/^(https?:|data:|blob:)/.test(s)) : []);
 
 /** the footage a card's file became, if it was added and that footage is still there */
 export const takeOf = (b: Pick<BoardItem, 'takes'>, src: string, media: { id: string }[]): string | undefined =>
   (Array.isArray(b.takes) ? b.takes.find((t) => t?.src === src && media.some((m) => m.id === t.media))?.media : undefined);
 
-/** a generated card nobody has judged yet: it has files, is neither approved nor rejected, and is not (all) footage yet */
+/** a generated card nobody has judged yet: it has files, is neither approved nor rejected, and is not (all) footage yet. A grid whose shots
+ *  were judged does not wait, nor does a card cut from a picture: that picture does */
 export const awaitsVerdict = (b: BoardItem, media: { id: string }[]): boolean =>
-  !verdictOf(b) && generatedFiles(b).some((src) => !takeOf(b, src, media));
+  !verdictOf(b) && !b.derived && !shotsOn(b).some((s) => s.verdict) && generatedFiles(b).some((src) => !takeOf(b, src, media));
 
 /** generated cards the person has not approved: what an agent must ask before it uses them as references */
 export const unapproved = (b: BoardItem): boolean => generatedFiles(b).length > 0 && !isApproved(b);
@@ -969,6 +1122,10 @@ const median = (a: number[]) => { const b = [...a].sort((x, y) => x - y); const 
  *  to the power 0.8 (a part of the time — queue, upload, download — doesn't grow with the size). Undefined: none yet. */
 export function expectedTime(past: { spec: GenSpec; at: number; endedAt?: number; status: JobStatus }[], spec: GenSpec, defs: Record<string, unknown> = {}): Expect | undefined {
   if (spec.what !== 'video' && spec.what !== 'image') return undefined;
+  // an upscale's work is the size of its picture, which the request doesn't say; it reports real progress, tile by tile
+  if (spec.gateway === 'kandinsky') return undefined;
+  // mostly the time until the person pressed Paste and Send
+  if (spec.gateway === 'chatgpt') return undefined;
   const work = spec.what === 'video' ? videoWork : imageWork;
   const w = work(spec.params ?? {}, defs);
   const same = past

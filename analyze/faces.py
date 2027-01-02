@@ -3,7 +3,7 @@ guides, which side of a turning head each picture sees). Cached per picture: a p
 hasn't changed since) is skipped, so a face used by several morphs is analysed once.
 
 usage (from mvgen/, with the face venv — see below):
-  .venv-face/bin/python analyze/faces.py "<project dir>" footage/faces/face-01.png footage/faces/face-02.png … [--force]
+  .venv-face/bin/python analyze/faces.py "<project dir>" media/faces/face-01.png media/faces/face-02.png … [--force]
 
 out  <project>/_phantasma/analysis/faces/<key>.json  per picture (key = its project path, '/' → '__'):
        w, h, src, mtime, face (false = no face found), and when there is one:
@@ -27,8 +27,9 @@ import numpy as np
 
 import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions, vision
+from mvsettings import cache_dir, setting
 
-MODEL = os.path.expanduser("~/.cache/mvgen/face_landmarker.task")
+MODEL = os.path.join(cache_dir(), "face_landmarker.task")
 
 
 def asset_key(src):
@@ -184,7 +185,9 @@ def main():
         h, w = rgb.shape[:2]
         if det is None:
             det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=MODEL), num_faces=1, min_face_detection_confidence=0.3))
+                base_options=BaseOptions(model_asset_path=MODEL), num_faces=1,
+                # lower finds painted and stylised faces (Settings → Stages → Tracking)
+                min_face_detection_confidence=float(setting("faces.confidence", 0.3))))
         res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
         rec = {"src": src, "w": w, "h": h, "mtime": mtime, "face": bool(res.face_landmarks)}
         if res.face_landmarks:

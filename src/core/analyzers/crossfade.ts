@@ -9,6 +9,7 @@ import { knownTrans, prevClip, transWindows } from '../transitions';
 import type { Layer } from '../types';
 import { alphaAt } from './alpha';
 import { clock, places, showing, type Analyzer, type Issue } from './types';
+import { outputOf } from '../output';
 
 const EPS = 1e-6;
 const secs = (x: number) => `${+x.toFixed(2)} s`;
@@ -21,8 +22,8 @@ export const crossfade: Analyzer = {
   run(ctx) {
     const p = ctx.project;
     const out: Issue[] = [];
-    const fps = p.fps;
     for (const { id, c } of places(p)) {
+      const fps = outputOf(p, id).fps;
       const wins = transWindows(c.layers);
       const on = showing(c);
       for (const to of on) {
@@ -67,7 +68,7 @@ export const crossfade: Analyzer = {
           }
           const base = { analyzer: 'crossfade', comp: id, layer: b.id, name: `${a.name} → ${b.name}`, t0: b.start, t1: a.end, key: `crossfade|overlap|${a.id}|${b.id}` };
           const lap = a.end - b.start;
-          if (low < 0.9) {
+          if (low < ctx.opts.crossfadeDip) {
             out.push({
               ...base, severity: 'warn', title: `Cross fade dips to ${Math.round(low * 100)}%`,
               detail: `${clock(b.start)}: the clips overlap for ${secs(lap)} but the fades (in ${secs(b.fadeIn)}, out ${secs(a.fadeOut)}) leave neither fully there for a moment, so the background shows through. Make the fade-in no longer than the overlap, or use a transition`,

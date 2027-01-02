@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Edit](edit.md)
 
-Video and composition clips can change speed over time. The settings are in the **Time remap** section of the inspector (loop and hold are there too); speed and in-point are in
+Video and composition clips can change speed over time. The settings are in the **Timing** section of the inspector, under Fade out (loop and hold are there too); speed and in-point are in
 the **Media** section of a video clip or the **Composition** section of a composition clip.
 
 ## Constant speed
@@ -32,7 +32,7 @@ The street clip of the demo project plays forward, holds, plays back briefly and
 
 ## Optical flow
 
-**Optical flow** under *Speed*, then **Compute flow**, creates interpolated frames (×2, ×4, ×8), so slowed clips play
+**Optical flow** in the *Timing* section, under the Time remap rows, then **Compute flow**, creates interpolated frames (×2, ×4, ×8), so slowed clips play
 smoothly. Only the source seconds that the timeline uses are computed (the span of every flow-enabled clip of that
 footage, ±0.5 s). Trimming outside that span plays the original frames until the flow is computed again (the clip shows ≈?
 and the render warns). With time remap, the computed range is what the curve reaches and the factor comes from its slowest
@@ -45,7 +45,7 @@ motion.
     is compiled on first use with the Xcode command line tools.
   - **RAFT**: optical flow plus our own in-between builder, with every setting (flow size, iterations, occlusion…). From
     0.3 s per source frame (Balanced) to several seconds (Max).
-- The flow is stored in `_phantasma/flow/`. Both engines need the `.venv-flow` environment ([Getting started](getting-started.md#local-ai-tools)).
+- The flow is stored in `derived/optical-flow/`. Both engines need the `.venv-flow` environment ([Getting started](getting-started.md#local-ai-tools)).
 
 > [!NOTE]
 > In the editor, reverse playback and speeds under 1/16× play by seeking, so they can look less smooth than in the render.

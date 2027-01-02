@@ -7,10 +7,13 @@ import { cardById } from './plan/gen/watch';
 import { pl } from './plan/state';
 import * as doc from './script/doc';
 import { store } from './store';
+import { getSetting } from './settingsStore';
 import { clipFromSrc, mediaById, placeClips } from './tracks';
 
-/** the board the waiting cards go on: the script's notes when there is a script, else the Plan stage's main board */
+/** the board the waiting cards go on (Settings → Project → Pictures and videos): the script's notes when there is a script,
+ *  else the Plan stage's main board; or always the main board */
 const boardForCards = () => {
+  if (getSetting('gen.hereBoard') === 'main') return 'main';
   const notes = doc.docUI().index.notes;
   return notes && boardExists(store.state.project, notes) ? notes : 'main';
 };

@@ -36,8 +36,9 @@ async function certificate(hosts) {
   return c;
 }
 
-/** listens on `port` (https) and forwards to localhost:`target` (http). Resolves with the addresses it answers on. */
-export async function startHttps(port, target) {
+/** listens on `port` (https) and forwards to localhost:`target` (http); `lan`: on every network, else this computer only.
+ *  Resolves with the addresses it answers on. */
+export async function startHttps(port, target, lan = true) {
   const hosts = ['localhost', '127.0.0.1', os.hostname(), ...lanAddresses()];
   const { key, cert } = await certificate(hosts);
 
@@ -69,7 +70,7 @@ export async function startHttps(port, target) {
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '0.0.0.0', resolve);
+    server.listen(port, lan ? '0.0.0.0' : '127.0.0.1', resolve);
   });
-  return { server, urls: ['localhost', ...lanAddresses()].map((h) => `https://${h}:${port}/`) };
+  return { server, urls: ['localhost', ...(lan ? lanAddresses() : [])].map((h) => `https://${h}:${port}/`) };
 }

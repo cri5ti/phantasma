@@ -26,11 +26,18 @@ const mark = (cls: string, style?: string, title?: string) => Decoration.mark({ 
 
 interface M { from: number; to: number; deco: Decoration }
 
+/** the places of the headings, as they may be written in the text (longest first; ' or ’) */
+const placesRe = (names: string[]) => (names.length
+  ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...names].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]")).join('|')})(?![\\p{L}\\p{N}])`, 'giu')
+  : null);
+
 function build(state: EditorState): DecorationSet {
   const text = state.doc.toString();
   const col = state.field(colors);
   const lines = classify(text);
-  const cast = detect(text).characters.map((c) => c.name);
+  const found = detect(text);
+  const cast = found.characters.map((c) => c.name);
+  const placeRe = placesRe(found.locations.map((p) => p.name));
   const castRe = cast.length ? new RegExp(`\\b(${[...cast].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'gi') : null;
   const b = new RangeSetBuilder<Decoration>();
   let scene: { color: string; tod?: string } | null = null;
@@ -38,7 +45,7 @@ function build(state: EditorState): DecorationSet {
     const l: Line = lines[i];
     const ln = state.doc.line(i + 1);
     if (l.kind === 'chapter') scene = null;
-    else if (l.kind === 'heading') scene = { color: placeCol(col, l.place ?? l.title ?? ''), tod: l.tod };
+    else if (l.kind === 'heading') scene = { color: placeCol(col, l.places?.[0]?.name ?? l.place ?? l.title ?? ''), tod: l.tod };
     const cls = ['sc-l', `sc-k-${l.kind}`];
     let style = '';
     if (scene && l.kind !== 'chapter') { cls.push('sc-in'); style += `--sc:${scene.color};`; }
@@ -55,7 +62,7 @@ function build(state: EditorState): DecorationSet {
     if (l.kind === 'heading') {
       if (l.text.startsWith('.') && !l.text.startsWith('..')) add(0, 1, mark('sc-hash')); // a forced heading's dot
       if (l.prefix) add(l.prefix[0], l.prefix[1], mark('sc-ie', undefined, 'double-click to change INT / EXT'));
-      if (l.placeAt) add(l.placeAt[0], l.placeAt[1], mark('sc-place', undefined, 'F2 — rename this place everywhere'));
+      for (const p of l.places ?? []) add(p.at[0], p.at[1], mark('sc-place', `--sc:${placeCol(col, p.name)}`, 'F2 — rename this place everywhere'));
       if (l.todAt) add(l.todAt[0], l.todAt[1], mark('sc-tod', undefined, 'double-click to change the time of day'));
     } else if (l.kind === 'character') {
       if (l.nameAt) add(l.nameAt[0], l.nameAt[1], mark('sc-name', `color:var(--ec)`, 'F2 — rename this character everywhere'));
@@ -64,13 +71,23 @@ function build(state: EditorState): DecorationSet {
       const h = /^#+\s*/.exec(l.text);
       if (h) add(0, h[0].length, mark('sc-hash'));
     } else if (l.kind === 'lyric') add(0, 1, mark('sc-tilde'));
-    // notes, and the cast named in action and speech
+    // notes, and the places and cast named in action and speech
     const notes: [number, number][] = [];
     for (const m of l.text.matchAll(NOTE_RE)) { notes.push([m.index!, m.index! + m[0].length]); add(m.index!, m.index! + m[0].length, mark('sc-note')); }
+    const named: [number, number][] = [];
+    if (placeRe && (l.kind === 'action' || l.kind === 'dialogue' || l.kind === 'lyric' || l.kind === 'synopsis')) {
+      for (const m of l.text.matchAll(placeRe)) {
+        const a = m.index!, z = a + m[0].length;
+        if (notes.some(([x, y]) => a < y && z > x)) continue;
+        if (!/\s/.test(m[0]) && !/^\p{Lu}/u.test(m[0])) continue; // "the car" is not the place CAR
+        named.push([a, z]);
+        add(a, z, mark('sc-pment', `--pc:${placeCol(col, m[0].replace(/’/g, "'"))}`));
+      }
+    }
     if (castRe && (l.kind === 'action' || l.kind === 'dialogue' || l.kind === 'lyric' || l.kind === 'synopsis')) {
       for (const m of l.text.matchAll(castRe)) {
         const a = m.index!, z = a + m[0].length;
-        if (notes.some(([x, y]) => a >= x && z <= y)) continue;
+        if (notes.some(([x, y]) => a >= x && z <= y) || named.some(([x, y]) => a < y && z > x)) continue;
         add(a, z, mark('sc-ment', `--ec:${charCol(col, m[0])}`));
       }
     }

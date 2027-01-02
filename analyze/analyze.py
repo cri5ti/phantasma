@@ -17,6 +17,8 @@ import librosa
 import scipy.ndimage as ndi
 import scipy.signal as sig
 
+from mvsettings import setting
+
 warnings.filterwarnings("ignore")
 
 SR = 24000
@@ -26,6 +28,15 @@ N_FFT = 2048
 N_BANDS = 48
 WAVE_N = 128
 WAVE_WIN = 1024
+
+# Settings → Project → Main audio (MV_SETTINGS from the server; run by hand, the defaults)
+BPM_MIN = setting("audio.bpmMin", 100)
+BPM_MAX = setting("audio.bpmMax", 190)
+BEATS_PER_BAR = max(1, int(setting("audio.beatsPerBar", 4)))
+MAX_SECTIONS = max(1, int(setting("audio.maxSections", 15)))
+# how readily a change of sound starts a section: (shortest section in beats, novelty peak prominence)
+SENSITIVITY = {"low": (32, 0.14), "normal": (16, 0.08), "high": (8, 0.04)}
+MIN_BEATS, PROMINENCE = SENSITIVITY.get(setting("audio.sectionSensitivity", "normal"), SENSITIVITY["normal"])
 
 
 def norm(x, lo_p=2.0, hi_p=99.7):
@@ -44,14 +55,14 @@ def band_db(S_pow, freqs, lo, hi):
 
 def section_tempo(oenv, a, b, fallback):
     """Autocorrelation tempo for a slice of the onset envelope, parabolic-refined.
-    Returns (bpm folded into 100..190, [alternate bpms])."""
+    Returns (bpm folded into BPM_MIN..BPM_MAX, [alternate bpms])."""
     fr = SR / HOP
     o = oenv[int(a * fr):int(b * fr)]
     if len(o) < fr * 4:
         return fallback, []
     o = o - o.mean()
     ac = np.correlate(o, o, "full")[len(o) - 1:]
-    lo, hi = int(fr * 60 / 200), int(fr * 60 / 50)
+    lo, hi = int(fr * 60 / max(200, BPM_MAX)), int(fr * 60 / min(50, BPM_MIN))
     cands = []
     for j in sig.find_peaks(ac[lo:hi])[0] + lo:
         d = 0.5 * (ac[j - 1] - ac[j + 1]) / (ac[j - 1] - 2 * ac[j] + ac[j + 1] + 1e-12)
@@ -60,8 +71,8 @@ def section_tempo(oenv, a, b, fallback):
         return fallback, []
     cands.sort(reverse=True)
     def fold(t):
-        while t < 100: t *= 2
-        while t > 190: t /= 2
+        while t < BPM_MIN: t *= 2
+        while t > BPM_MAX: t /= 2
         return t
     best = fold(cands[0][1])
     alts = []
@@ -95,10 +106,9 @@ def detect_sections(y, sr, beats, oenv, rms, duration):
     nov = np.array([np.sum(pad[i:i + 2 * K, i:i + 2 * K] * ker) for i in range(n)])
     nov = np.maximum(nov, 0)
     nov = nov / (nov.max() + 1e-9)
-    min_beats = 16
-    peaks, props = sig.find_peaks(nov, distance=min_beats, prominence=0.08)
+    peaks, props = sig.find_peaks(nov, distance=MIN_BEATS, prominence=PROMINENCE)
     order = np.argsort(-nov[peaks])
-    peaks = np.sort(peaks[order][:14])
+    peaks = np.sort(peaks[order][:MAX_SECTIONS - 1])
     bounds = [0.0] + [float(bt[p]) for p in peaks if 4 < bt[p] < duration - 4] + [duration]
     return bounds, nov, bt
 
@@ -156,11 +166,12 @@ def main():
     tempo_g = float(section_tempo(oenv, 0, duration, tempo_g)[0])
     _, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=HOP, start_bpm=tempo_g, tightness=120)
     beat_t = librosa.frames_to_time(beats, sr=sr, hop_length=HOP)
-    # downbeat phase (assume 4/4): phase with most bass energy on beat
+    # downbeat phase (BEATS_PER_BAR beats a bar): phase with most bass energy on beat
+    bpb = BEATS_PER_BAR
     bass_f = fit(bass)
-    scores = [bass_f[np.clip((beat_t[p::4] * RATE).astype(int), 0, n_frames - 1)].mean() for p in range(4)]
+    scores = [bass_f[np.clip((beat_t[p::bpb] * RATE).astype(int), 0, n_frames - 1)].mean() if len(beat_t[p::bpb]) else 0 for p in range(bpb)]
     phase = int(np.argmax(scores))
-    downbeats = beat_t[phase::4]
+    downbeats = beat_t[phase::bpb]
 
     bounds, nov, bt = detect_sections(y, sr, beats, oenv, rms, duration)
     sections = []
@@ -171,7 +182,7 @@ def main():
         first = float(beat_t[m][0]) if m.any() else a
         e = float(rms_n[int(a * RATE):max(int(b * RATE), int(a * RATE) + 1)].mean())
         sections.append({"start": round(a, 3), "end": round(b, 3), "bpm": bpm, "alt": [float(x) for x in alts],
-                         "beatOffset": round(first, 3), "energy": round(e, 3)})
+                         "beatOffset": round(first, 3), "energy": round(e, 3), "beatsPerBar": bpb})
 
     meta = {
         "version": 1,
@@ -184,6 +195,7 @@ def main():
         "scalars": ["rms", "bass", "mid", "high", "onset", "centroid"],
         "files": {"bands": "bands.u8", "scalars": "scalars.u8", "wave": "wave.i8"},
         "tempo": tempo_g,
+        "beatsPerBar": bpb,
         "beats": [round(float(t), 4) for t in beat_t],
         "downbeats": [round(float(t), 4) for t in downbeats],
         "sections": sections,

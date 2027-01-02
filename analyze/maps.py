@@ -3,7 +3,7 @@ front in each picture) and face parsing (the face preset: skin, hair, brows, eye
 per picture: skipped while the picture is unchanged.
 
 usage (from mvgen/, with the seg venv — see analyze/segworker.py):
-  .venv-seg/bin/python analyze/maps.py "<project dir>" [--depth footage/a.png …] [--parse footage/a.png …] [--force]
+  .venv-seg/bin/python analyze/maps.py "<project dir>" [--depth media/a.png …] [--parse media/a.png …] [--force]
 
 out  <project>/_phantasma/analysis/depth/<key>.png   8-bit grey, the picture's size: near = bright (relative, per picture)
      <project>/_phantasma/analysis/parse/<key>.png   8-bit, the picture's size: a CelebAMask-HQ label per pixel
@@ -25,7 +25,10 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-DEPTH_ID = "depth-anything/Depth-Anything-V2-Base-hf"
+from mvsettings import device, setting  # noqa: E402
+
+# the size: Settings → Machine → Python & models
+DEPTH_ID = "depth-anything/Depth-Anything-V2-%s-hf" % {"small": "Small", "large": "Large"}.get(setting("models.depth", "base"), "Base")
 PARSE_ID = "jonathandinu/face-parsing"
 
 
@@ -59,7 +62,7 @@ def main():
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     import torch
-    dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+    dev = device(torch)
     root = os.path.join(a.project, "_phantasma", "analysis")
 
     todo = [(s, os.path.join(root, "depth", asset_key(s) + ".png")) for s in a.depth]

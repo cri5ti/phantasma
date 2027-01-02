@@ -7,7 +7,7 @@ import { cardLabel } from '../../../core/lyricBoard';
 import { cardFiles, estH, fitBlock, GRID, ROOT, setFrame, snapTo } from '../../../core/plan';
 import { cardSkill } from '../../../core/skills';
 import type { GenJob, GenSpec } from '../../../core/gen';
-import { ratioOf, shapeOf } from '../../../core/gen';
+import { madeFrom, ratioOf, shapeOf } from '../../../core/gen';
 import { uid } from '../../../core/project';
 import type { BoardItem, CardGen, CardSkill, Project } from '../../../core/types';
 import { kickJobs } from '../../jobs';
@@ -58,7 +58,7 @@ function onWaiting(jobId: string, fn: (card: BoardItem, board: BoardItem[]) => v
   });
 }
 
-const sourceOf = (job: GenJob) => ({ model: `${job.spec.gateway} · ${job.spec.model}`, at: new Date(job.endedAt ?? job.at).toISOString(), prompt: job.spec.prompt.slice(0, 300), job: job.id });
+const sourceOf = (job: GenJob): NonNullable<BoardItem['source']> => ({ model: `${job.spec.gateway} · ${job.spec.model}`, at: new Date(job.endedAt ?? job.at).toISOString(), prompt: job.spec.prompt.slice(0, 300), job: job.id, ...(madeFrom(job.spec) ? { from: madeFrom(job.spec) } : {}) });
 
 function apply(job: GenJob) {
   if (job.status === 'running' || job.status === 'queued') return;
@@ -159,7 +159,7 @@ function ticketsOnCards(p: Project): Ticket[] {
     const pr = c.proposal, id = pr?.ticket ?? c.gen?.ticket ?? c.source?.ticket;
     if (!id) continue;
     const job = c.gen?.job ?? c.source?.job;
-    const t = by.get(id) ?? { id, via: 'batch' as const, what: pr?.spec.what === 'video' ? 'video' as const : c.gen?.what === 'video' ? 'video' as const : 'image' as const, board: b.id, prompt: pr?.spec.template ?? c.source?.prompt ?? '', count: pr?.count ?? 1, paid: !!pr?.paid, state: pr ? 'awaiting' as const : 'sent' as const, jobs: [], cards: [] };
+    const t = by.get(id) ?? { id, via: 'batch' as const, what: pr?.spec.what ?? c.gen?.what ?? 'image', board: b.id, prompt: pr?.spec.template ?? c.source?.prompt ?? '', count: pr?.count ?? 1, paid: !!pr?.paid, state: pr ? 'awaiting' as const : 'sent' as const, jobs: [], cards: [] };
     if (pr) t.card = c.id;
     else if (job) { t.jobs.push(job); t.cards.push(c.id); }
     by.set(id, t);

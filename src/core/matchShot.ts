@@ -1,17 +1,18 @@
 // Match shot: grade a clip so it looks like another one (DaVinci's "Shot Match"), from pictures of both.
 //
-// What it finds is a primary grade in the clip's own colour effects, nothing hidden:
-//   · Channels — per channel `out = clamp(lift + gain · in) ^ (1 / gamma)`, the curve that carries the colour cast, the
+// What it finds is a primary grade in the clip's own Color correction, nothing hidden:
+//   · Gain, Offset and Gamma — per channel `out = clamp(offset + gain · in) ^ (1 / gamma)`, the curve that carries the colour cast, the
 //     black and white points and the midtones, fitted to the pairs (a pixel's rank in the clip → the value at the same
 //     rank in the reference). A rank match is blind to where things are in the picture, so two shots of different
 //     compositions of one scene match fine.
-//   · Color — saturation, what is left of the colour strength once the curves are in.
+//   · Saturation — what is left of the colour strength once the curves are in.
 // Everything works on the encoded (sRGB) values, the space the colour effects work in (the SVG filter is sRGB).
 import type { GradeSpec } from '../comp/common';
 
 /** interleaved r, g, b in 0..1 */
 export type Rgb = Float32Array;
 
+/** lift: added to the whole channel (the Offset wheel) */
 export interface ChannelFit { gain: number; lift: number; gamma: number }
 
 export interface Match {
@@ -50,23 +51,27 @@ export function picturePixels(img: { data: ArrayLike<number>; width: number; hei
   return Float32Array.from(out);
 }
 
-/** the pixels run through colour effects (the same maths as the SVG filter and the GPU: curves, hue / saturation, vibrance) */
+/** a colour through a transfer table per channel, in place */
+function through(c: number[], tab: number[][]) {
+  for (let ch = 0; ch < 3; ch++) {
+    const v = tab[ch], x = clamp(c[ch], 0, 1) * (v.length - 1), j = Math.min(v.length - 2, Math.floor(x));
+    c[ch] = v[j] + (x - j) * (v[j + 1] - v[j]);
+  }
+}
+
+/** the pixels run through colour effects (the same maths as the SVG filter and the GPU: curves, hue / saturation, vibrance, tones) */
 export function gradePixels(px: Rgb, specs: GradeSpec[]): Rgb {
   if (!specs.length) return px;
   const out = new Float32Array(px.length);
   const c = [0, 0, 0];
   const tabs = specs.map((s) => s.tables?.map((t) => t.split(' ').map(Number)) ?? null);
+  const posts = specs.map((s) => s.post?.map((t) => t.split(' ').map(Number)) ?? null);
   const mats = specs.map((s) => s.matrix?.trim().split(/\s+/).map(Number) ?? null);
   for (let i = 0; i < px.length; i += 3) {
     c[0] = px[i]; c[1] = px[i + 1]; c[2] = px[i + 2];
     specs.forEach((s, k) => {
       const tab = tabs[k], m = mats[k];
-      if (tab) {
-        for (let ch = 0; ch < 3; ch++) {
-          const v = tab[ch], x = clamp(c[ch], 0, 1) * (v.length - 1), j = Math.min(v.length - 2, Math.floor(x));
-          c[ch] = v[j] + (x - j) * (v[j + 1] - v[j]);
-        }
-      }
+      if (tab) through(c, tab);
       if (m) {
         const [r, g, b] = c;
         for (let ch = 0; ch < 3; ch++) c[ch] = clamp(m[ch * 5] * r + m[ch * 5 + 1] * g + m[ch * 5 + 2] * b + m[ch * 5 + 4], 0, 1);
@@ -78,6 +83,7 @@ export function gradePixels(px: Rgb, specs: GradeSpec[]): Rgb {
         const w = clamp(Math.abs(s.vibrance) * (1 - chroma), 0, 1);
         for (let ch = 0; ch < 3; ch++) c[ch] += (clamp(l + s2 * (c[ch] - l), 0, 1) - c[ch]) * w;
       }
+      if (posts[k]) through(c, posts[k]!);
     });
     out[i] = c[0]; out[i + 1] = c[1]; out[i + 2] = c[2];
   }
@@ -146,7 +152,7 @@ function chroma(px: Rgb): number {
   return s / (px.length / 3);
 }
 
-/** saturation s as the Color effect applies it: each pixel moves from its luma by s */
+/** saturation s as Color correction applies it: each pixel moves from its luma by s */
 function saturate(px: Rgb, s: number): Rgb {
   const out = new Float32Array(px.length);
   for (let i = 0; i < px.length; i += 3) {
@@ -162,12 +168,12 @@ export function fitMatch(src: Rgb, ref: Rgb): Match | null {
   const fits = [0, 1, 2].map((c) => fitChannel(ranks(src, c), ranks(ref, c)));
   const channels = fits.map((f) => f.fit) as Match['channels'];
   // saturation: what is still missing in the colour strength once the curves are in
-  const through = new Float32Array(src.length);
-  for (let i = 0; i < src.length; i++) through[i] = curve(src[i], channels[i % 3]);
+  const curved = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i++) curved[i] = curve(src[i], channels[i % 3]);
   const want = chroma(ref);
   let sat = 1;
   for (let it = 0; it < 8; it++) {
-    const got = chroma(saturate(through, sat));
+    const got = chroma(saturate(curved, sat));
     if (got < 1e-4) break;
     sat = clamp(sat * (want / got) ** 0.8, 0, 3);
   }
@@ -176,15 +182,16 @@ export function fitMatch(src: Rgb, ref: Rgb): Match | null {
   return { channels, sat: Math.round(sat * 1000) / 1000, before: pct(fits.map((f) => f.before)), after: pct(fits.map((f) => f.err)) };
 }
 
-/** the settings of the Channels and Color effects for a match (neutral values left out) */
-export function matchParams(m: Match): { channels: Record<string, number>; color: Record<string, number> } {
-  const channels: Record<string, number> = {};
+/** the Color correction settings for a match (neutral values left out) */
+export function matchParams(m: Match): Record<string, number> {
+  const out: Record<string, number> = {};
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
   (['R', 'G', 'B'] as const).forEach((n, i) => {
     const f = m.channels[i];
-    if (Math.abs(f.gain - 1) > 0.002) channels[`g${n}Gain`] = r3(f.gain);
-    if (Math.abs(f.lift) > 0.001) channels[`g${n}Lift`] = r3(f.lift);
-    if (Math.abs(f.gamma - 1) > 0.002) channels[`g${n}Gamma`] = r3(f.gamma);
+    if (Math.abs(f.gain - 1) > 0.002) out[`g${n}Gain`] = r3(f.gain);
+    if (Math.abs(f.lift) > 0.001) out[`g${n}Off`] = r3(f.lift);
+    if (Math.abs(f.gamma - 1) > 0.002) out[`g${n}Gamma`] = r3(f.gamma);
   });
-  return { channels, color: m.sat !== 1 ? { gSat: m.sat } : {} };
+  if (m.sat !== 1) out.gSat = m.sat;
+  return out;
 }

@@ -1,25 +1,26 @@
 // The Plan canvas: a free board of cards (notes, shots, characters, locations, styles, images, footage).
 //   drag on empty space = box-select · wheel / middle-drag / space+drag = pan · ctrl+wheel = zoom
 //   click / shift+click = select / toggle · drag a selected card = move the whole selection (snaps to the grid; Alt = free)
-//   right-click = everything else (group, combine, link, tag, send to a board, AI …) · Del = delete · Ctrl+A = select all
+//   right-click = everything else (group, combine, link, tag, send to a board, AI …) · Del = delete · Ctrl+A = approve (nothing selected: select all) · Ctrl+J = reject
 //   drag any edge of a card to resize it (a text card's height can be set by hand) · + / - = bigger / smaller content (nothing selected: zoom)
 //   arrows = go to the next card · shift+arrows = move · alt+arrows = resize · Esc = clear · Enter = edit · Ctrl+C / X / V / D = copy, cut, paste, duplicate (right of it; Shift = as reference) · Ctrl+G / Ctrl+Shift+G = group / ungroup
 //   paste an image (or drop files) = image cards, or more images in the selected card · #tag in text = tag
 //   drag cards onto a board in the side panel to move them there (Alt = copy) · groups lay their cards out vertically, horizontally or wrapped
-//   frames: draw one with the toolbar button, or Ctrl+F / right-click → Frame selection · click its edge to select it, then drag it
-//   to move it with what is in it · resizing moves only its bounds; what lies outside is scrolled to · until it is
-//   selected, the space inside a frame is like the board's own (drag = box-select)
+//   frames: draw one with the toolbar button, or Ctrl+F / right-click → Frame selection · click it to select it, then drag its
+//   label to move it with what is in it · resizing moves only its bounds; what lies outside is scrolled to · the space
+//   inside a frame is like the board's own, selected or not (drag = box-select)
 // One component serves every board (`boardId`); `embedded` is the lyrics drawer, which shows the default board.
 import * as L from 'lucide-react';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { uid } from '../../core/project';
+import { labelsOf, type Labels } from '../../core/boardCheck';
 import { cardLabel, edges } from '../../core/lyricBoard';
 import { placeCards } from '../../core/place';
 import {
-  across, asShown, baseTextSize, bbox, BOARD_LAYOUTS, boardCards, boardLayout, FLOW_GAP, flowKids, flowsOf, insertCards, nextInFlow, release, ROOT, siblingW, WRAP_W, type Flow, boardExists, cardFiles, cardImages, boardsOf, cardsAsText, cardTags, CLIP_MIME, commonFrame, enclosingFrame, fitBlock, packFromHtml, estH, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, frameMap, GRID, GROUP_LAYOUTS, GROUP_W, holderMap, holdersOf, IMAGE_EXT, imageUrl, isAudioSrc, isBox, isVideoSrc, inlineTags, layoutGroups, MAIN, outermost, packCards, pageOwners, pictureOnly, parentMap, parsePack, plainText, reading, refCards, refNumbers, refTarget, setFrame, shiftCards, showsText, snapTo, stepTextSize, TEXT_MAX, TEXT_MIN, textSizeOf, unpackCards, wOf, withImages, withMembers, sectionOfRef, TIMELINE, SECTIONS_MIME, isBlock, blockName, sectionColor,
+  across, asShown, baseTextSize, bbox, BOARD_LAYOUTS, boardCards, boardLayout, FLOW_GAP, flowKids, flowsOf, insertCards, nextInFlow, release, ROOT, siblingW, WRAP_W, type Flow, boardExists, cardFiles, cardImages, boardsOf, cardsAsText, cardTags, CLIP_MIME, commonFrame, enclosingFrame, fitBlock, packFromHtml, estH, FRAME_H, FRAME_MIN_H, FRAME_MIN_W, FRAME_W, frameMap, GRID, GROUP_LAYOUTS, GROUP_W, holderMap, holdersOf, IMAGE_EXT, imageUrl, isAudioSrc, isBox, isVideoSrc, inlineTags, layoutGroups, MAIN, outermost, packCards, pageOwners, pictureOnly, parentMap, parsePack, picsBeside, plainText, reading, refCards, refNumbers, refTarget, setFrame, shiftCards, showsText, snapTo, stepTextSize, TEXT_MAX, TEXT_MIN, textSizeOf, unpackCards, wOf, withImages, withMembers, sectionOfRef, TIMELINE, SECTIONS_MIME, isBlock, blockName, sectionColor, statusOf, type Status,
 } from '../../core/plan';
-import { generatedFiles, takeOf, verdictOf } from '../../core/gen';
+import { awaitsVerdict, canJudge, generatedFiles, takeOf, verdictOf, verdictState, type Verdict } from '../../core/gen';
 import { sheetToText } from '../../core/sheet';
 import type { BoardItem, BoardKind } from '../../core/types';
 import { VResize } from '../Resizer';
@@ -32,14 +33,17 @@ import { attachCard, markCardVersion } from '../lyrics/actions';
 import { pasteDawBlocks } from '../daw/clipboard';
 import { lx } from '../lyrics/state';
 import { AI_PRESETS, AskPanel, CleanupMenu, isTextCard, type AiPreset } from './Bars';
-import { CardLabels, CardView, GroupView, labelsOf, naturalHeight, RefDot, showImage, type Edge } from './Card';
+import { CardLabels, CardView, GroupView, naturalHeight, RefDot, showImage, type Edge } from './Card';
+import { BadRefsButton } from './BadRefs';
 import { ContextMenu, type MenuItem } from './Menu';
 import { openAI } from './AIPanel';
 import { Lightbox } from './Lightbox';
 import { pin, pinsFor } from './ai';
-import { copyImage, editBoard, flowPlace, sectionBlocks, setBoardLayout, GLOBAL_HINT, grabFrame, imageCards, isImageFile, makePages, setGlobal, pageFromSelection, sendCards, unmakePage, uploadImage, writeCards } from './actions';
+import { copyImage, editBoard, flowPlace, sectionBlocks, setBoardLayout, GLOBAL_HINT, LOCAL_HINT, grabFrame, imageCards, isImageFile, mediaDirItem, makePages, setReach, pageFromSelection, sendCards, unmakePage, uploadImage, writeCards } from './actions';
 import { carry, makeSpring, offerCanvas, springTarget } from './carry';
 import { FrameView } from './Frame';
+import { clearMarks, cycleStatus, setStatus, STATUS_ICON } from './Status';
+import { VERDICT_ICON } from './gen/VerdictBar';
 import { blockStates, makeMain, unmark, type Asset } from './blocks';
 import { copyVideoFrame } from '../videoFrame';
 import { drawer, frameSeen, intoFrame, scrollIn, seenBoard, showInFrames, takeOff } from './frames';
@@ -56,10 +60,19 @@ import { dismissGen } from '../jobs';
 import { skillItems } from './skills/menu';
 import { openSkills, refreshSkills, useSkills } from './skills/state';
 import { GenerateBar, type Placer } from './gen/GenerateBar';
+import { foldBoard, NO_FOLDING, pile, tallyCount, tallyText, type Folding } from '../../core/boardFold';
+import { folds, useFolds } from './folds';
+import { markSeen, newsOn, useNews } from './news';
+import { OutlineView } from './Outline';
+import { getSetting, useSetting } from '../settingsStore';
 import { checkAgain, GEN_W, runAgain, stopJob, cardById } from './gen/watch';
-import { addCardsToFootage, addToTimeline, isLooseFile, movePicturesToFootage, placeInEditor, setVerdict } from './gen/verdict';
+import { askFootage } from './gen/FootagePop';
+import { goToCard } from './gen/goto';
+import { goToGenerator } from './gen/origin';
+import { addCardsToFootage, addToTimeline, isLooseFile, moveFootage, movePicturesToFootage, placeInEditor, toggleVerdict } from './gen/verdict';
 import './plan.css';
 import './gen/gen.css';
+import { wheelZoom } from '../wheelZoom';
 
 // stable fallback: a fresh [] per selector call makes useSyncExternalStore loop forever
 const NO_ITEMS: BoardItem[] = [];
@@ -71,9 +84,9 @@ function useSame<T>(list: T[]): T[] {
   if (last.current !== list && !(last.current.length === list.length && last.current.every((x, i) => x === list[i]))) last.current = list;
   return last.current;
 }
-function useSameSet<T>(set: Set<T>): Set<T> {
-  const last = useRef(set);
-  if (last.current !== set && !(last.current.size === set.size && [...set].every((x) => last.current.has(x)))) last.current = set;
+function useSameMap<K, V>(map: Map<K, V>): Map<K, V> {
+  const last = useRef(map);
+  if (last.current !== map && !(last.current.size === map.size && [...map].every(([k, v]) => last.current.has(k) && last.current.get(k) === v))) last.current = map;
   return last.current;
 }
 
@@ -86,10 +99,12 @@ function shownMemo(ref: BoardItem, card: BoardItem): BoardItem {
   if (!v) m.set(card, (v = asShown(ref, card)));
   return v;
 }
-const labelSets = new WeakMap<BoardItem[], Set<string>>();
+const labelSets = new WeakMap<BoardItem[], Labels>();
 const labelsMemo = (cards: BoardItem[]) => { let v = labelSets.get(cards); if (!v) labelSets.set(cards, (v = labelsOf(cards))); return v; };
 
 const GAP = GRID;
+/** how far out the board can be zoomed */
+const MIN_Z = 0.03;
 /** the board's own empty space: the world, or the gaps of its own layout */
 const isBgEl = (t: HTMLElement) => t.classList.contains('board-world') || t.classList.contains('bflow-root');
 /** a card with nothing written in it: no words, no title, no picture */
@@ -142,8 +157,8 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const board = useStore((s) => boardCards(s.project, boardId) ?? NO_ITEMS);
   const plan = useStore((s) => s.project.plan);
   const project = useStore((s) => s.project);
-  const boardList = useMemo(() => boardsOf(project).map((b) => ({ id: b.id, name: b.name, global: b.global })), [project.plan?.main?.board, plan]);
-  const global = !!boardList.find((b) => b.id === boardId)?.global;
+  const boardList = useMemo(() => boardsOf(project).map((b) => ({ id: b.id, name: b.name, global: b.global, local: b.local })), [project.plan?.main?.board, plan]);
+  const { global = false, local = false } = boardList.find((b) => b.id === boardId) ?? {};
   /** this board is a page: the card that opens it (its heading here) and the board it is on */
   const owner = useMemo(() => pageOwners(project).get(boardId), [project.plan?.main?.board, plan, boardId]);
   const headCard = owner?.card;
@@ -153,11 +168,12 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const busy = useStore((s) => s.busy);
   const inLyrics = useStore((s) => s.mode === 'lyrics');
   const skills = useSkills();
-  const [llm] = useLLM();
+  const [llm] = useLLM('plan'); // the card tools' model (Settings → AI → Models)
   const selIds = usePlan((s) => s.sel);
   const fTags = usePlan((s) => s.tags);
   const fAny = usePlan((s) => s.any);
   const fText = usePlan((s) => s.text);
+  const fVerdicts = usePlan((s) => s.verdicts);
   const focus = usePlan((s) => s.focus);
   const [view, setView] = useState(() => (boardId === MAIN ? boardView.current : loadView(boardId)));
   useEffect(() => {
@@ -175,6 +191,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const prevEdit = useRef<string | null>(null);
   const [showMedia, setShowMedia] = useState(false);
   const [menu, setMenu] = useState<null | 'clean'>(null);
+  const [viewMenu, setViewMenu] = useState<{ x: number; y: number } | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; bg: boolean; at: { x: number; y: number }; frame?: string; img?: { id: string; src: string; el?: HTMLVideoElement } } | null>(null);
   const [ask, setAsk] = useState(false);
   /** the little question after pasting cards: as a copy, a reference or a link */
@@ -184,7 +201,8 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [snapOn, setSnapOn] = useState(() => ls.get('mv.board.snap', true));
   const [gen, setGen] = useState(false);
-  const [zoomImg, setZoomImg] = useState<string | null>(null);
+  /** the picture or clip open full screen, and the card it was opened on: the arrow keys step through those beside it */
+  const [zoomImg, setZoomImg] = useState<{ src: string; card: string } | null>(null);
   const [rects, setRects] = useState<Map<string, Measured>>(new Map());
   /** cards in hand: out of every auto layout until they are let go */
   const [loose, setLoose] = useState<ReadonlySet<string> | null>(null);
@@ -233,7 +251,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const refNo = useMemo(() => refNumbers(project), [project.plan?.main?.board, project.plan]);
   const byId = useMemo(() => new Map(board.map((b) => [b.id, b])), [board]);
   /** what a [[mention]] on this board can point at */
-  const labels = useSameSet(useMemo(() => labelsOf(board), [board]));
+  const labels = useSameMap(useMemo(() => labelsOf(board), [board]));
   /** member id → the group or frame it is directly in */
   const held = useMemo(() => holderMap(board), [board]);
   const framed = useMemo(() => frameMap(board), [board]);
@@ -247,6 +265,24 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   /** those of `xs` that are not inside another of them */
   const top = (xs: BoardItem[]) => { const set = new Set(outermost(xs.map((b) => b.id), board)); return xs.filter((b) => set.has(b.id)); };
   const running = !!busy && !busy.startsWith('⚠');
+
+  // ---- what is folded away (core/boardFold.ts, folds.ts) and what is new (news.ts) ------------------------------------
+  const foldFinished = useSetting('plan.foldFinished'), tuck = useSetting('plan.tuckTakes'), short = useSetting('plan.shortTexts');
+  useState(() => folds.enter(boardId, board, media, foldFinished)); // (once: finished shots fold as the board is opened)
+  const foldState = useFolds(boardId);
+  /** a filter shows what it finds: nothing is folded while one is on */
+  const filtering = !!(fTags.length || fText || fVerdicts.length);
+  const foldedWas = useRef<Folding>(NO_FOLDING);
+  const folding = useMemo(() => {
+    if (loose) return foldedWas.current; // (nothing opens or closes under cards in hand)
+    return (foldedWas.current = filtering || foldState.all ? { ...NO_FOLDING, short: foldState.all || !short ? NO_FOLDING.short : foldBoard(board, { shut: new Set(), open: foldState.open, tuck: false, short }).short }
+      : foldBoard(board, { shut: folds.shutNow(foldState, board, media), open: foldState.open, tuck, short }));
+  }, [board, media, foldState, filtering, tuck, short, loose]);
+  const isHidden = (id: string) => folding.hidden.has(id);
+  const everyNews = useNews();
+  const news = everyNews[boardId] ?? newsOn(boardId);
+  const fresh = useMemo(() => board.filter((b) => news[b.id]), [board, news]);
+  const [outline, setOutline] = useState(false);
 
   const flash = (m: string) => { setNote(m); setTimeout(() => setNote((n) => (n === m ? null : n)), 4000); };
 
@@ -280,7 +316,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         setView((v) => {
           // trackpad pinch arrives as ctrl+wheel with small deltas; a mouse wheel sends big ones (clamped so a notch isn't a jump)
           const d = Math.max(-50, Math.min(50, dy));
-          const z = Math.max(0.1, Math.min(4, v.z * Math.exp(-d * 0.012)));
+          const z = Math.max(MIN_Z, Math.min(4, v.z * wheelZoom(d, 0.012)));
           return { z, x: mx - ((mx - v.x) / v.z) * z, y: my - ((my - v.y) / v.z) * z };
         });
       } else if (e.shiftKey && !dx) setView((v) => ({ ...v, x: v.x - dy }));
@@ -317,19 +353,44 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     });
     return m;
   };
+  /** a marked frame whose top is out of view keeps its label (with the mark) at the top of the view, for as long as any
+   *  of the frame shows; a frame inside another stacks its label under that one's */
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const bar = wrap.current?.querySelector('.selbar.gb'), o = el.getBoundingClientRect(), z = viewRef.current.z;
+    const top = Math.max(o.top, bar ? bar.getBoundingClientRect().bottom : 0);
+    const ends = new Map<Element, number>(); // where each stuck frame's label ends, on screen
+    el.querySelectorAll<HTMLElement>('.bframe > .bf-label').forEach((label) => {
+      const frame = label.parentElement!;
+      let by = 0;
+      if (label.querySelector(':scope > :is(.bc-status, .bc-judged)')) {
+        let min = top;
+        for (let p = frame.parentElement; p && p !== el; p = p.parentElement) {
+          min = Math.max(min, ends.get(p) ?? 0);
+          if (p.classList.contains('bf-view') && p.classList.contains('scroll')) min = Math.max(min, p.getBoundingClientRect().top);
+        }
+        const f = frame.getBoundingClientRect(), h = label.offsetHeight * z;
+        by = Math.max(0, Math.min(min - (f.top - h), f.height));
+        if (by) ends.set(frame, f.top - h + by + h);
+      }
+      label.style.transform = by ? `translateY(${by / z}px)` : '';
+      label.classList.toggle('stuck', !!by);
+    });
+  });
   const [tick, setTick] = useState(0);
   const bump = useCallback(() => setTick((n) => n + 1), []);
   useLayoutEffect(() => {
     const m = measure();
     setRects((o) => (o.size === m.size && [...m].every(([k, v]) => { const q = o.get(k); return q && same(q, v) && same(q.vis, v.vis); }) ? o : m));
-  }, [board, editing, tick]);
+  }, [board, editing, tick, folding, news]);
 
   const fit = (items: BoardItem[] = board.filter((b) => !holderMap(board).has(b.id))) => {
     const el = ref.current;
     if (!el || !items.length) return setView({ x: 0, y: 0, z: 1 });
     const { x0, y0, x1, y1 } = bbox(abs(items), heights(), widths());
     const pad = 24;
-    const z = Math.max(0.2, Math.min(1.25, (el.clientWidth - pad * 2) / (x1 - x0), (el.clientHeight - pad * 2) / (y1 - y0)));
+    const z = Math.max(MIN_Z, Math.min(1.25, (el.clientWidth - pad * 2) / (x1 - x0), (el.clientHeight - pad * 2) / (y1 - y0)));
     setView({ z, x: pad - x0 * z + (el.clientWidth - pad * 2 - (x1 - x0) * z) / 2, y: pad - y0 * z });
   };
 
@@ -338,10 +399,10 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     const el = ref.current;
     if (!el) return;
     const mx = el.clientWidth / 2, my = el.clientHeight / 2;
-    setView((v) => { const z = Math.max(0.1, Math.min(4, to(v.z))); return { z, x: mx - ((mx - v.x) / v.z) * z, y: my - ((my - v.y) / v.z) * z }; });
+    setView((v) => { const z = Math.max(MIN_Z, Math.min(4, to(v.z))); return { z, x: mx - ((mx - v.x) / v.z) * z, y: my - ((my - v.y) / v.z) * z }; });
   };
   const zoomBy = (f: number) => zoomWith((z) => z * f);
-  useZoomTarget(!embedded, { label: 'board', value: view.z, min: 0.1, max: 4, set: (z) => zoomWith(() => z), fit: () => fit() });
+  useZoomTarget(!embedded, { label: 'board', value: view.z, min: MIN_Z, max: 4, set: (z) => zoomWith(() => z), fit: () => fit() });
 
   /** Re-layout `groups`; for a selection the layout starts at the selection's top-left and the view stays put. */
   const arrange = (groups: BoardItem[][], label: string, inPlace: boolean) => {
@@ -460,7 +521,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         const at = (c: BoardItem) => rects.get(c.id) ?? c;
         const order = kids.filter((c) => !c.abs).sort(now === 'v' ? (a, b) => at(a).y - at(b).y || at(a).x - at(b).x : now === 'wrap' ? (a, b) => Math.round(at(a).y / 40) - Math.round(at(b).y / 40) || at(a).x - at(b).x : (a, b) => at(a).x - at(b).x || at(a).y - at(b).y);
         insertCards(d.board, order.map((c) => c.id), f.id);
-        if (now !== 'wrap') delete x.w; // a row or a column is as big as what is in it
+        delete x.w; // as big as what is in it
       }
     });
   };
@@ -507,7 +568,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       const auto = across(flows.layout.get(flows.in.get(f.id) ?? ROOT) ?? 'h');
       return { what: isBlock(f) ? 'Block' : 'Frame', name: isBlock(f) ? blockName(project, f) : f.title || 'frame', opts: [
         ...BOARD_LAYOUTS.map((l, i) => ({ key: i + 1, label: l.label, hint: l.id === 'free' ? 'no auto layout: what is in it stays where it is put, and the frame scrolls' : l.hint, icon: layoutIcon(l.id), on: f.layout === l.id, run: () => layFrame(f, l.id) })),
-        { key: 0, label: `Auto (${auto === 'v' ? 'column' : 'row'})`, hint: 'across the board or frame it is in: a column on a row, a row in a column', icon: <span className="lay-auto">A</span>, on: f.layout === undefined, run: () => layFrame(f, undefined) },
+        { key: 0, label: `Auto (${auto === 'v' ? 'column' : 'wrap'})`, hint: 'across the board or frame it is in: a column on a row, wrapping rows in a column', icon: <span className="lay-auto">A</span>, on: f.layout === undefined, run: () => layFrame(f, undefined) },
       ] };
     }
     return { what: 'Board', name: boardList.find((q) => q.id === boardId)?.name ?? 'board', opts: BOARD_LAYOUTS.map((l, i) => ({ key: i + 1, label: l.label, hint: l.hint, icon: layoutIcon(l.id), on: rootLayout === l.id, run: () => layBoard(l.id) })) };
@@ -659,6 +720,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const matches = (b: BoardItem) => {
     if (isBox(b) || b.kind === 'ref') return true;
     const t = cardTags(b);
+    if (fVerdicts.length) { const v = verdictState(b); if (!v || !fVerdicts.includes(v)) return false; }
     return (!fTags.length || (fAny ? fTags.some((x) => t.includes(x)) : fTags.every((x) => t.includes(x)))) &&
       (!fText || `${b.title ?? ''} ${plainText(b.text)} ${t.join(' ')}`.toLowerCase().includes(fText.toLowerCase()));
   };
@@ -716,6 +778,8 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       for (const [id, f] of where) intoFrame(d.board, [id], f);
       for (const [k, q] of flowing) flowPlace(boardId, d.board, q.ids, k, { before: q.before, fresh: true });
     }, key);
+    const into2 = [...new Set(where.values())].filter((f) => folding.shut.has(f));
+    if (into2.length) openFolds(into2);
   };
 
   const add = (b: Partial<BoardItem>, startEditing = false, at?: { x: number; y: number }, into?: string) => {
@@ -729,7 +793,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   /** where among what `container` lays out a point (board units) falls: the card it goes before (none: at the end),
    *  and the line that shows it. `skip`: cards in hand. */
   const slotAt = (container: string, p: { x: number; y: number }, skip: ReadonlySet<string> = new Set()): { before?: string; line: Rect | null } => {
-    const l = flows.layout.get(container) ?? 'free';
+    const l = folding.shut.has(container) ? 'wrap' : flows.layout.get(container) ?? 'free';
     const kids = flowKids(board, flows, container).filter((id) => !skip.has(id)).flatMap((id) => { const r = rects.get(id); return r ? [{ id, r }] : []; });
     const hit = kids.find(({ r }) => (l === 'v' ? p.y < r.y + r.h / 2 : l === 'h' ? p.x < r.x + r.w / 2 : p.y < r.y || (p.y <= r.y + r.h && p.x < r.x + r.w / 2)));
     const g = (container === ROOT ? FLOW_GAP * 2 : FLOW_GAP) / 2 + 1.5;
@@ -789,6 +853,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         const r = { x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) };
         setMarquee(r);
         const hit = abs(board).filter((c) => {
+          if (isHidden(c.id)) return false;
           const m = rects.get(c.id);
           const q = m ? m.vis : { x: c.x, y: c.y, w: wOf(c), h: hs.get(c.id) ?? 120 };
           if (!q) return false;
@@ -801,17 +866,16 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   };
   /** the selected frame that frame `f`'s space belongs to: itself, else a selected one around it */
   const heldFrame = (f: BoardItem) => byId.get([f.id, ...holdersOf(f.id, held)].find((id) => sel.has(id) && byId.get(id)?.kind === 'frame') ?? '');
-  /** a press on a frame itself. A selected one is taken hold of (edge, label or the empty space inside it); one that is
-   *  not selected is selected by a click on its edge or label, and a drag on it box-selects, as on the board */
+  /** a press on a frame itself. A click anywhere on it selects it. A drag in the empty space inside box-selects, as on
+   *  the board, selected or not; a selected frame is moved by its edge or label only */
   const onFrameDown = (e: React.MouseEvent, f: BoardItem) => {
     if (e.button !== 0 || spaceDown.current) return onCardDown(e, f); // pan, right button
     const edge = !!(e.target as HTMLElement).closest('.bf-edge, .bf-label');
     const adds = e.shiftKey || e.ctrlKey || e.metaKey;
-    const grab = edge ? (sel.has(f.id) ? f : undefined) : heldFrame(f);
-    if (grab && (edge || !adds)) return onCardDown(e, grab);
+    if (edge && sel.has(f.id)) return onCardDown(e, f);
     e.stopPropagation();
     ref.current?.focus({ preventScroll: true });
-    const click = !edge ? undefined : () => setSelIds((s) => (!adds ? [f.id] : s.includes(f.id) ? s.filter((x) => x !== f.id) : [...s, f.id]));
+    const click = () => setSelIds((s) => (!adds ? [f.id] : s.includes(f.id) ? s.filter((x) => x !== f.id) : [...s, f.id]));
     boxSelect(e, adds, click, [f.id, ...holdersOf(f.id, held)]);
   };
   /** a right-click on a frame: its menu on the edge or label, or inside a selected one; else the board's */
@@ -826,6 +890,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     ref.current?.focus();
     if (e.button === 2) { e.stopPropagation(); return; }
     if (e.button === 1 || spaceDown.current) { e.preventDefault(); e.stopPropagation(); startPan(e.clientX, e.clientY); return; }
+    look(b.id);
     e.preventDefault();
     e.stopPropagation();
     const spawn = e.altKey ? 'ref' : e.shiftKey && !e.ctrlKey && !e.metaKey ? 'clone' : null;
@@ -1054,6 +1119,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         const flowing = items.filter((x) => !x.abs).map((x) => ({ ...x, ...(orig.get(x.id) ?? {}) })).sort(reading).map((x) => x.id);
         const fixed = items.filter((x) => x.abs).map((x) => x.id);
         edit((d) => { if (fid && fixed.length) intoFrame(d.board, fixed, fid); insertCards(d.board, flowing, into.container, into.before); }, key);
+        if (folding.shut.has(into.container)) openFolds([into.container]); // (so that they are not gone from sight)
         return;
       }
       if (absolute && !items.every((x) => x.abs)) edit((d) => d.board.forEach((x) => { if (movers.includes(x.id)) x.abs = true; }), key); // Ctrl / Cmd: out of the auto layout, where it was let go
@@ -1070,7 +1136,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const textual = (x: BoardItem) => sizable(x) && showsText(shownOf(x));
   const clampW = (x: BoardItem, w: number) => (x.kind === 'frame' ? Math.max(FRAME_MIN_W, w) : Math.max(x.kind === 'group' ? 240 : 120, Math.min(1600, w)));
   const setW = (x: BoardItem, w: number) => { if (!isBox(x) && w === 210) delete x.w; else x.w = w; };
-  const widthOf = (x: BoardItem) => (x.kind === 'group' ? x.w ?? GROUP_W : x.kind === 'frame' ? x.w ?? FRAME_W : wOf(shownOf(x)));
+  const widthOf = (x: BoardItem) => (x.kind === 'group' ? x.w ?? GROUP_W : x.kind === 'frame' ? x.w ?? Math.round(rects.get(x.id)?.w ?? FRAME_W) : wOf(shownOf(x)));
   const setH = (x: BoardItem, h: number | undefined) => { if (h === undefined) delete x.h; else x.h = h; };
   /** the height a card ends up with at width `w` when `want` is asked for: as much as the content or more snaps back to automatic */
   const fitH = (id: string, w: number, want: number | undefined, fallback: number) => {
@@ -1443,7 +1509,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   // ---- keyboard: arrows go to the next card, shift+arrows move the selection, alt+arrows resize it ------------------
   /** select the nearest card in a direction (from the last selected one; nothing selected = the top-left card) */
   const navigate = (dir: 'l' | 'r' | 'u' | 'd') => {
-    const cands = board.filter((b) => !isBox(b) && matches(b)).map((b) => ({ b, r: rectOf(b) }));
+    const cands = board.filter((b) => !isBox(b) && !isHidden(b.id) && matches(b)).map((b) => ({ b, r: rectOf(b) }));
     if (!cands.length) return;
     const from = [...selIds].reverse().map((id) => cands.find((c) => c.b.id === id)).find(Boolean);
     let pick = cands[0];
@@ -1463,6 +1529,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       if (best === Infinity) return;
     }
     setSelIds([pick.b.id]);
+    look(pick.b.id);
     // keep it in view
     showInFrames(elOf(pick.b.id), view.z);
     const el = ref.current;
@@ -1527,6 +1594,86 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     }), 'resize-keys');
   };
 
+  /** what a status on the selection goes to: the cards, groups and frames selected, not what is in them (a reference shown as its card: the source) */
+  const markable = () => {
+    const out = new Map<string, { at: { board: string; id: string }; card: BoardItem }>();
+    for (const x of selected) {
+      const t = x.kind === 'ref' ? (x.refView === 'card' ? refTarget(store.state.project, x.ref) : undefined) : { board: boardId, card: x };
+      if (t && t.board !== TIMELINE) out.set(`${t.board}/${t.card.id}`, { at: { board: t.board, id: t.card.id }, card: t.card });
+    }
+    return [...out.values()];
+  };
+  /** what a verdict on the selection goes to: the same, less what is still to be generated */
+  const judgeable = () => markable().filter((m) => canJudge(m.card));
+
+  // ---- folding -----------------------------------------------------------------------------------------------------
+  /** what should stay where it is on the screen while the board around it changes size */
+  const still = useRef<{ id: string; x: number; y: number } | null>(null);
+  const keepStill = (id: string) => { const r = elOf(id)?.getBoundingClientRect(); still.current = r ? { id, x: r.left, y: r.top } : null; };
+  useLayoutEffect(() => {
+    const s = still.current, r = s && elOf(s.id)?.getBoundingClientRect();
+    still.current = null;
+    if (s && r && (Math.abs(r.left - s.x) > 0.5 || Math.abs(r.top - s.y) > 0.5)) setView((v) => ({ ...v, x: v.x + s.x - r.left, y: v.y + s.y - r.top }));
+  }, [folding, news]);
+  const openFolds = (ids: string[]) => { if (ids[0]) keepStill(ids[0].replace(/^pile:/, '')); folds.open(boardId, ids); };
+  const foldFrames = (ids: string[]) => {
+    if (!ids.length) return;
+    keepStill(ids[0]);
+    const inside = new Set(withMembers(ids, board).filter((x) => !ids.includes(x)));
+    setSelIds((s) => s.filter((x) => !inside.has(x)));
+    folds.fold(boardId, ids);
+  };
+  /** open what a card is put away in */
+  const openTo = (id: string) => {
+    const now = folds.of(boardId), cards = boardCards(store.state.project, boardId), up = holdersOf(id, holderMap(cards));
+    const shut = folds.shutNow(now, cards, media), need = up.filter((k) => shut.has(k));
+    const box = up[0] ?? ROOT;
+    if (folding.tucked.get(box)?.includes(id) || foldBoard(cards, { shut: new Set(), open: now.open, tuck, short }).hidden.get(id) === box) need.push(pile(box));
+    if (need.length) folds.open(boardId, need);
+  };
+  /** the toolbar's button: everything open, or finished shots, replaced takes and long texts put away */
+  const allOpen = foldState.all;
+  const toggleFolds = () => {
+    const first = selIds.find((id) => elOf(id)) ?? board.find((b) => { const r = rects.get(b.id); return b.kind === 'frame' && r && inView(r); })?.id;
+    if (first) keepStill(first);
+    if (allOpen) folds.foldFinished(boardId, board, media); else folds.openAll(boardId);
+  };
+  // a card selected from elsewhere (an agent, the timeline, one just put in) is shown
+  useEffect(() => { const gone = selIds.filter((id) => foldedWas.current.hidden.has(id)); if (gone.length && !loose) gone.forEach(openTo); }, [selIds]);
+
+  // ---- what is new: seen once it was selected and left again ---------------------------------------------------------
+  const looked = useRef<string | null>(null), pressed = useRef(false);
+  /** the person went to this card */
+  const look = (id: string) => { const was = looked.current; if (was && was !== id) leave(was); looked.current = newsOn(boardId)[id] ? id : null; };
+  const leave = (id: string) => {
+    const go = () => {
+      if (pressed.current) { setTimeout(go, 150); return; } // (the board does not move under a drag)
+      const at = pl.get().sel[0];
+      if (at) keepStill(at);
+      markSeen([{ board: boardId, card: id }]);
+    };
+    setTimeout(go, 120);
+  };
+  useEffect(() => { const id = looked.current; if (id && !selIds.includes(id)) { looked.current = null; leave(id); } }, [selIds]);
+  useEffect(() => {
+    const down = () => { pressed.current = true; }, up = () => { pressed.current = false; };
+    window.addEventListener('mousedown', down, true);
+    window.addEventListener('mouseup', up, true);
+    return () => { window.removeEventListener('mousedown', down, true); window.removeEventListener('mouseup', up, true); if (looked.current) markSeen([{ board: boardId, card: looked.current }]); };
+  }, []);
+  /** on to the next card with something new: on this board in its order, then on the others */
+  const nextNew = () => {
+    const walk = (k: string): string[] => flowKids(board, flows, k).concat(board.filter((c) => (flows.in.get(c.id) ?? ROOT) === k && !flows.placed.has(c.id)).map((c) => c.id)).flatMap((id) => [id, ...(byId.get(id)?.members ? walk(id) : [])]);
+    const order = walk(ROOT), list = order.filter((id) => newsOn(boardId)[id]);
+    const at = Math.max(-1, ...selIds.map((id) => order.indexOf(id)));
+    const next = list.find((id) => order.indexOf(id) > at) ?? list.find((id) => !selIds.includes(id));
+    if (next) { reveal(next); return; }
+    const other = boardList.find((b) => b.id !== boardId && boardCards(project, b.id).some((c) => newsOn(b.id)[c.id]));
+    const card = other && boardCards(project, other.id).find((c) => newsOn(other.id)[c.id]);
+    if (other && card) goToCard(other.id, card.id);
+    else { looked.current = null; markSeen(list.map((card) => ({ board: boardId, card }))); flash(list.length ? 'That was the last new one' : 'Nothing new'); } // (the one it was on)
+  };
+
   // ---- keyboard (only while the canvas has focus; stops the editor's global shortcuts) ---------------
   const onKeyDown = (e: React.KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input, textarea, select')) return;
@@ -1535,7 +1682,14 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     const stop = () => { e.preventDefault(); e.stopPropagation(); };
     if (k === ' ') { stop(); spaceDown.current = true; ref.current?.classList.add('panning'); return; }
     if ((k === 'delete' || k === 'backspace') && selIds.length) { stop(); remove(new Set(selIds), 'card(s)'); return; }
-    if (ctrl && k === 'a') { stop(); setSelIds(board.filter(matches).map((b) => b.id)); return; }
+    // the verdict on the selection; Ctrl+A with nothing selected (or nothing to judge in it) selects all
+    if (ctrl && !e.shiftKey && !e.altKey && (k === 'a' || k === 'j')) {
+      stop();
+      const marks = judgeable();
+      if (marks.length) { if (!e.repeat) toggleVerdict(marks, k === 'a' ? 'approved' : 'rejected'); } else if (k === 'a') setSelIds(board.filter((b) => !isHidden(b.id) && matches(b)).map((b) => b.id));
+      return;
+    }
+    if (ctrl && !e.shiftKey && !e.altKey && k === 't') { stop(); if (!e.repeat) cycleStatus(markable()); return; }
     if (isFrameKey(e)) { stop(); if (!e.repeat) keyFrame(); return; }
     if (ctrl && k === 'd') { stop(); duplicate(e.shiftKey); return; }
     if (ctrl && k === 'g') { stop(); if (e.shiftKey) ungroup(); else makeGroup(); return; }
@@ -1549,6 +1703,9 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       if (selIds.length) zoomContent(dir); else zoomBy(1.4 ** dir);
       return;
     }
+    if (!ctrl && !e.altKey && !e.shiftKey && k === 'n') { stop(); nextNew(); return; }
+    if (!ctrl && !e.altKey && !e.shiftKey && k === 'o') { stop(); if (!e.repeat) setOutline(!outline); return; }
+    if (!ctrl && !e.altKey && !e.shiftKey && k === 'f') { stop(); if (!e.repeat) { const fs = selected.filter(foldable), on = fs.filter((f) => !folding.shut.has(f.id)).map((f) => f.id); if (!fs.length) toggleFolds(); else if (on.length) foldFrames(on); else openFolds(fs.map((f) => f.id)); } return; }
     if (k.startsWith('arrow') && !ctrl) {
       stop();
       const dir = k === 'arrowleft' ? 'l' : k === 'arrowright' ? 'r' : k === 'arrowup' ? 'u' : 'd';
@@ -1766,7 +1923,10 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
     const cards = boardCards(store.state.project, boardId);
     const c = cards.find((x) => x.id === id);
     if (!c || !ref.current) return;
+    openTo(id);
+    setOutline(false);
     setSelIds([id]);
+    look(id);
     // once drawn: scroll the frames around it, then bring the canvas to it
     requestAnimationFrame(() => {
       const el = ref.current;
@@ -1776,9 +1936,9 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         const q = measure().get(id) ?? { x: c.x, y: c.y, w: wOf(c), h: estH(c) };
         if (whole) {
           const pad = 40;
-          const z = Math.max(0.1, Math.min(1, (el.clientWidth - pad * 2) / q.w, (el.clientHeight - pad * 2) / q.h));
+          const z = Math.max(MIN_Z, Math.min(1, (el.clientWidth - pad * 2) / q.w, (el.clientHeight - pad * 2) / q.h));
           setView({ z, x: (el.clientWidth - q.w * z) / 2 - q.x * z, y: pad - q.y * z });
-        } else setView((v) => ({ ...v, x: el.clientWidth / 2 - (q.x + q.w / 2) * v.z, y: el.clientHeight / 3 - q.y * v.z }));
+        } else setView((v) => { const z = c.kind === 'frame' ? v.z : Math.max(v.z, .7); return { z, x: el.clientWidth / 2 - (q.x + q.w / 2) * z, y: el.clientHeight / 3 - q.y * z }; }); // (near enough to read it)
       });
     });
     if (startEdit) setEditing(id);
@@ -1837,7 +1997,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       if (g.boxes.length < 2) { flash('Only one picture found — try rows × cols'); return; }
       if (g.boxes.length > 64) { flash(`${g.boxes.length} cells is too many — try rows × cols`); return; }
       const paths = await Promise.all(g.boxes.map((b, i) => saveCrop(img, src, b, cropName(src, `r${Math.floor(i / g.cols) + 1}c${(i % g.cols) + 1}`))));
-      const made = putPictures(boardId, c, paths, g.boxes, g.cols, [], [], '', `Split a picture into ${paths.length} cards`);
+      const made = putPictures(boardId, c, paths, g.boxes, g.cols, [], [], '', `Split a picture into ${paths.length} cards`, { src, w: img.naturalWidth, h: img.naturalHeight });
       setSelIds(made);
       flash(`Split into ${g.rows}×${g.cols} cards${g.how === 'even' ? ' (cut evenly)' : ''} - Ctrl+Z to undo`);
     } catch (e: any) { flash(`not split: ${e?.message ?? e}`); }
@@ -1877,7 +2037,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           onPatch={stab(`${b.id}:patch`, (fn: (x: BoardItem) => void) => editBoard(t.board, (d) => { const x = d.board.find((q) => q.id === t.card.id); if (x) fn(x as BoardItem); }))}
           onResize={stab(`${b.id}:size`, (e: React.MouseEvent, edge: Edge) => onResize(e, b, edge))} onContext={stab(`${b.id}:menu`, (e: React.MouseEvent) => openMenu(e, b))}
           onImageMenu={stab(`${b.id}:imgmenu`, (e: React.MouseEvent, src: string) => openMenu(e, b, src))} onPatchOwn={stab(`${b.id}:own`, (fn: (x: BoardItem) => void) => editItem(b.id, fn))}
-          onLoad={bump} onImage={setZoomImg} />
+          onLoad={bump} onImage={stab(`${b.id}:zoom`, (src: string) => setZoomImg({ src, card: b.id }))} />
         </CardLabels.Provider>
       );
     }
@@ -1900,33 +2060,61 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       onContext={stab(`${b.id}:menu`, (e: React.MouseEvent) => openMenu(e, b))}
       onImageMenu={stab(`${b.id}:imgmenu`, (e: React.MouseEvent, src: string) => openMenu(e, b, src))}
       onLoad={bump}
-      onImage={setZoomImg}
+      onImage={stab(`${b.id}:zoom`, (src: string) => setZoomImg({ src, card: b.id }))}
       page={b.page && boardExists(project, b.page) ? { count: boardCards(project, b.page).length, open: stab(`${b.id}:page`, () => pl.open(b.page!)) } : undefined}
       judge={{ board: boardId, id: b.id }}
       main={mainOf(b.id)}
+      news={news[b.id]}
+      short={folding.short.has(b.id) ? (foldState.open.has(b.id) ? 'open' : folding.short.get(b.id)) : undefined}
+      onShort={folding.short.has(b.id) ? stab(`${b.id}:short`, () => { keepStill(b.id); if (folds.of(boardId).open.has(b.id)) folds.close(boardId, [b.id]); else folds.open(boardId, [b.id]); }) : undefined}
     />
   );
+  /** a frame that can be folded: it holds something */
+  const foldable = (f: BoardItem) => f.kind === 'frame' && !!f.members?.length;
+  /** what a container lays out, as it is drawn: less what is put away, with the pile of earlier takes where the first of them was */
+  const drawKids = (k: string): React.ReactNode[] => {
+    const earlier = folding.tucked.get(k), open = foldState.open.has(pile(k));
+    return flowKids(board, flows, k).flatMap((id) => {
+      const first = earlier?.[0] === id ? [
+        <button key={`pile-${k}`} className={`bf-more pile ${open ? 'open' : ''}`} title={open ? 'put them away again' : 'rejected, and made again since: click to see them'} onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); if (k) keepStill(k); if (open) folds.close(boardId, [pile(k)]); else folds.open(boardId, [pile(k)]); }}>
+          {open ? <L.ChevronDown /> : <L.ChevronRight />}<span>{takesOf(earlier)} earlier take{takesOf(earlier) === 1 ? '' : 's'}</span>
+        </button>] : [];
+      return [...first, ...(isHidden(id) ? [] : [renderItem(byId.get(id)!, true)])];
+    });
+  };
+  const takesOf = (ids: string[]) => ids.filter((id) => byId.get(id) && cardFiles(byId.get(id)!).length).length;
   const membersOf = (h: BoardItem) => (h.members ?? []).map((id) => byId.get(id)).filter((c): c is BoardItem => !!c && held.get(c.id) === h.id);
   /** a frame's auto layout (none: it is free) */
   const flowOf = (id: string): Flow | undefined => { const l = flows.layout.get(id); return l && l !== 'free' ? l : undefined; };
   /** `placed`: by the auto layout of what it is in (else where its x / y say) */
   const renderFrame = (f: BoardItem, placed: boolean) => {
-    const flow = flowOf(f.id);
+    const shut = folding.shut.get(f.id);
+    const flow = shut ? 'wrap' : flowOf(f.id);
     const kids = membersOf(f);
+    const face = (shut?.face ?? []).flatMap((id) => { const c = byId.get(id); return c && !loose?.has(id) ? [c] : []; });
+    const inside = shut ? withMembers([f.id], board).flatMap((id) => byId.get(id) ?? []).filter((c) => isHidden(c.id)) : [];
+    const fold = !foldable(f) || filtering ? undefined : {
+      shut: !!shut, toggle: () => (shut ? openFolds([f.id]) : foldFrames([f.id])),
+      ...(shut ? {
+        rest: tallyText(shut.rest), n: tallyCount(shut.rest), w: Math.max(230, face.slice(0, face.length > 3 ? Math.ceil(face.length / 2) : 3).reduce((n, c) => n + wOf(c) + FLOW_GAP, FLOW_GAP)), // (four and more: in two rows)
+        waiting: inside.filter((c) => c.proposal || c.gen || c.ask).length, unjudged: inside.filter((c) => awaitsVerdict(c, media)).length, fresh: inside.filter((c) => news[c.id]).length,
+      } : {}),
+    };
     return (
-      <FrameView key={f.id} b={f} selected={sel.has(f.id)} editing={editing === f.id} over={dropGroup === f.id} block={blockInfo(f)} placed={placed} flow={flow}
-        flowKids={flow ? flowKids(board, flows, f.id).map((id) => renderItem(byId.get(id)!, true)) : undefined}
+      <FrameView key={f.id} b={f} board={boardId} selected={sel.has(f.id)} editing={editing === f.id} over={dropGroup === f.id} block={blockInfo(f)} placed={placed} flow={flow} fold={fold}
+        flowKids={shut ? face.map((c) => renderItem(c, true)) : flow ? drawKids(f.id) : undefined}
         onDown={(e) => onFrameDown(e, f)} onEdit={(on) => setEditing(on ? f.id : null)}
         onPatch={(fn) => (isBlock(f) ? editBoard(TIMELINE, (d) => { const x = d.board.find((q) => q.id === f.ref!.id); if (x) fn(x as BoardItem); }) : editItem(f.id, fn))}
         onResize={(e, edge) => onResize(e, f, edge)} onContext={(e, edge) => onFrameMenu(e, f, edge)}
         onAddAt={(e) => add({ kind: 'note', text: '' }, true, toCanvas(e.clientX - 105, e.clientY - 14), f.id)}
         onLayout={() => setTick((n) => n + 1)}>
-        {renderLevel(flow ? kids.filter((c) => !placedHere(c.id)) : kids)}
+        {shut ? null : renderLevel((flow ? kids.filter((c) => !placedHere(c.id)) : kids).filter((c) => !isHidden(c.id)))}
       </FrameView>
     );
   };
   const renderGroup = (g: BoardItem, placed: boolean) => (
-    <GroupView key={g.id} b={g} selected={sel.has(g.id)} editing={editing === g.id} over={dropGroup === g.id} placed={placed}
+    <GroupView key={g.id} b={g} board={boardId} selected={sel.has(g.id)} editing={editing === g.id} over={dropGroup === g.id} placed={placed}
       onDown={(e) => onCardDown(e, g)} onEdit={(on) => setEditing(on ? g.id : null)} onPatch={(fn) => editItem(g.id, fn)}
       onResize={(e, edge) => onResize(e, g, edge)} onContext={(e) => openMenu(e, g)} onLayout={() => setTick((n) => n + 1)}>
       {membersOf(g).filter((c) => !isBox(c)).map((b) => renderCard(b, true))}
@@ -1943,6 +2131,33 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   /** where the board's own layout starts: below a page's heading */
   const rootTop = headCard ? GRID + Math.round(rects.get(headCard.id)?.h ?? estH(headCard)) + GRID * 2 : GRID;
   /** the card a page starts with: the page's heading, where the canvas starts. It edits the card on the board it is on. */
+  /** is it a card of footage (or a reference to one)? What it shows is the media item's, not a file of the card's own */
+  const isFootage = (id: string) => { const c = byId.get(id); return (c?.kind === 'ref' ? refTarget(project, c.ref)?.card : c)?.kind === 'media'; };
+  /** the picture in the full-screen viewer, where it is now: the next save files a new one in its board's folder */
+  const zoomSrc = (z: { src: string; card: string }) => {
+    if (isFootage(z.card)) return z.src;
+    const name = z.src.split('/').pop();
+    for (const c of [headCard?.id === z.card ? headCard : byId.get(z.card), ...board]) {
+      const pics = c ? cardImages(c.kind === 'ref' ? refTarget(project, c.ref)?.card ?? c : c) : [];
+      const hit = pics.includes(z.src) ? z.src : pics.find((p) => p.split('/').pop() === name);
+      if (hit) return hit;
+    }
+    return z.src;
+  };
+  /** the card whose shots are judged in the full-screen viewer: the one that shows the picture (a reference: the card it stands for) */
+  const zoomJudge = (z: { src: string; card: string }) => {
+    const shows = (c: BoardItem | undefined) => !!c && cardImages(c).includes(z.src) && canJudge(c);
+    if (headCard && headCard.id === z.card && shows(headCard)) return { at: { board: owner!.board, id: headCard.id }, card: headCard };
+    const real = (c: BoardItem | undefined) => {
+      const t = c?.kind === 'ref' ? refTarget(project, c.ref) : c && { board: boardId, card: c };
+      return t && t.board !== TIMELINE && shows(t.card) ? { at: { board: t.board, id: t.card.id }, card: t.card } : undefined;
+    };
+    const first = real(byId.get(z.card));
+    if (first) return first;
+    for (const c of board) { const r = real(c); if (r) return r; } // (stepped on to a picture of another card)
+    return undefined;
+  };
+
   const renderHeader = (h: BoardItem) => (
     <CardLabels.Provider key={`head-${h.id}`} value={labelsOf(boardCards(project, owner!.board))}>
     <CardView
@@ -1960,7 +2175,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       onContext={(e) => { e.preventDefault(); e.stopPropagation(); }}
       onImageMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
       onLoad={() => setTick((n) => n + 1)}
-      onImage={setZoomImg}
+      onImage={(src) => setZoomImg({ src, card: h.id })}
     />
     </CardLabels.Provider>
   );
@@ -2001,7 +2216,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       };
       picture.push(
         ...(isLooseFile(src) ? [
-          { label: 'Add to footage', icon: <L.FilePlus2 />, title: 'moves the file itself into footage/generated/ (no copy is left in ideas/); every card showing it follows. Cannot be undone', run: () => movePicturesToFootage([src]) },
+          { label: 'Add to footage…', icon: <L.FilePlus2 />, title: 'moves the file itself into a media folder (no copy is left in its board folder); every card showing it follows. Cannot be undone', run: () => askFootage({ x: ctx.x, y: ctx.y, board: boardId, files: [src], go: (to) => movePicturesToFootage([src], boardId, to) }) },
           { sep: true } as MenuItem,
         ] : []),
         ...(!isVideoSrc(src) ? [
@@ -2027,7 +2242,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           { label: 'Move left', icon: <L.ArrowLeft />, disabled: i <= 0, run: () => move(i - 1) },
           { label: 'Move right', icon: <L.ArrowRight />, disabled: i < 0 || i >= list.length - 1, run: () => move(i + 1) },
         ] : []),
-        { label: 'Delete image', icon: <L.Trash2 />, danger: true, title: 'takes it off the card (the file stays in ideas/)', run: () => setImages(id, (l) => l.filter((q) => q !== src)) },
+        { label: 'Delete image', icon: <L.Trash2 />, danger: true, title: 'takes it off the card (the file stays in its board folder)', run: () => setImages(id, (l) => l.filter((q) => q !== src)) },
         { sep: true },
       );
     }
@@ -2035,11 +2250,16 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       return [
         { label: 'New card here', icon: <L.Plus />, run: () => add({ kind: 'note', text: '' }, true, ctx.at, ctx.frame) },
         { label: 'Add images…', icon: <L.ImagePlus />, run: () => files.current?.click() },
-        { label: 'Select all', icon: <L.BoxSelect />, hint: 'Ctrl+A', run: () => setSelIds(board.filter(matches).map((b) => b.id)) },
+        { label: 'Select all', icon: <L.BoxSelect />, hint: 'Ctrl+A', run: () => setSelIds(board.filter((b) => !isHidden(b.id) && matches(b)).map((b) => b.id)) },
         { label: 'Fit all in view', icon: <L.Maximize2 />, run: () => fit() },
+        { label: allOpen ? 'Fold what is finished' : 'Open everything', icon: allOpen ? <L.FoldVertical /> : <L.UnfoldVertical />, hint: 'F', run: toggleFolds },
+        { label: 'Outline', icon: <L.ListTree />, hint: 'O', title: 'the board as a list: its frames, and how far each is', run: () => setOutline(true) },
+        ...(fresh.length ? [{ label: `Mark ${fresh.length} new as seen`, icon: <L.CheckCheck />, run: () => markSeen(fresh.map((c) => ({ board: boardId, card: c.id }))) }] : []),
         { sep: true },
         { label: 'Board layout', icon: <L.LayoutPanelLeft />, title: 'how what is on the board itself is laid out', sub: BOARD_LAYOUTS.map((l) => ({ label: l.label, icon: layoutIcon(l.id), title: l.hint, on: rootLayout === l.id, run: () => layBoard(l.id) })) },
-        { label: 'Global references', icon: <L.Globe />, on: global, title: GLOBAL_HINT, run: () => setGlobal(boardId, !global) },
+        { label: 'Global references', icon: <L.Globe />, on: global, title: GLOBAL_HINT, run: () => setReach(boardId, global ? undefined : 'global') },
+        { label: 'Local only references', icon: <L.Lock />, on: local, title: LOCAL_HINT, run: () => setReach(boardId, local ? undefined : 'local') },
+        { ...mediaDirItem(boardId), icon: <L.FolderInput /> },
         { label: 'Skills…', icon: <L.WandSparkles />, title: 'the /skills you can call on a card: make, edit, share between projects', run: () => openSkills() },
       ];
     }
@@ -2093,13 +2313,17 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         out.push({ label: 'Rename the section…', icon: <L.Pencil />, hint: 'F2', disabled: !sec, run: () => setEditing(one.id) });
         out.push({ label: 'Show on the plan timeline', icon: <L.LocateFixed />, disabled: !sec, run: () => pl.set({ timeline: true, tlFocus: { id: one.ref!.id, n: Date.now() } }) });
       } else out.push({ label: 'Label…', icon: <L.Pencil />, hint: 'F2', run: () => setEditing(one.id) });
+      out.push({ label: 'Show in the side list', icon: <L.PanelLeft />, on: !!one.outline, title: 'give the frame a row in the list of boards at the left: click it there to jump to the frame', run: () => editItem(one.id, (f) => { if (f.outline) delete f.outline; else f.outline = true; }) });
       out.push({ label: 'New card here', icon: <L.Plus />, run: () => add({ kind: 'note', text: '' }, true, ctx.at, one.id) });
       out.push({ label: 'Select what is in it', icon: <L.BoxSelect />, disabled: !mine.length, run: () => setSelIds(mine) });
       const auto = across(flows.layout.get(flows.in.get(one.id) ?? ROOT) ?? 'h');
       out.push({ label: 'Layout', icon: <L.LayoutPanelLeft />, title: 'how the frame lays out what is in it', sub: [
-        { label: `Auto (${auto === 'v' ? 'column' : 'row'})`, icon: layoutIcon(auto), title: 'across the board or frame it is in: a column on a row, a row in a column', on: one.layout === undefined, run: () => layFrame(one, undefined) },
+        { label: `Auto (${auto === 'v' ? 'column' : 'wrap'})`, icon: layoutIcon(auto), title: 'across the board or frame it is in: a column on a row, wrapping rows in a column', on: one.layout === undefined, run: () => layFrame(one, undefined) },
         ...BOARD_LAYOUTS.map((l) => ({ label: l.label, icon: layoutIcon(l.id), title: l.id === 'free' ? 'no auto layout: what is in it stays where it is put, and the frame scrolls' : l.hint, on: one.layout === l.id, run: () => layFrame(one, l.id) })),
       ] });
+      if (foldable(one)) out.push(folding.shut.has(one.id)
+        ? { label: 'Open', icon: <L.UnfoldVertical />, hint: 'F', title: 'show everything in it', run: () => openFolds([one.id]) }
+        : { label: 'Fold to its result', icon: <L.FoldVertical />, hint: 'F', title: 'show only its approved clips or pictures; nothing is changed', run: () => foldFrames([one.id]) });
       if (!flowOf(one.id)) out.push({ label: 'Fit around the content', icon: <L.Shrink />, disabled: !mine.length, title: 'move the bounds to just around what is in the frame', run: () => {
         const q = membersOf(one).map((c) => { const m = rects.get(c.id); return { x: c.x, y: c.y, w: m?.w ?? wOf(c), h: m?.h ?? estH(c) }; });
         const x = Math.floor((Math.min(...q.map((r) => r.x)) - GRID) / GRID) * GRID, y = Math.floor((Math.min(...q.map((r) => r.y)) - GRID) / GRID) * GRID;
@@ -2112,6 +2336,8 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       out.push({ label: 'Layout', icon: <L.LayoutPanelLeft />, sub: GROUP_LAYOUTS.map((l) => ({ label: l.label, icon: l.id === 'v' ? <L.Rows3 /> : l.id === 'h' ? <L.Columns3 /> : <L.LayoutGrid />, on: (one.layout ?? 'v') === l.id, run: () => setLayout(l.id) })) });
     }
     const inside = new Set(withMembers(selIds, board));
+    const unseen = fresh.filter((c) => inside.has(c.id));
+    if (unseen.length) out.push({ label: unseen.length === 1 ? 'Mark as seen' : `Mark ${unseen.length} as seen`, icon: <L.CheckCheck />, title: 'what the AI added or changed here is no longer shown as new', run: () => markSeen(unseen.map((c) => ({ board: boardId, card: c.id }))) });
     // generated pictures / clips among the selection (a reference shown as its card stands for the source)
     const judged = abs(board.filter((x) => inside.has(x.id))).sort(reading).flatMap((x) => {
       const t = x.kind === 'ref' ? (x.refView === 'card' ? refTarget(project, x.ref) : undefined) : { board: boardId, card: x };
@@ -2126,17 +2352,38 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         return { at: j.at, src: shown && j.files.includes(shown) ? shown : j.files[0] };
       });
       const toAdd = judged.filter((j) => j.files.some((s) => !takeOf(j.card, s, media)));
-      const allIs = (v: 'approved' | 'rejected') => judged.every((j) => verdictOf(j.card) === v);
-      const allApproved = allIs('approved'), allRejected = allIs('rejected');
       const n = judged.length;
-      const ats = judged.map((j) => j.at);
       out.push({ label: single ? 'Add to timeline at playhead' : `Add ${n} to timeline at playhead`, icon: <L.ListPlus />, hint: fmtTime(store.time), title: `${single ? 'on the open composition' : 'one after the other, in reading order'} — adds it to the footage first`, run: () => addToTimeline(picks) });
       if (single) out.push({ label: 'Place on the timeline…', icon: <L.ArrowDownToLine />, title: 'opens the editor with the clip on the pointer: click a track to place it (adds it to the footage first)', run: () => placeInEditor(picks[0]) });
-      out.push({ label: single ? 'Add to footage' : `Add ${toAdd.length || n} to footage`, icon: <L.FilePlus2 />, disabled: !toAdd.length, title: 'links the files into footage/generated/ (one file on disk, cannot be undone); approving does not do this', run: () => addCardsToFootage(toAdd.map((j) => j.at)) });
-      out.push({ label: allApproved ? 'Clear approval' : single ? 'Approve' : `Approve ${n}`, icon: allApproved ? <L.Undo2 /> : <L.ThumbsUp />, title: allApproved ? undefined : 'mark as liked (#approved); changes nothing else', run: () => setVerdict(ats, allApproved ? null : 'approved') });
-      out.push({ label: allRejected ? 'Clear rejection' : single ? 'Reject' : `Reject ${n}`, icon: allRejected ? <L.Undo2 /> : <L.ThumbsDown />, title: allRejected ? undefined : 'fade and tag #rejected', run: () => setVerdict(ats, allRejected ? null : 'rejected') });
-      out.push({ sep: true });
+      out.push({ label: single ? 'Add to footage…' : `Add ${toAdd.length || n} to footage`, icon: <L.FilePlus2 />, disabled: !toAdd.length, title: `links the files into ${single ? 'a media folder, under a name you pick' : 'the board\'s media folder'} (one file on disk, cannot be undone); approving does not do this`, run: () => (single ? askFootage({ x: ctx.x, y: ctx.y, board: single.at.board, files: single.files.filter((f) => !takeOf(single.card, f, media)), go: (to) => addCardsToFootage([single.at], to) }) : addCardsToFootage(toAdd.map((j) => j.at))) });
+      // what is footage already: to another folder
+      const taken = [...new Set(judged.flatMap((j) => j.files.flatMap((s) => takeOf(j.card, s, media) ?? [])))].flatMap((id) => media.find((m) => m.id === id) ?? []);
+      if (taken.length) out.push({ label: taken.length === 1 ? 'Move to Media folder…' : `Move ${taken.length} to Media folder…`, icon: <L.FolderInput />, title: 'moves the footage to another media folder, under another name if you like; clips and cards follow. Cannot be undone', run: () => askFootage({ x: ctx.x, y: ctx.y, board: single?.at.board ?? boardId, files: taken.map((m) => m.src), from: taken[0].src.split('/').slice(0, -1).join('/'), go: (to) => moveFootage(taken.map((m) => m.id), to) }) });
     }
+    // the verdict: at hand for generated results, in the Status menu for everything
+    const marks = judgeable();
+    if (marks.some((j) => generatedFiles(j.card).length)) {
+      const m = marks.length, all = (v: 'approved' | 'rejected') => marks.every((j) => verdictOf(j.card) === v);
+      const allApproved = all('approved'), allRejected = all('rejected');
+      out.push({ label: allApproved ? 'Clear approval' : m === 1 ? 'Approve' : `Approve ${m}`, icon: allApproved ? <L.Undo2 /> : <L.ThumbsUp />, hint: 'Ctrl+A', title: allApproved ? undefined : 'mark as liked; changes nothing else', run: () => toggleVerdict(marks, 'approved') });
+      out.push({ label: allRejected ? 'Clear rejection' : m === 1 ? 'Reject' : `Reject ${m}`, icon: allRejected ? <L.Undo2 /> : <L.ThumbsDown />, hint: 'Ctrl+J', title: allRejected ? undefined : 'fade it', run: () => toggleVerdict(marks, 'rejected') });
+    }
+    const work = markable();
+    if (work.length) {
+      const pick = (label: string, s: Status, icon: React.ReactNode, title: string): MenuItem => { const on = work.every((w) => statusOf(w.card) === s); return { label, icon, title, on, run: () => setStatus(work.map((w) => w.at), on ? undefined : s) }; };
+      const judge = (label: string, v: Verdict, hint: string, title: string): MenuItem => ({ label, icon: VERDICT_ICON[v], hint, title, disabled: !marks.length, on: marks.length > 0 && marks.every((j) => verdictOf(j.card) === v), run: () => toggleVerdict(marks, v) });
+      const box = work.some((w) => isBox(w.card)) ? ', with everything in it' : '';
+      out.push({ label: 'Status', icon: <L.ListTodo />, sub: [
+        pick('To do', 'todo', STATUS_ICON.todo, 'mark it as still to do (Ctrl+T: to do, done, none)'),
+        pick('Done', 'done', STATUS_ICON.done, `mark it as done: it fades${box}`),
+        { sep: true },
+        judge('Approved', 'approved', 'Ctrl+A', 'mark it as liked; changes nothing else'),
+        judge('Rejected', 'rejected', 'Ctrl+J', `turn it down: it fades${box}`),
+        { sep: true },
+        { label: 'None', icon: <L.X />, title: 'take all of these marks off', on: work.every((w) => !statusOf(w.card) && !verdictOf(w.card)), run: () => clearMarks(work.map((w) => w.at)) },
+      ] });
+    }
+    if (work.length) out.push({ sep: true });
     const worded = board.filter((x) => inside.has(x.id) && textual(x));
     if (worded.length) {
       const first = shownOf(worded[0]);
@@ -2152,6 +2399,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
       out.push(waiting.error ? { label: 'Retry (sends it again)', icon: <L.RotateCw />, run: () => runAgain(waiting.job) } : { label: 'Stop waiting', icon: <L.Square />, run: () => stopJob(waiting.job) });
       if (waiting.error) out.push({ label: 'Check the gateway again', icon: <L.RefreshCw />, title: 'ask about the task it already has — nothing new is sent', run: () => checkAgain(waiting.job) });
     } else if (cards.length || frames.some((f) => f.members?.length)) out.push({ label: 'Generate…', icon: <L.Sparkles />, title: 'text, pictures or video from these cards (@card in the prompt)', run: () => setGen(true) });
+    if (made && !waiting) out.push({ label: 'Go to the card it was made from', icon: <L.CornerUpLeft />, title: 'the card its prompt is on', run: () => goToGenerator(selected[0]) });
     if (waiting || made) out.push({ label: 'Generation details…', icon: <L.FileText />, title: 'what was sent, what it cost', run: () => showJob((waiting?.job ?? made)!) });
     if (!waiting && cards.length && !cards.some((c) => c.ask)) out.push(...skillItems(boardId, cards, selIds, skills.list));
     if (cards.length) out.push({ label: 'Pin to AI', icon: <L.Pin />, title: 'keep these cards in the AI panel\'s conversation: their text goes with every message, their pictures can be edited', run: () => { pin(...pinsFor(boardId, cards.map((c) => c.id))); openAI(); } });
@@ -2209,10 +2457,11 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   // tidy: the selection, or what is in the one selected frame, or everything on the board itself
   const picked = selected.length === 1 && selected[0].kind === 'frame' ? membersOf(selected[0]) : top(selected);
   const scope = picked.length ? picked : rootCards;
+  const wide = withMembers((picked.length ? selected : rootCards).map((b) => b.id), board).filter((id) => { const c = byId.get(id); return c?.kind === 'frame' && c.w !== undefined && !!flowOf(id); });
   const lay = layTarget();
   const layBar = (
     <span className="lay-seg" title={`how the ${lay.what.toLowerCase()} "${lay.name}" lays out what is in it`}>
-      <span className="dim">{lay.what}</span>
+      <span className="dim">Layout</span>
       {lay.opts.map((o) => (
         <button key={o.key} className={`icon ${o.on ? 'on' : ''}`} title={`${o.label}: ${o.hint} (Ctrl / ⌘ + ${o.key})`}
           onClick={() => { if (!o.on) o.run(); ref.current?.focus({ preventScroll: true }); }}>{o.icon}</button>
@@ -2222,24 +2471,28 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
   const bar = (
     <div className="board-bar">
       {owner ? <button onClick={() => pl.open(owner.board)} title="back to the board this page is on"><L.CornerUpLeft /> {boardList.find((q) => q.id === owner.board)?.name ?? 'back'}</button> : null}
-      <button onClick={() => add({ kind: 'note', text: '' }, true)} title="a new card (or double-click the canvas where you want it)"><L.Plus /> Card</button>
-      <button onClick={() => files.current?.click()} title="add images — or just paste or drop them on the canvas"><L.ImagePlus /> Images</button>
-      <button className={`icon ${framing ? 'on' : ''}`} onClick={() => { setFraming(!framing); ref.current?.focus({ preventScroll: true }); }} title="draw a frame: drag a rectangle on the canvas (Ctrl+F: around the selection, or a new one under the pointer)"><L.Frame /></button>
+      <span className="tb-seg">
+        <button className="icon" onClick={() => add({ kind: 'note', text: '' }, true)} title="a new card (or double-click the canvas where you want it)"><L.Plus /></button>
+        <button className="icon" onClick={() => files.current?.click()} title="add images — or just paste or drop them on the canvas"><L.ImagePlus /></button>
+        <button className={`icon ${framing ? 'on' : ''}`} onClick={() => { setFraming(!framing); ref.current?.focus({ preventScroll: true }); }} title="draw a frame: drag a rectangle on the canvas (Ctrl+F: around the selection, or a new one under the pointer)"><L.Frame /></button>
+        <button className={gen ? 'on' : ''} onClick={() => setGen(!gen)} title="generate text, pictures or video — from a prompt and the selected cards"><L.Sparkles /> Generate…</button>
+        <button onClick={() => setShowMedia(!showMedia)} className={showMedia ? 'on' : ''}>Footage…</button>
+      </span>
       {layBar}
       <input ref={files} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) void pasteImages(fs, centre()); }} />
-      <button className={gen ? 'on' : ''} onClick={() => setGen(!gen)} title="generate text, pictures or video — from a prompt and the selected cards"><L.Sparkles /> Generate…</button>
       {embedded ? <button onClick={lyricCards} disabled={!lyrics.trim()} title="one card per line of the lyric sheet"><L.Plus /> Lyric lines</button> : null}
-      <button onClick={() => setShowMedia(!showMedia)} className={showMedia ? 'on' : ''}>Footage…</button>
       <input placeholder="filter…" value={fText} onChange={(e) => pl.set({ text: e.target.value })} onKeyDown={(e) => e.stopPropagation()} style={{ width: 90 }} />
       <span className="grow" />
       {note ? <span className="dim board-note">{note}</span> : null}
-      <label className="chk" title="snap cards to the 20px grid while dragging (hold Alt for free placement)"><input type="checkbox" checked={snapOn} onChange={toggleSnap} /> snap</label>
-      <span className="zoom dim" title="ctrl+wheel to zoom, wheel / middle-drag / space+drag to pan">{Math.round(view.z * 100)}%</span>
-      <button onClick={() => fit(selected.length ? selected : undefined)} title={selected.length ? 'zoom to the selection' : 'fit all cards in view'}><L.Maximize2 /></button>
+      <BadRefsButton boardId={boardId} />
+      {fresh.length ? <button className="bn-count" onClick={() => { nextNew(); ref.current?.focus({ preventScroll: true }); }} title="cards the AI added or changed since you looked: go to the next one (N). Right-click the board: mark them all as seen"><i />{fresh.length} new</button> : null}
+      <button className={`icon ${outline ? 'on' : ''}`} onClick={() => { setOutline(!outline); ref.current?.focus({ preventScroll: true }); }} title="outline: the board as a list of its frames, and how far each is (O)"><L.ListTree /></button>
+      <button className={`icon ${allOpen ? '' : 'on'}`} onClick={() => { toggleFolds(); ref.current?.focus({ preventScroll: true }); }} title={allOpen ? 'everything is open: fold finished shots, replaced takes and long texts (F)' : 'finished shots, replaced takes and long texts are folded: open everything (F)'}>{allOpen ? <L.UnfoldVertical /> : <L.FoldVertical />}</button>
+      <button className={`icon ${viewMenu ? 'on' : ''}`} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setViewMenu(viewMenu ? null : { x: r.left, y: r.bottom + 2 }); }} title={`view: zoom (${Math.round(view.z * 100)}%), fit, snap to the grid`}><L.Eye /> <L.ChevronDown /></button>
       {embedded ? <button onClick={() => { pl.open(MAIN); store.set({ mode: 'plan' }); }} title="open this board in the Plan stage — more room, more boards, the blocking timeline"><L.PanelsTopLeft /> Plan</button> : null}
       <div className="menu-wrap">
         <button className={menu === 'clean' ? 'on' : ''} onClick={() => setMenu(menu === 'clean' ? null : 'clean')} title={picked.length ? 'tidy / clean up the selected cards' : 'tidy and clean up the board'}><L.LayoutGrid /> Tidy{picked.length ? ` (${picked.length})` : ''} <L.ChevronDown /></button>
-        {menu === 'clean' ? <CleanupMenu board={scope} scoped={picked.length > 0} matches={matches} filtering={!!(fTags.length || fText)} close={() => setMenu(null)} arrange={arrange} remove={remove} /> : null}
+        {menu === 'clean' ? <CleanupMenu board={scope} scoped={picked.length > 0} matches={matches} filtering={!!(fTags.length || fText || fVerdicts.length)} close={() => setMenu(null)} arrange={arrange} widths={{ n: wide.length, clear: () => edit((d) => { const on = new Set(wide); d.board.forEach((x) => { if (on.has(x.id)) delete x.w; }); }) }} remove={remove} /> : null}
       </div>
       {trail}
     </div>
@@ -2291,7 +2544,9 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         <div className="board-world" ref={worldRef} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})`, '--inv': Math.min(2.5, 1 / view.z) } as React.CSSProperties}>
           <svg className="board-links" width={1} height={1}>
             {edgesNow.map(([a, b]) => {
-              const A = byId.get(a)!, B = byId.get(b)!;
+              // a card that is put away: the line goes to what it is in
+              const A = byId.get(folding.hidden.get(a) ?? a), B = byId.get(folding.hidden.get(b) ?? b);
+              if (!A || !B || A === B) return null;
               const { r: ra, shown: va } = linkEnd(A), { r: rb, shown: vb } = linkEnd(B);
               const hit = sel.has(a) || sel.has(b);
               const ca = { x: ra.x + ra.w / 2, y: ra.y + ra.h / 2 }, cb = { x: rb.x + rb.w / 2, y: rb.y + rb.h / 2 };
@@ -2312,7 +2567,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
           {headCard ? renderHeader(headCard) : null}
           {rootFlow ? (
             <div className={`bflow-root bflow l-${rootFlow}`} style={{ left: GRID, top: rootTop, width: rootFlow === 'wrap' ? WRAP_W : undefined }}>
-              {flowKids(board, flows, ROOT).map((id) => renderItem(byId.get(id)!, true))}
+              {drawKids(ROOT)}
             </div>
           ) : null}
           {renderLevel(board.filter((b) => !held.has(b.id) && !placedHere(b.id)))}
@@ -2328,6 +2583,7 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
             {' '}Drag on empty space to select several cards.
           </div>
         ) : null}
+        {outline ? <OutlineView boardId={boardId} media={media} news={news} sel={sel} onGo={(id, whole) => reveal(id, false, whole)} close={() => { setOutline(false); ref.current?.focus({ preventScroll: true }); }} /> : null}
         {over ? <div className="board-drop"><L.ImagePlus /> drop images or cards</div> : null}
       </div>
       {pp ? (
@@ -2338,9 +2594,24 @@ export const PlanCanvas: React.FC<Props> = ({ boardId, embedded, slot, trail }) 
         </div>
       ) : null}
       {ctx ? <ContextMenu x={ctx.x} y={ctx.y} items={menuItems()} close={() => setCtx(null)} /> : null}
-      {zoomImg ? <Lightbox src={zoomImg} onClose={() => setZoomImg(null)} onGrab={(p) => {
-        const c = board.find((x) => cardImages(x).includes(zoomImg));
-        if (c) { setImages(c.id, (l) => { const n = l.slice(); n.splice(Math.max(0, n.indexOf(zoomImg)) + 1, 0, p); return n; }); flash('Frame added after the clip - Ctrl+Z to undo'); }
+      {viewMenu ? <ContextMenu x={viewMenu.x} y={viewMenu.y} close={() => setViewMenu(null)} items={[
+        { slider: 'Zoom %', icon: <L.ZoomIn />, value: Math.round(view.z * 100), min: 3, max: 400, step: 1, onChange: (v) => zoomWith(() => v / 100), onReset: () => zoomWith(() => 1) },
+        { label: 'Fit all in view', icon: <L.Maximize2 />, run: () => fit() },
+        { label: 'Zoom to selection', icon: <L.ScanSearch />, disabled: !selected.length, run: () => fit(selected) },
+        { sep: true },
+        { label: 'Snap to grid', icon: <L.Magnet />, on: snapOn, title: 'snap cards to the 20px grid while dragging (hold Alt for free placement)', run: toggleSnap },
+        { sep: true },
+        { label: 'ctrl+wheel to zoom, wheel / middle-drag / space+drag to pan', icon: <L.Info />, disabled: true },
+      ]} /> : null}
+      {zoomImg ? <Lightbox src={zoomSrc(zoomImg)} judge={zoomJudge({ ...zoomImg, src: zoomSrc(zoomImg) })} onClose={() => setZoomImg(null)} onNav={(src) => setZoomImg({ ...zoomImg, src })}
+        list={headCard?.id === zoomImg.card ? cardImages(headCard) : picsBeside(project, board, flows, zoomImg.card, rectOf)} onGrab={(p) => {
+        const src = zoomSrc(zoomImg), c = board.find((x) => cardImages(x).includes(src));
+        if (c) { setImages(c.id, (l) => { const n = l.slice(); n.splice(Math.max(0, n.indexOf(src)) + 1, 0, p); return n; }); flash('Frame added after the clip - Ctrl+Z to undo'); }
+        else if (isFootage(zoomImg.card)) { // footage holds no pictures of its own: a card beside it
+          const r = rects.get(zoomImg.card);
+          add({ kind: 'note', text: `![](${p})`, w: 240 }, false, r && { x: r.x + r.w + GRID, y: r.y }, flows.in.get(zoomImg.card));
+          flash('Frame added as a card - Ctrl+Z to undo');
+        }
       }} /> : null}
     </div>
   );

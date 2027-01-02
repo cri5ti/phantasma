@@ -29,7 +29,7 @@
   - **+** / **−**: larger / smaller card content (nothing selected: zoom)
 - **Selection**
   - Click, Shift-click: select, toggle
-  - Ctrl+A: select all
+  - Ctrl+A with nothing selected: select all
   - Esc: clear the selection
   - Arrows: go to the next card
 - **Cards**
@@ -38,17 +38,29 @@
   - Alt + arrows: resize cards
   - Drag any edge: resize
   - Enter, F2: edit the card
+  - Ctrl/⌘ + A / J: approve / reject the selected cards (again: take the mark off, once all of them have it)
+  - Ctrl/⌘ + T: [status](plan.md#status) of the selected cards and frames: to do, done, none (**⌘T** opens a tab in a browser window: use **Ctrl+T**)
   - Delete: delete
   - Ctrl+C / X / V: copy, cut, paste (a picture card copies as its image; an image pastes as a card)
   - Ctrl+D, Ctrl+Shift+D: duplicate, duplicate as a reference
   - Ctrl+G, Ctrl+Shift+G: group, ungroup
   - Ctrl/⌘ + F: frame the selection (nothing selected: a new frame under the pointer)
+  - F: [fold](plan.md#folding) or open the selected frames (nothing selected: fold everything finished, or open all of the board)
+  - O: the board as an [outline](plan.md#outline)
+  - N: the next card the AI [added or changed](plan.md#what-is-new)
 - **Text**
   - `#tag`: tag the card
   - `@name`: refer to the card titled `@name`
 - **Boards**
   - Drag cards onto a board: move them there (**Alt**: copy)
   - Hold dragged cards over a page card or a board: it opens while dragging (**Esc** puts them back)
+- **Picture viewer** (click a picture)
+  - Pinch, Ctrl/⌘ + wheel: zoom at the pointer, up to 500% (100% = the size it has in a browser tab); it catches at 100%, 200%…
+  - Pointer at the top of the screen: the zoom slider, with **Fit** and **1:1** (it also shows while zooming)
+  - Drag, two-finger scroll: pan · double-click: 2.5×, again: fit
+  - ← / →: the previous / next picture in the same frame or group
+  - G: the shots of a grid [one at a time](plan.md#cards) (**Shift**: say how many rows and columns) · then ← / →: the shots · ↑ / ↓: the other pictures at the same shot · Ctrl/⌘ + A / J: approve / reject the shot · N: a note on it
+  - Click outside, Esc: close
 - **Timeline**
   - Double-click a section / S: split it (S: at the pointer, else at the playhead)
   - Drag a boundary: move it (Alt: free) · double-click a boundary: remove it
@@ -139,6 +151,37 @@
 - **Sweep tool**: drag → / ←: insert time / remove the time before the point on every track (**Shift**: one track)
 
 
+## Storyboard
+
+- Space: play / pause the preview (from anywhere but a text box) · ↑ / ↓: the playhead to the previous / next item, which gets selected · Home: to the start · click or drag the time bar: put the playhead there · hold **Shift** over the timeline: the playhead follows the pointer · click an empty place (nothing selected): put the playhead there · ⌘ / Ctrl + wheel, + / −: zoom the time axis
+- Click, drag over an empty place: select clips · Shift-click: the range from the last clicked clip (same column) · ⌘-click: add / remove one · ⌘A: every line · drag a clip or its edges: move / trim (**Alt**: on a spoken line, flip ripple for that drag; a paragraph, label, picture or word may leave what holds it) · drag a picture sideways: onto another track, or between two for a new one · right-click a scene, paragraph, text or line: **Reset** ▸ Duration / Time in / All · + on a track: Generate, Text, Composition, 3D Scene · ⌘-drag on a track: a new text from a time to a time
+- S: split the clip under the pointer · L: lock / unlock · **Alt** + ↑ / ↓: nudge (**Shift**: a second) · Delete: delete · ⌘Z / ⇧⌘Z: undo / redo · ⌘V: paste a picture or a copied 3D range
+
+## 3D
+
+- Space: play / pause · ← / →: one frame back / forward (**Shift**: 10) · ↑ / ↓: previous / next shot · Home / End: first / last frame
+- L: loop · C: next camera · S: shadows and sky light · Z / X: shaded / scene light · B / W / R: outline / wireframe / random colours
+- **Free camera**: V: on / off · **Shift** + V: fly to the camera that is looking · hold ⌘ / Ctrl: orbit about the pivot, no button (double-click sets it) · **Shift** + drag, two fingers or middle button: pan · hold **Alt**, or drag: turn in place · pinch or ⌘ / Ctrl + wheel: dolly toward the pointer · **Alt** + wheel, [ / ]: lens · right button + W A S D Q E: fly · **Alt** + arrows / Page Up / Page Down: nudge a centimetre (**Shift**: ten) · **Shift** with ⌘ / Ctrl or **Alt**: fine · H: level the horizon · ⌘ ⇧ C: copy Python for a Blender camera
+- I / O: the range starts / ends at the playhead (**Shift**: clear it) · ⌘ / Ctrl + C: copy the range for the storyboard
+- Timeline: click or drag to scrub; the strip under the ruler: drag to mark a range (edges stick to the shots), double-click or click a shot: the shot as the range · ⌘ / Ctrl + wheel: zoom · wheel: scroll · + / −: zoom · F: fit
+
+## POC
+
+- V: select · **Shift** + 1 / 2 / 3 / 4 / 5: what can be selected: anything / objects / faces / sides / points · P: plane · B: cuboid (the four corners of any face, then pull a corner or an edge out) · M: measure · C: adjust the picture's camera by hand · O: box · L: polygon
+- Drag: move what is under the pointer when that can be moved (the pointer is a hand), else a rectangle · **hold ⌘ / Ctrl**: move the view as the pointer moves, no button pressed; in the 3D view: orbit
+- Two fingers: move the view · pinch or ⌘ / Ctrl + wheel: zoom · right-drag or Space + drag: move the view
+- While drawing: X: skip a corner that cannot be seen · ⌘ / Ctrl + Z or Backspace: one corner back · **Shift** + ⌘ / Ctrl + Z: put it again · Enter: close a polygon · Esc: stop drawing, or solving
+- Drag a corner: move it, the scene solves as it goes (**Alt** when letting go on another corner: join them) · Delete: delete the selection (of a corner: its mark on this picture)
+- Right-click (on a Mac also Ctrl + click) a corner, side, face or object: what can be done with it · **Shift** + click: add it to the selection, or take it out (a face with a corner, a side or another face: make them coplanar; a side with a corner or point: make them coincident) · drag over nothing: all corners, or all of the kind that can be selected, inside a rectangle (**Shift**, on a picture or in a side view: from anywhere, added to the selection)
+- While extruding: move to pull · click or Enter: done · Esc: give up
+- The small view while marking on another picture: drag: look around · pinch or ⌘ / Ctrl + wheel: zoom · double-click: back to the corner
+- Drag a line of the selected shape: pull it onto the edge it should lie on, where the lens bends that; every line of the picture bends with it
+- G / R / S: move / turn / scale the selected object (**Shift** while dragging: in steps) · ⌘ / Ctrl + D: copy · **Shift** + ⌘ / Ctrl + D: add an instance
+- In the 3D view, and with C for the picture's camera: hold ⌘ / Ctrl: orbit · **Shift** + drag or two fingers: pan · hold **Alt**: turn in place · pinch: nearer / farther · **Alt** + wheel: lens · **Shift** with ⌘ / Ctrl or **Alt**: finer · double-click: orbit about this point
+- N: new camera from the 3D view · **Shift** + Enter: solve again from nothing
+- 1 / 2 / 3 / 4: picture / both / 3D / three views (4 again: the next side) · [ / ]: previous / next picture · T: the picture on the surfaces on / off (off: everything in a colour of its own) · F: fit the views · H: history
+- In a side view: drag a shape: move it, with what stands on it; it catches on its line of sight (**Alt**: it does not) · click one of its corners, then drag it: where it really is, the camera follows (**Alt**: off its line, its mark goes along)
+
 ## Wave
 
 - **Transport**
@@ -181,6 +224,8 @@
   - I / O: set A / B at the playhead (**Shift**: clear)
   - L: loop on / off
   - F: player full screen
+  - X: [compare](edit.md#compare-two-frames) with the frame at the playhead, again: close (**Shift**: swap the playhead and the marker)
+  - W: [scopes](edit.md#scopes) under the player
   - R: transform handles on the player
   - T: tap the tempo
 - **Markers**
@@ -192,7 +237,7 @@
   - N: nest the selection into a composition
   - Ctrl+G / Ctrl+Shift+G: group / ungroup
   - Ctrl+A: select all visible clips
-  - Ctrl+C / V: copy / paste clips or keyframes (an image or video pastes as footage)
+  - Ctrl+C / V: copy / paste clips or keyframes (an image or video pastes as footage; a range copied in the 3D stage pastes as a 3D scene clip)
   - Ctrl+D: duplicate
   - Delete: delete clips, keyframes or the selected transition
   - 1 … 9 / 0: tag the selected clips (again: off) / clear their tag
@@ -212,6 +257,7 @@
   - Enter / double-click / the first point: close the polygon
   - Drag a point / inside a shape: move it / the whole shape
   - Double-click a point: corner ↔ smooth
+  - Ctrl+C / V: copy the selected shape, or the whole mask when no shape is selected / paste over the selected shape or mask, or as a new mask on the clip
   - Alt+click or right-click a point: delete the point; Alt+drag a handle: move it alone
   - Shift (while dragging or placing a point): snap to the horizontal / vertical axis
   - Drag on the empty player: a box that selects the points in it (the middle button pans a zoomed view)

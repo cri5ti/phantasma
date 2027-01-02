@@ -38,12 +38,13 @@ export const ChipMenu: React.FC<{ x: number; y: number; title: string; options: 
   );
 };
 
-/** a time typed where the clock is (the Time column): "12", "1:05.5", "+3", "-2". Enter applies, Esc and leaving it do not. `onCommit` gets the text. */
+/** a time typed where the clock is (the Time column): "12", "1:05.5", "+3", "-2". Enter applies, and so does leaving the box with something typed (clicking elsewhere); Esc cancels. `onCommit` gets the text. */
 export const TimeInput: React.FC<{ value: string; box: DOMRect; onCommit: (v: string) => void; onCancel: () => void; hint?: string }> = ({ value, box, onCommit, onCancel, hint }) => {
   const el = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   useEffect(() => { el.current?.focus(); el.current?.select(); }, []);
-  const finish = (v: string | null) => { if (done.current) return; done.current = true; if (v === null || !v.trim()) onCancel(); else onCommit(v.trim()); };
+  // Enter on an empty box commits '' (it clears a paragraph's time); Esc cancels; leaving the box commits what was typed (nothing typed, or nothing changed: it is left as it was)
+  const finish = (v: string | null) => { if (done.current) return; done.current = true; if (v === null) onCancel(); else onCommit(v.trim()); };
   return (
     <div className="sc-timein" style={{ left: Math.max(4, box.right - 92), top: box.top - 3 }}>
       <input ref={el} defaultValue={value} spellCheck={false} size={9}
@@ -53,7 +54,7 @@ export const TimeInput: React.FC<{ value: string; box: DOMRect; onCommit: (v: st
           if (e.key === 'Enter') { e.preventDefault(); finish(e.currentTarget.value); }
           else if (e.key === 'Escape') { e.preventDefault(); finish(null); }
         }}
-        onBlur={() => finish(null)} />
+        onBlur={(e) => { const v = e.currentTarget.value.trim(); finish(v && v !== value.trim() ? v : null); }} />
       {hint ? <small>{hint}</small> : null}
     </div>
   );

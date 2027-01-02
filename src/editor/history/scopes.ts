@@ -6,9 +6,11 @@
 import type { Draft } from 'immer';
 import { changedKeys, entityDiff, type DiffLine } from '../../core/history';
 import { feedsVideo } from '../../core/daw';
+import { convertGrades } from '../../core/gradeConvert';
 import { sheetDuration } from '../../core/sheet';
 import { relyric } from '../../core/lyricSync';
-import { current } from 'immer';
+import { current, isDraft } from 'immer';
+import { templatesOf } from '../../core/templates';
 import type { BoardItem, DawSession, DawTrack, Layer, LyricSheet, Project } from '../../core/types';
 
 export interface SnapRef { id: string; name: string }
@@ -110,8 +112,8 @@ const sheetScope: Scope<LyricSheet> = {
 
 // ---- timeline -------------------------------------------------------------------------------------------
 
-const TIMELINE_KEYS: (keyof Project)[] = ['tracks', 'layers', 'comps', 'groups', 'camera', 'markers', 'cues', 'tempo', 'lyrics'];
-type TimelineData = Pick<Project, 'tracks' | 'layers' | 'comps' | 'groups' | 'camera' | 'markers' | 'cues' | 'tempo' | 'lyrics'>;
+const TIMELINE_KEYS: (keyof Project)[] = ['tracks', 'layers', 'comps', 'templates', 'groups', 'camera', 'markers', 'cues', 'tempo', 'lyrics'];
+type TimelineData = Pick<Project, 'tracks' | 'layers' | 'comps' | 'templates' | 'groups' | 'camera' | 'markers' | 'cues' | 'tempo' | 'lyrics'>;
 
 function layerVerb(o: Layer, n: Layer): string {
   const k = changedKeys(o, n);
@@ -130,7 +132,13 @@ const timelineScope: Scope<TimelineData> = {
   id: 'timeline', label: 'Timeline', keys: TIMELINE_KEYS,
   snapshots: {
     get: (p) => Object.fromEntries(TIMELINE_KEYS.map((k) => [k, p[k]])) as TimelineData,
-    apply: (d, data) => { for (const k of TIMELINE_KEYS) (d as any)[k] = clone((data as any)[k]); },
+    apply: (d, snap) => {
+      const data = convertGrades(snap); // (a snapshot from before keeps the colour effects of its day)
+      // templates made since are kept: other compositions, or a later snapshot, may use them
+      const has = new Set(templatesOf(data).map((t) => t.id)), later = templatesOf(d as Project).filter((t) => !has.has(t.id)).map((t) => (isDraft(t) ? current(t) : t));
+      for (const k of TIMELINE_KEYS) { if (data[k as keyof TimelineData] === undefined) delete (d as any)[k]; else (d as any)[k] = clone((data as any)[k]); }
+      if (later.length) d.templates = [...(d.templates ?? []), ...later] as Draft<Project>['templates'];
+    },
     ...genericBase('timeline'),
     empty: (t) => !t?.layers.length,
     summary: (t) => `${t.layers.length} clips · ${t.tracks.length} tracks${t.comps?.length ? ` · ${t.comps.length} comps` : ''}${t.cues?.length ? ` · ${t.cues.length} cues` : ''}`,
@@ -143,6 +151,12 @@ const timelineScope: Scope<TimelineData> = {
     ],
   },
   describe(a, b) {
+    if (a.templates !== b.templates) {
+      const A = templatesOf(a), B = templatesOf(b);
+      const ad = B.find((t) => !A.some((x) => x.id === t.id)), rm = A.find((t) => !B.some((x) => x.id === t.id));
+      const ch = B.find((t) => !A.includes(t));
+      return ad ? `New template ${q(ad.name)}` : rm ? `Delete template ${q(rm.name)}` : ch ? `${A.find((t) => t.id === ch.id)?.name !== ch.name ? 'Rename' : 'Edit'} template ${q(ch.name)}` : null;
+    }
     if (a.layers !== b.layers) {
       const A = new Map(a.layers.map((l) => [l.id, l]));
       const ad = b.layers.filter((l) => !A.has(l.id)), rm = a.layers.filter((l) => !b.layers.some((x) => x.id === l.id));
@@ -240,6 +254,19 @@ const dawScope: Scope<DawSession> = {
   },
 };
 
+/** the stem audios' sessions: labelled like the DAW's, after the audio they are in */
+const stemsScope: Scope = {
+  id: 'stems', label: 'Stem audio', keys: ['stems'],
+  describe(a, b, merge) {
+    for (const [id, y] of Object.entries(b.stems ?? {})) {
+      const x = a.stems?.[id];
+      if (!x || x === y) continue;
+      return `${y.name}: ${dawScope.describe!({ daw: x.session } as Project, { daw: y.session } as Project, merge) ?? 'Edit'}`;
+    }
+    return null;
+  },
+};
+
 // ---- the rest (labels only) -----------------------------------------------------------------------------
 
 /** what changed between two versions of a board's cards, as an action label */
@@ -301,8 +328,11 @@ const projectScope: Scope = {
 /** the Wave stage's edits (they label themselves: "Wave · …") */
 const waveScope: Scope = { id: 'wave', label: 'Wave', keys: ['waves'] };
 
+/** the POC stage's scenes (they label themselves: "POC · …") */
+const pocScope: Scope = { id: 'poc', label: 'POC', keys: ['poc'] };
+
 /** in priority order: an edit touching several is labelled by the first */
-export const SCOPES: Scope[] = [sheetScope, waveScope, dawScope, timelineScope, planScope, projectScope];
+export const SCOPES: Scope[] = [sheetScope, waveScope, dawScope, stemsScope, timelineScope, planScope, pocScope, projectScope];
 export const scopeById = (id: string) => SCOPES.find((s) => s.id === id);
 
 /** which scopes an edit touched and what to call it */

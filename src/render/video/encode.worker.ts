@@ -5,11 +5,21 @@
 import { AudioSample, AudioSampleSource, Mp4OutputFormat, Output, StreamTarget, VideoSample, VideoSampleSource, type StreamTargetChunk } from 'mediabunny';
 
 export type EncodeReq =
-  | { type: 'start'; width: number; height: number; fps: number; codec: 'avc' | 'hevc'; bitrate: number; audio: { sampleRate: number; channels: number; bitrate: number } | null; write: string }
+  | { type: 'start'; width: number; height: number; fps: number; codec: 'avc' | 'hevc'; bitrate: number; audio: { sampleRate: number; channels: number; bitrate: number } | null; write: string; enc: EncodeOpts }
   | { type: 'frame'; frame: VideoFrame; i: number; key?: boolean }
   | { type: 'audio'; planes: Float32Array[]; sampleRate: number; timestamp: number }
   | { type: 'finish' }
   | { type: 'abort' };
+
+/** the encoder's settings (Settings → Playback & render → Render: the main thread reads them, a worker can't) */
+export interface EncodeOpts {
+  /** seconds between keyframes */
+  keyframeSecs: number;
+  bitrateMode: 'variable' | 'constant';
+  hardware: 'no-preference' | 'prefer-hardware' | 'prefer-software';
+  /** the index at the front (the whole file is kept in memory until it is finished) */
+  fastStart: boolean;
+}
 
 export type EncodeRes =
   | { type: 'ack'; i: number }
@@ -44,10 +54,10 @@ async function start(m: Extract<EncodeReq, { type: 'start' }>) {
       bytes = Math.max(bytes, chunk.position + chunk.data.byteLength);
     },
   });
-  output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(writable, { chunked: true, chunkSize: 8 * 1024 * 1024 }) });
+  output = new Output({ format: new Mp4OutputFormat({ fastStart: m.enc.fastStart ? 'in-memory' : false }), target: new StreamTarget(writable, { chunked: true, chunkSize: 8 * 1024 * 1024 }) });
   video = new VideoSampleSource({
-    codec: m.codec, bitrate: m.bitrate, keyFrameInterval: 2, latencyMode: 'quality', bitrateMode: 'variable',
-    hardwareAcceleration: 'no-preference', sizeChangeBehavior: 'deny',
+    codec: m.codec, bitrate: m.bitrate, keyFrameInterval: m.enc.keyframeSecs, latencyMode: 'quality', bitrateMode: m.enc.bitrateMode,
+    hardwareAcceleration: m.enc.hardware, sizeChangeBehavior: 'deny',
   });
   output.addVideoTrack(video, { frameRate: m.fps });
   if (m.audio) {

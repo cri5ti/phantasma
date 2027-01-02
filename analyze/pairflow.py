@@ -10,7 +10,7 @@ Setup of the UFM engine (once, from mvgen/; weights infinity1096/UFM-Base-DINOv2
   git clone --depth 1 https://github.com/facebookresearch/dinov2.git ~/.cache/mvgen/src/dinov2   (code only: no DINOv2 weights needed)
 
 usage (from mvgen/, with the flow venv — see analyze/morph.py — or .venv-ufm with --engine ufm):
-  .venv-flow/bin/python analyze/pairflow.py "<project dir>" --pair footage/a.png footage/b.png [--pair …] [--step 8]
+  .venv-flow/bin/python analyze/pairflow.py "<project dir>" --pair media/a.png media/b.png [--pair …] [--step 8]
       [--layer A B MASK_A MASK_B TAG …] [--jobs jobs.json] [--max 1024] [--iters 24] [--force]
 
   Guided (the editor sends the points placed by hand in both pictures, --jobs): the other picture is first pulled onto
@@ -50,6 +50,8 @@ if not os.environ.get("SSL_CERT_FILE"):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from mvsettings import cache_dir, device  # noqa: E402
+
 UFM_ID = "infinity1096/UFM-Base-DINOv2L-init"
 
 
@@ -62,7 +64,7 @@ class Raft:
         from torchvision.models.optical_flow import Raft_Large_Weights, raft_large
         from morph import flow_prep
         self.torch, self.prep_fn, self.iters, self.maxside = torch, flow_prep, iters, maxside
-        self.dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+        self.dev = device(torch)
         self.model = raft_large(weights=Raft_Large_Weights.C_T_SKHT_V2).eval().to(self.dev)
 
     def __call__(self, src, sal, dst, dal):
@@ -90,8 +92,8 @@ class Ufm:
         self.torch = torch
         # UFM's DINOv2 encoder is built through torch.hub, which would fetch DINOv2's code from GitHub *and* its own
         # pretrained weights (~1.2 GB) that UFM's checkpoint then replaces: build it from a local copy of the code
-        # (~/.cache/mvgen/src/dinov2, git clone --depth 1 https://github.com/facebookresearch/dinov2) without weights
-        hub_dir = os.path.join(os.path.expanduser("~"), ".cache", "mvgen", "src", "dinov2")
+        # (<cache>/src/dinov2, git clone --depth 1 https://github.com/facebookresearch/dinov2) without weights
+        hub_dir = os.path.join(cache_dir(), "src", "dinov2")
         if os.path.isdir(hub_dir) and not getattr(torch.hub, "_mvgen_local", False):
             orig = torch.hub.load
 
@@ -100,9 +102,9 @@ class Ufm:
                     return orig(hub_dir, model, source="local", pretrained=False)
                 return orig(repo, model, *args, **kw)
             torch.hub.load, torch.hub._mvgen_local = load, True
-        self.dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
-        # a local copy (~/.cache/mvgen/ufm-base-dinov2l: config.json + model.safetensors) when there is one, else the hub
-        local = os.path.join(os.path.expanduser("~"), ".cache", "mvgen", "ufm-base-dinov2l")
+        self.dev = device(torch)
+        # a local copy (<cache>/ufm-base-dinov2l: config.json + model.safetensors) when there is one, else the hub
+        local = os.path.join(cache_dir(), "ufm-base-dinov2l")
         src = local if os.path.exists(os.path.join(local, "model.safetensors")) else UFM_ID
         self.model = UniFlowMatchConfidence.from_pretrained(src).eval().to(self.dev)
 

@@ -1,7 +1,7 @@
 // The script document, pure (no React, DOM or CodeMirror): nodes (chapters and scenes) and the text they make, the
 // index that gives them and everything the text names a stable id (registry of characters and places, links from words
 // to Plan cards), renames, and the pieces the files on disk need. Spec: design/script.md
-import { classify, detect, hueOf, NOTE_RE, startsNode } from './fountain';
+import { classify, detect, hueOf, NOTE_RE, parseHeading, startsNode } from './fountain';
 
 export interface ScriptNode { id: string; text: string }
 
@@ -67,7 +67,7 @@ export function renameEdits(text: string, kind: EntityKind, from: string, to: st
           out.push({ from: off + a, to: off + z, insert: caseLike(m[0], NEW) });
         }
       }
-    } else if (l.kind === 'heading' && l.placeAt && l.place?.toUpperCase() === OLD) out.push({ from: off + l.placeAt[0], to: off + l.placeAt[1], insert: NEW.toUpperCase() });
+    } else if (l.kind === 'heading') for (const p of l.places ?? []) if (p.name.toUpperCase() === OLD) out.push({ from: off + p.at[0], to: off + p.at[1], insert: NEW.toUpperCase() });
     off += l.text.length + 1;
   }
   return out;
@@ -83,7 +83,7 @@ export function entityAt(text: string, pos: number): { kind: EntityKind; name: s
     if (pos >= off && pos <= end) {
       const col = pos - off;
       if (l.kind === 'character' && l.speaker && l.nameAt && col >= l.nameAt[0] && col <= l.nameAt[1]) return { kind: 'character', name: l.speaker };
-      if (l.kind === 'heading' && l.place && l.placeAt && col >= l.placeAt[0] && col <= l.placeAt[1]) return { kind: 'place', name: l.place.toUpperCase() };
+      if (l.kind === 'heading') { const p = l.places?.find((x) => col >= x.at[0] && col <= x.at[1]); if (p) return { kind: 'place', name: p.name.toUpperCase() }; }
       if (l.kind === 'action' || l.kind === 'dialogue' || l.kind === 'lyric' || l.kind === 'synopsis') {
         for (const c of detect(text).characters) {
           for (const m of l.text.matchAll(new RegExp(`(?<![${LETTER}])${esc(c.name)}(?![${LETTER}])`, 'giu'))) if (col >= m.index! && col <= m.index! + m[0].length) return { kind: 'character', name: c.name };
@@ -114,7 +114,7 @@ export interface Entity {
   card?: { board: string; id: string };
   /** its page (the outline opens it): a label to show beside the name, its markdown (a file of its own, see `file`), and a Plan board of its own */
   label?: string;
-  /** the file stem of its page: script/characters/<file>.md or script/locations/<file>.md (set when it is saved: `assignFiles`) */
+  /** the file stem of its page: script/characters/<file>.md or script/locations/<file>/<file>.md (set when it is saved: `assignFiles`) */
   file?: string;
   /** only what an older script.json held: the page's text now lives in its file, this is moved there when it is loaded (`matchFiles`) */
   md?: string;
@@ -126,7 +126,7 @@ export interface Page {
   /** pg_… */
   id: string;
   title: string;
-  /** the file stem of its text: script/pages/<file>.md */
+  /** the file stem of its text: script/other/<file>.md */
   file?: string;
   /** only what an older script.json held (moved to its file when loaded) */
   md?: string;
@@ -153,8 +153,11 @@ export interface ScriptLink {
 
 export interface ScriptIndex {
   v: 1;
-  /** the nodes' ids in order (one file each: n/<id>.fountain) */
+  /** the nodes' ids in order (one file each: fountain/<stem>.fountain, the stem is in `files`) */
   order: string[];
+  /** node id → the stem of its file: its place in the order and its title (`03-int-system-boot`; `assignNodeFiles`). A node file
+   *  the index does not list is a node whose id is its stem (a file added by hand, or written before files were named) */
+  files?: Record<string, string>;
   /** ids that were absorbed by another node → the one that holds their text now */
   merged: Record<string, string>;
   registry: Entity[];
@@ -184,7 +187,51 @@ export const blankIndex = (order: string[] = []): ScriptIndex => ({ v: 1, order,
 /** a script from a text: cut into nodes with new ids */
 export function dataFromText(text: string): ScriptData {
   const nodes = splitNodes(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')).map((t) => ({ id: nodeId(), text: t }));
-  return { index: blankIndex(nodes.map((n) => n.id)), nodes };
+  return { index: assignNodeFiles(blankIndex(nodes.map((n) => n.id)), nodes), nodes };
+}
+
+// ---- the node files' names ---------------------------------------------------------------------------------------
+
+/** the words a node is called: its chapter title or scene heading (else its first line) */
+export function titleOfNode(text: string): string {
+  const first = text.split('\n').find((l) => l.trim());
+  if (!first) return '';
+  const ch = /^#{1,6}\s*(.*)$/.exec(first);
+  if (ch) return ch[1].trim();
+  return parseHeading(first)?.title ?? first.trim();
+}
+/** a title as a file name: `INT. Thabo's Home office - AM` → `int-thabos-home-office-am` */
+const fileSlug = (s: string) => slugOf(s.replace(/['’`]/g, '')).slice(0, 40).replace(/-+$/, '');
+
+/** how deep a chapter heading is (`#` is 1), 0 for a node that is not one */
+const chapterLevel = (text: string) => { const first = text.split('\n').find((l) => l.trim()); return first ? /^(#{1,6})(?:\s|$)/.exec(first)?.[1].length ?? 0 : 0; };
+
+/** every node's file stem. A chapter (`# …`) is a folder, numbered by its place among the script's top-level parts, holding its own
+ *  text as `00-<title>` and its scenes as `01-…`, `02-…` (numbered again from 1 inside it); what comes before the first chapter, and
+ *  anything under a deeper chapter heading, is a file in the folder it belongs to. The number has two digits (three from 100 files in
+ *  one folder), then the slug of the title. A move or a new title is a new stem, the file is renamed to it. Returns the same index
+ *  when nothing changed. */
+export function assignNodeFiles(index: ScriptIndex, nodes: ScriptNode[]): ScriptIndex {
+  type Part = { head?: ScriptNode; nodes: ScriptNode[] }; // head: the chapter node (a folder); else one loose node
+  const parts: Part[] = [];
+  for (const n of nodes) {
+    if (chapterLevel(n.text) === 1) parts.push({ head: n, nodes: [] });
+    else if (parts.length && parts[parts.length - 1].head) parts[parts.length - 1].nodes.push(n);
+    else parts.push({ nodes: [n] });
+  }
+  const slug = (n: ScriptNode) => fileSlug(titleOfNode(n.text)) || 'untitled';
+  const num = (i: number, count: number) => String(i).padStart(Math.max(2, String(count).length), '0');
+  const files: Record<string, string> = {};
+  parts.forEach((p, i) => {
+    const at = num(i + 1, parts.length);
+    if (!p.head) { files[p.nodes[0].id] = `${at}-${slug(p.nodes[0])}`; return; }
+    const dir = `${at}-${slug(p.head)}`;
+    files[p.head.id] = `${dir}/00-${slug(p.head)}`;
+    p.nodes.forEach((n, k) => { files[n.id] = `${dir}/${num(k + 1, p.nodes.length)}-${slug(n)}`; });
+  });
+  const old = index.files ?? {};
+  const k = Object.keys(files);
+  return k.length === Object.keys(old).length && k.every((id) => old[id] === files[id]) ? index : { ...index, files };
 }
 
 /** a small stable hash of a text (version "has it changed" checks, not security) */
@@ -194,6 +241,8 @@ export function hashText(s: string): string {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+/** a node file's stem, `03-int-system-boot` or `01-chapter-1/02-int-system-boot` (the server checks the same) */
+export const NODE_STEM = /^[\p{L}\p{N}_-]{1,80}(\/[\p{L}\p{N}_-]{1,80})?$/u;
 const okStem = (x: unknown) => (typeof x === 'string' && STEM.test(x) ? x : undefined);
 
 /** what a value read from a file may be: anything wrong is dropped, never thrown on */
@@ -213,10 +262,12 @@ export function cleanIndex(raw: unknown, ids: string[]): ScriptIndex {
     l && typeof l.id === 'string' && typeof l.node === 'string' && l.target?.t === 'card' && typeof l.target.board === 'string' && typeof l.target.id === 'string'
       ? [{ id: l.id, node: l.node, from: +l.from || 0, to: +l.to || 0, exact: str(l.exact), prefix: str(l.prefix), suffix: str(l.suffix), target: { t: 'card', board: l.target.board, id: l.target.id }, orphan: l.orphan || undefined } as ScriptLink]
       : []);
+  const files: Record<string, string> = {};
+  if (r.files && typeof r.files === 'object') for (const [k, v] of Object.entries(r.files)) if (have.has(k) && typeof v === 'string' && NODE_STEM.test(v) && !Object.values(files).includes(v)) files[k] = v;
   const merged: Record<string, string> = {};
   if (r.merged && typeof r.merged === 'object') for (const [k, v] of Object.entries(r.merged)) if (typeof v === 'string') merged[k] = v;
   const v = r.version && typeof r.version.id === 'string' ? { id: r.version.id, name: str(r.version.name), hash: str(r.version.hash) } : undefined;
-  return { v: 1, order, merged, registry, links, notes: typeof r.notes === 'string' ? r.notes : undefined, pages: pages.length ? pages : undefined, version: v };
+  return { v: 1, order, files: Object.keys(files).length ? files : undefined, merged, registry, links, notes: typeof r.notes === 'string' ? r.notes : undefined, pages: pages.length ? pages : undefined, version: v };
 }
 
 // ---- the registry ------------------------------------------------------------------------------------------------
@@ -323,17 +374,17 @@ export function storeLinks(links: ScriptLink[], placed: Placed[], text: string, 
 
 // ---- the pages' files ------------------------------------------------------------------------------------------------
 // A character's, a place's and a note's text is markdown in a file of its own, named after it:
-//   script/characters/<name>.md   script/locations/<name>.md   script/pages/<title>.md
+//   script/characters/<name>.md   script/locations/<name>/<name>.md (a folder per place, for its assets)   script/other/<title>.md
 // The index keeps which file is whose (`file`, a stem: no folder, no extension), so a rename moves the file and a file added
-// by hand under pages/ becomes a note.
+// by hand under other/ becomes a note.
 
-export type DocDir = 'characters' | 'locations' | 'pages';
-export const DOC_DIRS: DocDir[] = ['characters', 'locations', 'pages'];
+export type DocDir = 'characters' | 'locations' | 'other';
+export const DOC_DIRS: DocDir[] = ['characters', 'locations', 'other'];
 /** what a file stem may be (the server checks the same) */
 export const STEM = /^[\p{L}\p{N}][\p{L}\p{N} _.'()-]{0,79}$/u;
 export interface DocFile { dir: DocDir; stem: string; text: string }
 
-export const dirOf = (x: Entity | Page): DocDir => ('kind' in x ? (x.kind === 'place' ? 'locations' : 'characters') : 'pages');
+export const dirOf = (x: Entity | Page): DocDir => ('kind' in x ? (x.kind === 'place' ? 'locations' : 'characters') : 'other');
 /** a name as a file stem: `Thabo's Home Office` → `thabo-s-home-office` */
 export const slugOf = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
 const nameFor = (x: Entity | Page) => ('kind' in x ? x.name : x.title);
@@ -341,8 +392,8 @@ const nameFor = (x: Entity | Page) => ('kind' in x ? x.name : x.title);
 /** every entity and page with a file stem of its own (`written`: the ones with text): one that is still named after its name keeps its stem, the others get
  *  the slug of their name (`mara`, `mara-2` when taken). Returns the same index when nothing changed. */
 export function assignFiles(index: ScriptIndex, written: (id: string) => boolean = () => true): ScriptIndex {
-  // a character or place with nothing written gets no stem (and so no file) until it has
-  const items: (Entity | Page)[] = [...index.registry.filter((e) => e.file || written(e.id)), ...(index.pages ?? [])];
+  // a character with nothing written gets no stem (and so no file) until it has; a place always has one: its folder (script/locations/<stem>/)
+  const items: (Entity | Page)[] = [...index.registry.filter((e) => e.file || e.kind === 'place' || written(e.id)), ...(index.pages ?? [])];
   const used = new Map<DocDir, Set<string>>(DOC_DIRS.map((d) => [d, new Set<string>()]));
   const next = new Map<Entity | Page, string>();
   const base = (x: Entity | Page) => slugOf(nameFor(x)) || 'untitled';
@@ -367,7 +418,7 @@ export function assignFiles(index: ScriptIndex, written: (id: string) => boolean
 }
 
 /** put the files that were read in front of the index: every entity and page gets its text (by its `file`; an entity with none
- *  takes the file named after it), what an older index held as `md` is moved out of it, and a file under pages/ that no page
+ *  takes the file named after it), what an older index held as `md` is moved out of it, and a file under other/ that no page
  *  claims becomes a note. Returns the index without `md`, the texts by id, and whether the index or the files must be saved. */
 export function matchFiles(index: ScriptIndex, files: DocFile[]): { index: ScriptIndex; texts: Record<string, string>; dirty: boolean } {
   const byKey = new Map(files.map((f) => [`${f.dir}/${f.stem}`, f]));
@@ -377,7 +428,7 @@ export function matchFiles(index: ScriptIndex, files: DocFile[]): { index: Scrip
   const take = (x: Entity | Page): { file?: string; text: string } => {
     const dir = dirOf(x);
     let f = x.file ? byKey.get(`${dir}/${x.file}`) : undefined;
-    if (!f && !x.file && dir !== 'pages') f = byKey.get(`${dir}/${slugOf(nameFor(x))}`);
+    if (!f && !x.file && dir !== 'other') f = byKey.get(`${dir}/${slugOf(nameFor(x))}`);
     if (f && !claimed.has(`${dir}/${f.stem}`)) { claimed.add(`${dir}/${f.stem}`); return { file: f.stem, text: f.text }; }
     if (x.md) dirty = true; // an older script.json: its text goes to a file
     return { file: x.file, text: x.md ?? '' };
@@ -397,7 +448,7 @@ export function matchFiles(index: ScriptIndex, files: DocFile[]): { index: Scrip
     return { ...rest, file: t.file } as Page;
   });
   for (const f of files) { // a file added by hand
-    if (f.dir !== 'pages' || claimed.has(`pages/${f.stem}`)) continue;
+    if (f.dir !== 'other' || claimed.has(`other/${f.stem}`)) continue;
     const id = nodeId('pg');
     pages.push({ id, title: f.stem.replace(/[-_]+/g, ' '), file: f.stem }); // named after its file, so the file keeps its name
     texts[id] = f.text;

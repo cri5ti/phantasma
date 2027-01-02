@@ -6,6 +6,7 @@ import { blocksAsFrames } from '../core/plan';
 import type { MediaItem, Project } from '../core/types';
 import { Engine, type Scene } from '../render/engine';
 import { exportVideo, type ExportOpts, type ExportProgress } from '../render/export';
+import { loadSettings, setProjectSettingsSource } from './settingsStore';
 
 const status = document.getElementById('status')!;
 const say = (s: string) => { status.textContent = s; };
@@ -15,11 +16,13 @@ let loaded: Promise<Loaded> | null = null;
 
 function load(): Promise<Loaded> {
   loaded ??= (async () => {
+    await loadSettings(); // app settings (render defaults, limits…)
     const media: MediaItem[] = (await (await fetch('api/media')).json()).media;
     await loadLibrary().catch((e) => console.error(e));
     const r = await fetch('api/project');
     if (!r.ok) throw new Error('this folder has no project yet: open it in the editor first');
     const project = blocksAsFrames(normalizeProject(await r.json()));
+    setProjectSettingsSource(() => project.settings); // the project's own settings (sample rate…)
     return { project, media };
   })();
   return loaded;

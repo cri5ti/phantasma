@@ -5,10 +5,13 @@
 import { audible } from '../../core/daw';
 import { isWaveSrc } from '../../core/wave';
 import { tracked } from '../../core/loading';
-import type { DawBlock, DawSession, DawTrack } from '../../core/types';
+import type { DawBlock, DawEffect, DawSession, DawTrack } from '../../core/types';
 import { peaksOf } from './background';
-import { createFx, dbToGain, fxShape, type FxInst } from './effects';
+import { fxKeySpan } from '../../core/soundFx';
+import { createFx, dbToGain, fxShape, type AutoSpan, type FxInst } from './effects';
 import type { Peaks } from './peaks';
+import { getSetting, onSettings } from '../settingsStore';
+import { applySink } from '../../render/song';
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/'); // relative: the page is the project's (/p/<name>/)
 
@@ -48,6 +51,9 @@ interface Strip {
   an: AnalyserNode;
   fx: FxInst[];
   fxIds: string[];
+  /** the parameters each of `fx` was last given, and the tempo */
+  fxNow: DawEffect[];
+  fxBpm: number;
   shape: string;
   blocks: DawBlock[] | null;
   voices: Voice[];
@@ -57,6 +63,14 @@ export type LoadState = 'loading' | 'ready' | 'error';
 
 class Engine {
   private _ctx: AudioContext | null = null;
+  /** the output device the context sends to ('' = the system's): Settings → Playback & render → Audio */
+  private sink = '';
+  private sinkHooked = false;
+  private followSink() {
+    const id = getSetting('audio.device');
+    if (this._ctx && id !== this.sink) { this.sink = id; applySink(this._ctx, id); }
+    if (!this.sinkHooked) { this.sinkHooked = true; onSettings(() => this.followSink()); }
+  }
   readonly buffers = new Map<string, AudioBuffer>();
   readonly peaks = new Map<string, Peaks>();
   readonly status = new Map<string, LoadState>();
@@ -85,7 +99,12 @@ class Engine {
 
   get ctx(): AudioContext {
     if (!this._ctx) {
-      this._ctx = new AudioContext({ latencyHint: 'interactive' });
+      // at the project's rate, so decoded stems, bounces and Wave bakes are at it (Settings → Project → Audio), with the
+      // latency of Settings → Playback & render → Audio; both read once (a change: reload the editor)
+      const latencyHint = getSetting('audio.latency');
+      try { this._ctx = new AudioContext({ latencyHint, sampleRate: getSetting('audio.sampleRate') }); } catch { this._ctx = new AudioContext({ latencyHint }); }
+      this.sink = '';
+      this.followSink();
       this.master = this._ctx.createGain();
       this.masterAn = this._ctx.createAnalyser();
       this.masterAn.fftSize = 2048;
@@ -102,7 +121,7 @@ class Engine {
   /** bumps when a source is forgotten: a load that was under way for it then keeps its result to itself */
   private gen = new Map<string, number>();
 
-  /** decode a stem (3 at a time); resolves null on error. `wave:<id>` is a Wave-stage edit, rendered (wave/source.ts) */
+  /** decode a stem (a few at a time: Settings → Machine → Performance); resolves null on error. `wave:<id>` is a Wave-stage edit, rendered (wave/source.ts) */
   load(src: string): Promise<AudioBuffer | null> {
     const have = this.buffers.get(src);
     if (have) return Promise.resolve(have);
@@ -165,7 +184,7 @@ class Engine {
   known(src: string) { return this.buffers.has(src) || this.pending.has(src); }
 
   private pump() {
-    while (this.active < 3 && this.queue.length) { this.active++; this.queue.shift()!(); }
+    while (this.active < getSetting('perf.stemDecode') && this.queue.length) { this.active++; this.queue.shift()!(); }
   }
 
   duration(src: string) { return this.buffers.get(src)?.duration ?? this.peaks.get(src)?.duration; }
@@ -178,7 +197,7 @@ class Engine {
     const ctx = this.ctx;
     s = {
       input: ctx.createGain(), fader: ctx.createGain(), pan: ctx.createStereoPanner(), mute: ctx.createGain(), an: ctx.createAnalyser(),
-      fx: [], fxIds: [], shape: '', blocks: null, voices: [],
+      fx: [], fxIds: [], fxNow: [], fxBpm: 0, shape: '', blocks: null, voices: [],
     };
     s.an.fftSize = 2048;
     s.an.smoothingTimeConstant = 0.7;
@@ -192,10 +211,14 @@ class Engine {
 
   private rewire(s: Strip, t: DawTrack) {
     s.input.disconnect();
-    s.fx.forEach((f) => f.output.disconnect());
+    s.fx.forEach((f) => { f.dispose?.(); f.output.disconnect(); });
     const on = t.fx.filter((f) => f.on);
-    s.fx = on.map((f) => createFx(this.ctx, f, this.bpm));
+    const spans = this.spans();
+    s.fx = on.map((f) => createFx(this.ctx, f, this.bpm, spans));
+    s.fxNow = on;
+    s.fxBpm = this.bpm;
     s.fxIds = on.map((f) => f.id);
+    if (this.playing) s.fx.forEach((f) => f.start?.(this.t0, this.from));
     let prev: AudioNode = s.input;
     for (const f of s.fx) { prev.connect(f.input); prev = f.output; }
     prev.connect(s.fader);
@@ -212,6 +235,7 @@ class Engine {
     for (const [id, s] of this.strips) {
       if (ids.has(id)) continue;
       this.stopVoices(s);
+      s.fx.forEach((f) => f.dispose?.());
       s.mute.disconnect();
       this.strips.delete(id);
     }
@@ -221,13 +245,36 @@ class Engine {
       set(s.pan.pan, t.pan);
       set(s.mute.gain, audible(session, t) ? 1 : 0);
       if (fxShape(t.fx) !== s.shape) this.rewire(s, t);
-      else s.fx.forEach((f, i) => { const d = t.fx.find((x) => x.id === s.fxIds[i]); if (d) f.set(d, bpm); });
+      else this.setFx(s, t);
       if (s.blocks !== t.blocks) {
         s.blocks = t.blocks;
         if (this.playing) this.schedule(t);
       }
     }
     set(this.master!.gain, dbToGain(session.master));
+  }
+
+  /** the clock the effects' keyframes run on: every loop pass scheduled so far, or the playhead's place while stopped */
+  private spans(): AutoSpan[] {
+    if (!this.playing) return [{ when: 0, until: 0, at: this.paused, rate: 1 }];
+    return Array.from({ length: this.passes }, (_, k) => this.span(k));
+  }
+
+  private span(k: number): AutoSpan {
+    const w = this.window(k);
+    return { when: w.cs, until: w.cs + (w.we - w.ws), at: w.ws, rate: 1 };
+  }
+
+  /** give the track's effects their parameters: the ones that changed, or (`all`: the transport moved) every keyframed one */
+  private setFx(s: Strip, t: DawTrack, all = false) {
+    const spans = this.spans(), tempo = s.fxBpm !== this.bpm;
+    s.fxBpm = this.bpm;
+    s.fx.forEach((f, i) => {
+      const d = t.fx.find((x) => x.id === s.fxIds[i]);
+      if (!d || (d === s.fxNow[i] && !tempo && !(all && fxKeySpan(d)))) return;
+      s.fxNow[i] = d;
+      f.update(d, this.bpm, spans);
+    });
   }
 
   /** the live fx instance (compressor meter) */
@@ -261,7 +308,12 @@ class Engine {
     const l = this.loop;
     this.lp = l && l.b - l.a > 0.05 && this.from < l.b ? l : null;
     this.passes = 1;
-    for (const t of this.session.tracks) this.schedule(t);
+    this.strips.forEach((s) => s.fx.forEach((f) => f.start?.(this.t0, this.from)));
+    for (const t of this.session.tracks) {
+      const s = this.strips.get(t.id);
+      if (s) this.setFx(s, t, true);
+      this.schedule(t);
+    }
     this.pumpLoop();
     this.emit();
   }
@@ -302,8 +354,13 @@ class Engine {
     if (!this.playing || !this.lp || !this.session) return;
     const ahead = this.ctx.currentTime + 0.6;
     while (this.window(this.passes).cs < ahead) {
-      const w = this.window(this.passes++);
-      for (const t of this.session.tracks) { const s = this.strips.get(t.id); if (s) this.scheduleWindow(t, s, w); }
+      const w = this.window(this.passes), span = this.span(this.passes++);
+      for (const t of this.session.tracks) {
+        const s = this.strips.get(t.id);
+        if (!s) continue;
+        s.fx.forEach((f, i) => { const d = s.fxNow[i]; if (d && fxKeySpan(d)) f.update(d, this.bpm, [span], true); });
+        this.scheduleWindow(t, s, w);
+      }
     }
     this.loopTimer = setTimeout(() => this.pumpLoop(), 200);
   }

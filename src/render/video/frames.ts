@@ -2,6 +2,7 @@
 // second, and keeps the last few frames of each file, so a held picture, slow motion or the same file used twice
 // doesn't decode again. Frames handed out are clones: the caller closes them.
 import type { DecodeReq, DecodeRes } from './decode.worker';
+import { getSetting } from '../../editor/settingsStore';
 
 interface Kept { frame: VideoFrame; ts: number; dur: number; used: number }
 
@@ -25,7 +26,8 @@ export class FrameService {
   readonly errors = new Map<string, string>();
 
   constructor(o: FrameServiceOpts = {}) {
-    const n = Math.max(1, o.workers ?? Math.min(4, Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 3))));
+    // as many as Settings → Machine → Performance says (0: a third of the processor's threads, up to 4)
+    const n = Math.max(1, o.workers ?? (getSetting('perf.decodeWorkers') || Math.min(4, Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 3)))));
     for (let i = 0; i < n; i++) {
       const w = new Worker(new URL('./decode.worker.ts', import.meta.url), { type: 'module', name: `decode-${i}` });
       w.onmessage = (e: MessageEvent<DecodeRes>) => {

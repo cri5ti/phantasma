@@ -62,7 +62,7 @@ const Gen: React.FC<{ g: GenRow; close: () => void }> = ({ g, close }) => {
   );
 };
 
-const WHAT_ICON = { text: L.Type, image: L.Image, video: L.Film };
+const WHAT_ICON = { text: L.Type, image: L.Image, video: L.Film, audio: L.AudioLines };
 
 /** a request an agent prepared: it waits on its card until it is sent or thrown away */
 const Proposal: React.FC<{ board: string; card: BoardItem; close: () => void }> = ({ board, card, close }) => {
